@@ -33,12 +33,15 @@ const LOCK_KEY: i64 = 0x6368_726f_6e6f_6201; // "chronob" + 1
 /// Applies every migration not yet applied; returns the versions it applied now.
 pub async fn run(db: &Db) -> Result<Vec<i32>, DbError> {
     let mut conn = db.conn().await?;
-    conn.batch_execute(LEDGER).await?;
     let locked = db.kind() == Kind::Postgres;
     if locked {
+        // before the ledger too: two processes creating it at once can collide on Postgres's catalog
         conn.execute("select pg_advisory_lock($1)", &[&LOCK_KEY]).await?;
     }
-    let result = apply(&mut conn).await;
+    let result = match conn.batch_execute(LEDGER).await {
+        Ok(()) => apply(&mut conn).await,
+        Err(e) => Err(e.into()),
+    };
     if locked {
         // (a failure to unlock is no reason to report the migration failed: the lock goes with the connection)
         let _ = conn.execute("select pg_advisory_unlock($1)", &[&LOCK_KEY]).await;

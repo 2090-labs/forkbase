@@ -157,22 +157,36 @@ impl Authority {
         self.cert.pem()
     }
 
-    /// A certificate for 127.0.0.1 and its key (PEM).
-    fn leaf(&self) -> Result<(String, String), rcgen::Error> {
+    /// A certificate for the loopback addresses and the database listener's own address, and its key (PEM).
+    fn leaf(&self, pg_listen: Option<SocketAddr>) -> Result<(String, String), rcgen::Error> {
         use rcgen::{CertificateParams, DnType, KeyPair, SanType};
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         let mut leaf = CertificateParams::new(Vec::<String>::new())?;
-        leaf.subject_alt_names = vec![SanType::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))];
+        leaf.subject_alt_names = cert_ips(pg_listen).into_iter().map(SanType::IpAddress).collect();
         leaf.distinguished_name.push(DnType::CommonName, "chronos engine");
         let leaf = leaf.signed_by(&key, &self.cert, &self.key)?;
         Ok((leaf.pem(), key.serialize_pem()))
     }
 }
 
+/// The addresses the engine's certificate names: both loopbacks (the HTTP client uses 127.0.0.1), and the database
+/// listener's address when it is a specific one (the pool connects there).
+fn cert_ips(pg_listen: Option<SocketAddr>) -> Vec<std::net::IpAddr> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let mut ips = vec![IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST)];
+    if let Some(a) = pg_listen
+        && !a.ip().is_unspecified()
+        && !ips.contains(&a.ip())
+    {
+        ips.push(a.ip());
+    }
+    ips
+}
+
 /// A free loopback port now, and this start's certificate, signed by `ca` (written to `state`, mode 600).
-fn listen_here(state: &Path, ca: &Authority) -> Result<u16, String> {
+fn listen_here(state: &Path, ca: &Authority, pg_listen: Option<SocketAddr>) -> Result<u16, String> {
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
-    let (cert, key) = ca.leaf().map_err(|e| format!("making the engine's certificate: {e}"))?;
+    let (cert, key) = ca.leaf(pg_listen).map_err(|e| format!("making the engine's certificate: {e}"))?;
     for (name, text) in [("engine-tls.key", &key), ("engine-tls.pem", &cert)] {
         cb_core::write_private(&state.join(name), text.as_bytes()).map_err(|e| format!("{name}: {e}"))?;
     }
@@ -317,7 +331,7 @@ async fn keep_running(spec: Spec, engine: Engine, shared: Arc<Shared>, ca: Arc<A
 }
 
 async fn run_once(spec: &Spec, engine: &Engine, shared: &Shared, ca: &Authority) -> Result<std::process::ExitStatus, String> {
-    let port = listen_here(&spec.state, ca)?;
+    let port = listen_here(&spec.state, ca, spec.pg_listen)?;
     engine.set_pinned_target(Target { url: format!("https://127.0.0.1:{port}"), admin_token: spec.admin_token.clone() }, &ca.pem())?;
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -374,12 +388,16 @@ mod tests {
     fn each_start_has_its_own_port_and_certificate() {
         let dir = std::env::temp_dir().join(cb_core::id("cb-engine-"));
         let ca = Authority::new().unwrap();
-        let p1 = listen_here(&dir, &ca).unwrap();
+        let p1 = listen_here(&dir, &ca, None).unwrap();
         let c1 = std::fs::read_to_string(dir.join("engine-tls.pem")).unwrap();
-        let p2 = listen_here(&dir, &ca).unwrap();
+        let p2 = listen_here(&dir, &ca, None).unwrap();
         let c2 = std::fs::read_to_string(dir.join("engine-tls.pem")).unwrap();
         assert!(p1 != 0 && p2 != 0);
         assert_ne!(c1, c2, "a certificate of its own each start");
+        let ips = cert_ips(Some("[::1]:54329".parse().unwrap()));
+        assert_eq!(ips.len(), 2, "::1 is named once");
+        assert!(cert_ips(Some("10.1.2.3:5432".parse().unwrap())).contains(&"10.1.2.3".parse().unwrap()));
+        assert_eq!(cert_ips(Some("0.0.0.0:5432".parse().unwrap())).len(), 2, "a wildcard is reached on loopback");
         assert_ne!(Authority::new().unwrap().pem(), ca.pem(), "an authority of its own each supervisor");
         #[cfg(unix)]
         {
