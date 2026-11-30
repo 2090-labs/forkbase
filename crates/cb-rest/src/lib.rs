@@ -161,12 +161,20 @@ impl Rest {
         if let Some(t) = s.table(schema_name, name) {
             return Ok((s.clone(), t.clone()));
         }
+        // One reload at a time, at most one per RELOAD_GAP; a caller whose ask came before a reload finished uses that
+        // one, so a table made a moment ago is always found and a flood of bad names can't hammer the catalog.
+        let asked = Instant::now();
         let mut last = self.inner.reloading.lock().await;
-        let s = if last.elapsed() >= RELOAD_GAP {
+        let (cached, at) = self.inner.schema.read().await.clone();
+        let s = if at >= asked {
+            cached
+        } else {
+            let wait = RELOAD_GAP.saturating_sub(last.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
             *last = Instant::now();
             self.reload().await?
-        } else {
-            self.inner.schema.read().await.0.clone()
         };
         let t = s.table(schema_name, name).cloned().ok_or_else(|| RestError::no_table(schema_name, name))?;
         Ok((s, t))
