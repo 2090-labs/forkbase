@@ -1,0 +1,129 @@
+//! What the end-to-end tests share: a Postgres database of their own, the engine, a configuration.
+//!
+//! - Postgres mode needs a Postgres 16: `CHRONOBASE_TEST_PG` (a URL whose user may create databases), else
+//!   `postgres://127.0.0.1:5416/postgres` (the reference server ctest uses) when it answers. Each test makes a
+//!   database of its own and drops it.
+//! - Chronos mode needs the `chronos` engine: `CHRONOBASE_CHRONOS_BIN`, else the first on PATH.
+//!
+//! A test whose server isn't there says so and passes, unless `CHRONOBASE_E2E_REQUIRED=1` (set for releases).
+#![allow(dead_code)]
+
+use cb_core::{Config, DbMode};
+use cb_db::tokio_postgres::{self, NoTls};
+use serde_json::Value;
+use std::path::PathBuf;
+
+pub fn required() -> bool {
+    std::env::var("CHRONOBASE_E2E_REQUIRED").is_ok_and(|v| v == "1")
+}
+
+pub fn skip(why: &str) {
+    assert!(!required(), "CHRONOBASE_E2E_REQUIRED=1 but {why}");
+    eprintln!("SKIPPED: {why}");
+}
+
+pub fn temp_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(cb_core::id(&format!("cb-e2e-{tag}-")));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+pub async fn get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
+    let res = reqwest::get(format!("http://{addr}{path}")).await.unwrap();
+    (res.status().as_u16(), res.text().await.unwrap())
+}
+
+pub async fn health(addr: std::net::SocketAddr) -> (u16, Value) {
+    let (s, t) = get(addr, "/health").await;
+    (s, serde_json::from_str(&t).unwrap())
+}
+
+/// A database of its own on the test Postgres, dropped when this is dropped.
+pub struct PgDb {
+    admin: String,
+    name: String,
+    pub url: String,
+}
+
+impl PgDb {
+    pub async fn make() -> Option<PgDb> {
+        let admin = std::env::var("CHRONOBASE_TEST_PG").unwrap_or_else(|_| "postgres://127.0.0.1:5416/postgres".into());
+        let (client, conn) = match tokio_postgres::connect(&admin, NoTls).await {
+            Ok(c) => c,
+            Err(e) => {
+                skip(&format!("no test Postgres at {admin}: {e}"));
+                return None;
+            }
+        };
+        tokio::spawn(conn);
+        let name = cb_core::id("cb_test_");
+        client.batch_execute(&format!("create database {name}")).await.unwrap();
+        let url = rebuild(&admin, &name);
+        Some(PgDb { admin, name, url })
+    }
+}
+
+/// `url` with its database name replaced by `db`.
+pub fn rebuild(url: &str, db: &str) -> String {
+    let (head, query) = url.split_once('?').map_or((url, None), |(h, q)| (h, Some(q)));
+    let base = head.rsplit_once('/').map_or(head, |(b, _)| b);
+    match query {
+        Some(q) => format!("{base}/{db}?{q}"),
+        None => format!("{base}/{db}"),
+    }
+}
+
+impl Drop for PgDb {
+    fn drop(&mut self) {
+        let (admin, name) = (self.admin.clone(), self.name.clone());
+        // (a thread of its own: drop runs inside the test's runtime, which can't block on itself)
+        let _ = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                if let Ok((c, conn)) = tokio_postgres::connect(&admin, NoTls).await {
+                    tokio::spawn(conn);
+                    let _ = c.batch_execute(&format!("drop database if exists {name} with (force)")).await;
+                }
+            })
+        })
+        .join();
+    }
+}
+
+pub fn config(mode: DbMode, data: PathBuf, url: Option<String>) -> Config {
+    config_with(mode, data, url, None, &[])
+}
+
+/// `config` with a `chronobase.toml` text and more variables.
+pub fn config_with(mode: DbMode, data: PathBuf, url: Option<String>, toml: Option<&str>, extra: &[(&str, &str)]) -> Config {
+    let mut env = vec![
+        ("CHRONOBASE_DATA".to_string(), data.display().to_string()),
+        ("CHRONOBASE_LISTEN".to_string(), "127.0.0.1:0".to_string()),
+        ("CHRONOBASE_DB".to_string(), mode.as_str().to_string()),
+        ("CHRONOBASE_POOL_SIZE".to_string(), "4".to_string()),
+    ];
+    if let Some(u) = url {
+        env.push(("CHRONOBASE_DATABASE_URL".to_string(), u));
+    }
+    if mode == DbMode::Chronos {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        env.push(("CHRONOBASE_CHRONOS_PG_LISTEN".to_string(), format!("127.0.0.1:{port}")));
+        if let Ok(bin) = std::env::var("CHRONOBASE_CHRONOS_BIN") {
+            env.push(("CHRONOBASE_CHRONOS_BIN".to_string(), bin));
+        }
+    }
+    env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    Config::from_parts(toml, std::path::Path::new("chronobase.toml"), env, &data).unwrap()
+}
+
+/// Whether the engine is here for chronos-mode tests (if not: skipped, said why).
+pub fn engine_here() -> bool {
+    let bin = std::env::var("CHRONOBASE_CHRONOS_BIN").ok().map(PathBuf::from);
+    match cb_engine::find_bin(bin.as_deref()) {
+        Ok(_) => true,
+        Err(e) => {
+            skip(&e);
+            false
+        }
+    }
+}

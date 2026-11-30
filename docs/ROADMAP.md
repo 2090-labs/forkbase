@@ -4,9 +4,9 @@ Chronobase is built in milestones, each one PR with its tests green on both data
 
 | # | Milestone | Status |
 |---|---|---|
-| M0 | Workspace, config, CLI (`init`, `start`, `migrate`, `status`), both database modes, the bundled engine (supervised, pinned TLS), Chronobase's schemas, `/health`, `/metrics`, Docker Compose for both modes | this PR |
-| M1 | Auth for people: sign-up and sign-in, magic link and code, Google and GitHub, JWT + JWKS, refresh rotation, user admin; anon and service keys | next |
-| M2 | Auto REST API over the schema with row-level security; realtime over WebSocket | |
+| M0 | Workspace, config, CLI (`init`, `start`, `migrate`, `status`), both database modes, the bundled engine (supervised, pinned TLS), Chronobase's schemas, `/health`, `/metrics`, Docker Compose for both modes | done |
+| M1 | Auth for people: sign-up and sign-in, magic link and code, Google and GitHub, JWT + JWKS, refresh rotation, user admin; anon and service keys | this PR |
+| M2 | Auto REST API over the schema with row-level security; realtime over WebSocket | next |
 | M3 | Storage: buckets, objects (local disk or S3), signed URLs, policies | |
 | M4 | Agents: agent identities, per-run tokens, a world per run, propose/merge/undo, policies as code, approvals (web, Slack, email), webhooks, held side effects | |
 | M5 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers | |

@@ -18,6 +18,7 @@ path = "src/lib.rs"
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+cb-auth.workspace = true
 cb-core.workspace = true
 cb-db.workspace = true
 cb-engine.workspace = true
@@ -31,5 +32,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
+url.workspace = true
