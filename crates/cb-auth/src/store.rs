@@ -377,7 +377,21 @@ pub async fn take_once(db: &Db, kinds: &[&str], token: &str) -> Res<Option<Once>
             &[&hash(token), &now(), &k1, &k2],
         )
         .await?;
-    Ok(r.as_ref().map(once_of))
+    drop(c);
+    still_theirs(db, r.as_ref().map(once_of)).await
+}
+
+/// A spent token, if the address it went to is still its account's (an email changed since: the old mailbox's
+/// links are void).
+async fn still_theirs(db: &Db, once: Option<Once>) -> Res<Option<Once>> {
+    let Some(o) = once else { return Ok(None) };
+    if let Some(uid) = &o.user_id {
+        match user_by_id(db, uid).await? {
+            Some(u) if u.email == o.email => {}
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(o))
 }
 
 /// The kind of a live one-time token, without spending it.
@@ -424,7 +438,8 @@ pub async fn take_code(db: &Db, email: &str, code: &str) -> Res<Option<Once>> {
             &[&th, &t],
         )
         .await?;
-    Ok(won.as_ref().map(once_of))
+    drop(c);
+    still_theirs(db, won.as_ref().map(once_of)).await
 }
 
 /// Spends every unused one-time token of `kind` a user has (a reset used: the others go too).
@@ -436,6 +451,23 @@ pub async fn spend_all(db: &Db, user_id: &str, kind: &str) -> Res<()> {
     )
     .await?;
     Ok(())
+}
+
+/// Voids every unused one-time token a user has (their address changed: links sent to the old one must not work).
+pub async fn void_once(db: &Db, user_id: &str) -> Res<()> {
+    let c = db.conn().await?;
+    c.execute("update auth.one_time set used = $2 where user_id = $1 and used is null", &[&user_id, &now()]).await?;
+    Ok(())
+}
+
+/// Takes away what an account's maker set up without proving its address (password, sessions, pending links),
+/// before someone who did prove it is let in.
+pub async fn disown(db: &Db, user_id: &str) -> Res<()> {
+    let c = db.conn().await?;
+    c.execute("update auth.users set password_hash = null, updated = $2 where id = $1", &[&user_id, &now()]).await?;
+    drop(c);
+    end_sessions(db, user_id, None).await?;
+    void_once(db, user_id).await
 }
 
 // ---- throttling and events ----

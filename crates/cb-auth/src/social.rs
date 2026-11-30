@@ -210,7 +210,18 @@ async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User
                 Fail::bad(format!("{} didn't share an email address: allow it and try again", label(p)))
             })?;
             let user = match store::user_by_email(auth.db(), &e).await? {
-                Some(u) if prof.verified => u,
+                Some(u) if prof.verified => {
+                    if u.email_verified.is_none() {
+                        // Nobody proved this address before: whoever made the account may not own it, so their
+                        // password, sessions and pending links go before the address's proven owner is let in.
+                        store::disown(auth.db(), &u.id).await?;
+                        event(auth, "unproven_credentials_removed", Some(&u.id), Some(&e), Some(h), json!({"provider": p}))
+                            .await;
+                        store::user_by_id(auth.db(), &u.id).await?.ok_or_else(|| Fail::unauthorized("the account is gone"))?
+                    } else {
+                        u
+                    }
+                }
                 Some(_) => {
                     return Err(Fail::conflict(format!(
                         "an account with {e} exists, and {} hasn't verified that address: sign in another way",

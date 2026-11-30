@@ -305,9 +305,18 @@ async fn flow(t: &T) {
     )
     .unwrap();
     assert_eq!((claims["role"].as_str(), claims["app_metadata"]["team"].as_str()), (Some("authenticated"), Some("red")));
+    // a new address voids the links mailed to the old one
+    assert_eq!(t.post("/recover", json!({"email": "carol@example.com"})).await.0, 202);
+    let old_link = t.mail("carol@example.com", "reset", 0).await;
+    let old_token = param(old_link["link"].as_str().unwrap(), "token").unwrap();
+    let (s, b) = t.admin(M::PUT, &format!("/admin/users/{cid}"), Some(json!({"email": "carol2@example.com", "email_confirm": true}))).await;
+    assert_eq!(s, 200, "{b}");
+    let (s, _) = t.post("/reset", json!({"token": old_token, "password": "the old mailbox's"})).await;
+    assert_eq!(s, 401, "a reset link sent to the old address is void");
+    assert_eq!(t.password("carol2@example.com", "carol's pass").await.0, 200);
     let (s, _) = t.admin(M::PUT, &format!("/admin/users/{cid}"), Some(json!({"disabled": true}))).await;
     assert_eq!(s, 200);
-    assert_eq!(t.password("carol@example.com", "carol's pass").await.0, 403, "disabled");
+    assert_eq!(t.password("carol2@example.com", "carol's pass").await.0, 403, "disabled");
     let (s, _) = t.call(M::GET, "/user", Some(&t.anon), Some(cs["access_token"].as_str().unwrap()), None).await;
     assert_eq!(s, 401, "disabling ended their sessions");
     let (s, ev) = t.admin(M::GET, &format!("/admin/events?user_id={cid}"), None).await;
@@ -326,6 +335,10 @@ async fn flow(t: &T) {
     assert_eq!(t.password("dan@example.com", "dan's own pass").await.0, 200);
 
     // ---- Google ----
+    // someone signs up with Gail's address first, without proving it
+    let (s, squat) = t.post("/signup", json!({"email": "gail@example.com", "password": "squatter pass"})).await;
+    assert_eq!(s, 201, "{squat}");
+    let squat_rt = squat["refresh_token"].as_str().expect("a session").to_string();
     let (_, ch) = pkce();
     let res = t.http.get(t.url(&format!("/authorize?provider=google&code_challenge={ch}"))).send().await.unwrap();
     assert_eq!(res.status().as_u16(), 303);
@@ -349,8 +362,12 @@ async fn flow(t: &T) {
     let code = param(back.headers()[LOCATION].to_str().unwrap(), "code").unwrap();
     let (s, g) = t.post("/token?grant_type=pkce", json!({"auth_code": code, "code_verifier": v3})).await;
     assert_eq!(s, 200, "{g}");
-    assert_eq!((g["user"]["email"].as_str(), g["user"]["name"].as_str()), (Some("gail@example.com"), Some("Gail")));
+    assert_eq!(g["user"]["email"], "gail@example.com");
     assert_eq!(g["user"]["email_verified"], true);
+    assert_eq!(g["user"]["id"], squat["user"]["id"], "Google proved the address: the account is Gail's");
+    assert_eq!(t.password("gail@example.com", "squatter pass").await.0, 400, "the unproven password is gone");
+    let (s, _) = t.post("/token?grant_type=refresh_token", json!({"refresh_token": squat_rt})).await;
+    assert_eq!(s, 400, "and so are the squatter's sessions");
     let back = t.http.get(t.url(&format!("/callback/google?state={state}&code=anything"))).send().await.unwrap();
     assert!(back.text().await.unwrap().contains("expired"), "a sign-in's state works once");
 
