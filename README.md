@@ -7,9 +7,9 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M1 (auth)**. The server, both database modes, the bundled engine, health checks, and sign-in for the
-> app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin) work. REST, storage,
-> realtime, agents, runtime, MCP and the dashboard come in M2–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> Status: **M2 (REST and realtime)**. The server, both database modes, the bundled engine, health checks, sign-in
+> for the app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin), the auto REST
+> API and realtime work. Storage, agents, the dashboard, runtime, MCP and the release come in M3–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -148,9 +148,11 @@ create policy own on notes for all to authenticated using (owner = auth.uid()) w
 - **Changes** of the tables that send them: `realtime.tables`, or while running
   `POST /realtime/v1/tables {"table": "public.notes"}` (and `GET`, `DELETE /realtime/v1/tables/public.notes`)
   with the service key. Filters: `col=eq.value` (`eq neq lt lte gt gte in`).
-- **Who sees what:** the service key gets every change. Anyone else gets an insert or update only if they may
-  select that row (by primary key, under their own role and policies), and a delete as the row's primary key alone;
-  a table without a primary key sends changes to the service key only.
+- **Who sees what:** the service key gets every change as written. Anyone else gets an insert or update only if
+  they may select that row (by primary key, under their own role and policies), and then the row as they read it at
+  that moment, with only the columns they may select; a delete comes as the row's primary key alone. A table without
+  a primary key sends changes to the service key only. A channel whose token expires stops getting changes: send a
+  new token (`access_token`) and join again.
 - **Broadcast:** messages between the sockets joined to one topic (`self` and `ack` as in supabase-js).
 - Changes travel by `LISTEN`/`NOTIFY`, so every Chronobase on the database sends them. A row over about 8 KB is
   sent without its values. Changes made while Chronobase is reconnecting to the database are not sent: read the

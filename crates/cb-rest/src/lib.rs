@@ -182,6 +182,18 @@ impl Rest {
 
     /// Runs `sql` in a transaction as `caller` (their role, their claims): its rows, or the number it changed.
     pub async fn run(&self, caller: &Caller, sql: &str, params: &[String], rows: bool) -> Result<Ran, RunError> {
+        self.run_checked(caller, sql, params, rows, |_| Ok(())).await
+    }
+
+    /// `run`, committing only if `check` passes on the result (else the transaction is rolled back).
+    pub async fn run_checked(
+        &self,
+        caller: &Caller,
+        sql: &str,
+        params: &[String],
+        rows: bool,
+        check: impl FnOnce(&Ran) -> Result<(), RestError>,
+    ) -> Result<Ran, RunError> {
         let mut c = self.inner.db.conn().await.map_err(RunError::Db)?;
         let tx = c.transaction().await?;
         let (role, claims) = role_and_claims(caller);
@@ -190,6 +202,7 @@ impl Rest {
         let refs: Vec<&(dyn cb_db::tokio_postgres::types::ToSql + Sync)> =
             params.iter().map(|p| p as &(dyn cb_db::tokio_postgres::types::ToSql + Sync)).collect();
         let out = if rows { Ran::Rows(tx.query(sql, &refs).await?) } else { Ran::Count(tx.execute(sql, &refs).await?) };
+        check(&out).map_err(RunError::Refused)?; // dropping `tx` rolls it back
         tx.commit().await?;
         Ok(out)
     }
@@ -214,6 +227,8 @@ pub enum Ran {
 pub enum RunError {
     Sql(cb_db::tokio_postgres::Error),
     Db(cb_db::DbError),
+    /// The statement ran but its result was refused, and nothing was kept.
+    Refused(RestError),
 }
 
 impl From<cb_db::tokio_postgres::Error> for RunError {
@@ -228,6 +243,7 @@ impl RunError {
         match self {
             RunError::Sql(e) => RestError::from_sql(e, role),
             RunError::Db(e) => RestError::internal(e),
+            RunError::Refused(e) => e.clone(),
         }
     }
 }
@@ -312,18 +328,16 @@ fn json_text(ran: Ran) -> String {
     }
 }
 
+fn one_row_error(n: usize) -> RestError {
+    RestError::new(StatusCode::NOT_ACCEPTABLE, "PGRST116", format!("one row was asked for and {n} matched"))
+}
+
 fn respond(status: StatusCode, body: String, single_obj: bool, range: Option<String>) -> Res<Response> {
     let body = if single_obj {
         let v: Value = serde_json::from_str(&body).map_err(RestError::internal)?;
         match v {
             Value::Array(mut a) if a.len() == 1 => a.remove(0).to_string(),
-            Value::Array(a) => {
-                return Err(RestError::new(
-                    StatusCode::NOT_ACCEPTABLE,
-                    "PGRST116",
-                    format!("one row was asked for and {} matched", a.len()),
-                ));
-            }
+            Value::Array(a) => return Err(one_row_error(a.len())),
             other => other.to_string(),
         }
     } else {
@@ -394,7 +408,24 @@ fn body_json(body: &Bytes) -> Res<Value> {
 
 /// A write's answer: its rows if asked for (`Prefer: return=representation`), else none.
 async fn wrote(rest: &Rest, caller: &Caller, st: sql::Stmt, rows: bool, status: StatusCode, h: &HeaderMap) -> Res<Response> {
-    let ran = rest.run(caller, &st.sql, &st.params, rows).await.map_err(|e| e.rest(caller.role))?;
+    // a write asked to give one object keeps nothing unless it changed exactly one row
+    let one = single(h);
+    let ran = rest
+        .run_checked(caller, &st.sql, &st.params, rows, |ran| {
+            if !one {
+                return Ok(());
+            }
+            let n = match ran {
+                Ran::Count(n) => *n as usize,
+                Ran::Rows(r) => {
+                    let body = r.first().map(|r| r.get::<_, String>(0)).unwrap_or_else(|| "[]".into());
+                    serde_json::from_str::<Value>(&body).ok().and_then(|v| v.as_array().map(|a| a.len())).unwrap_or(0)
+                }
+            };
+            if n == 1 { Ok(()) } else { Err(one_row_error(n)) }
+        })
+        .await
+        .map_err(|e| e.rest(caller.role))?;
     if rows {
         let body = json_text(ran);
         let n = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.as_array().map(|a| a.len())).unwrap_or(0);

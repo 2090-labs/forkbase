@@ -299,6 +299,48 @@ async fn flow(r: &chronobase::Running) {
     let got = wait(&mut a, "the delete", change).await;
     assert_eq!((got["payload"]["data"]["eventType"].as_str(), &got["payload"]["data"]["old"]), (Some("DELETE"), &json!({"id": "ra"})));
 
+    // ---- a subscriber gets the row as they may read it now, not as the trigger saw it ----
+    let c = r.app.db.conn().await.unwrap();
+    c.batch_execute(&format!(
+        "begin;
+         insert into public.notes (id, owner, body, n) values ('rx', '{bob_id}', 'bob confidential', 2);
+         update public.notes set owner = '{ann_id}', body = 'now public' where id = 'rx';
+         commit;"
+    ))
+    .await
+    .unwrap();
+    for what in ["INSERT", "UPDATE"] {
+        let got = wait(&mut a, "the handed-over row", change).await;
+        let d = &got["payload"]["data"];
+        assert_eq!((d["eventType"].as_str(), d["new"]["body"].as_str()), (Some(what), Some("now public")), "{got}");
+        assert!(!got.to_string().contains("confidential"), "Bob's earlier values never reach Ann: {got}");
+    }
+
+    // ---- only the columns the subscriber may select ----
+    c.batch_execute(
+        "create table public.cards (id text primary key, title text, secret text);
+         grant select (id, title) on public.cards to authenticated;",
+    )
+    .await
+    .unwrap();
+    let res = t.call(M::POST, "/realtime/v1/tables", &service, None, &[], Some(json!({"table": "cards"}))).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let ok = join(&mut a, "realtime:cards", json!({"postgres_changes": [{"event": "INSERT", "schema": "public", "table": "cards"}]}), Some(&ann)).await;
+    assert_eq!(ok["payload"]["status"], "ok", "{ok}");
+    c.batch_execute("insert into public.cards values ('c1', 'hello', 'the secret')").await.unwrap();
+    let got = wait(&mut a, "the card", |v| change(v) && v["topic"] == "realtime:cards").await;
+    assert_eq!(got["payload"]["data"]["new"], json!({"id": "c1", "title": "hello"}), "no column Ann can't select: {got}");
+    drop(c);
+
+    // ---- a one-object write that matches several rows keeps nothing ----
+    t.call(M::POST, "/rest/v1/notes", &service, None, &[], Some(json!([{"id": "s1", "owner": bob_id, "body": "one", "n": 5}, {"id": "s2", "owner": bob_id, "body": "two", "n": 5}]))).await;
+    let res = t
+        .call(M::PATCH, "/rest/v1/notes?n=eq.5", &service, None, &[REP, ("accept", "application/vnd.pgrst.object+json")], Some(json!({"body": "changed"})))
+        .await;
+    assert_eq!((res.status, res.body["code"].as_str()), (406, Some("PGRST116")), "{}", res.body);
+    let res = t.get("notes?n=eq.5&body=eq.changed", &service, None).await;
+    assert_eq!(res.body, json!([]), "the refused update was rolled back");
+
     // ---- broadcast between sockets ----
     let mut b = ws(r.addr, &anon).await;
     let room = json!({"broadcast": {"self": false, "ack": true}, "postgres_changes": []});
@@ -318,6 +360,8 @@ async fn flow(r: &chronobase::Running) {
     quiet(&mut a, 500, change).await;
 
     let res = t.call(M::DELETE, "/realtime/v1/tables/public.notes", &service, None, &[], None).await;
+    assert_eq!(res.status, 204);
+    let res = t.call(M::DELETE, "/realtime/v1/tables/public.cards", &service, None, &[], None).await;
     assert_eq!(res.status, 204);
     assert_eq!(t.call(M::GET, "/realtime/v1/tables", &service, None, &[], None).await.body["tables"], json!([]));
 }

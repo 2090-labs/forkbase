@@ -356,6 +356,43 @@ pub fn visible(t: &Table, pk: &[(String, String)]) -> Res<Stmt> {
     Ok(st)
 }
 
+/// The row of `t` whose primary key is `pk`, as one JSON text (no row: nothing): all columns, or only `cols`.
+pub fn row_json(t: &Table, pk: &[(String, String)], cols: Option<&[String]>) -> Res<Stmt> {
+    let mut st = Stmt::default();
+    let mut parts = vec![];
+    for (c, v) in pk {
+        let ty = column(t, c)?.ty.clone();
+        let p = st.param(v.clone(), &ty);
+        parts.push(format!("{} = {p}", ident(c)));
+    }
+    let list = match cols {
+        None => "*".to_string(),
+        Some(cs) => cs.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", "),
+    };
+    st.sql = format!(
+        "select cast(row_to_json(x) as text) from (select {list} from {} where {} limit 1) x",
+        t.sql(),
+        parts.join(" and ")
+    );
+    Ok(st)
+}
+
+/// One boolean per column of `t`, in order: whether the current role may select it.
+pub fn readable(t: &Table) -> Stmt {
+    let mut st = Stmt::default();
+    let name = st.param(t.sql(), "text");
+    let checks: Vec<String> = t
+        .columns
+        .iter()
+        .map(|c| {
+            let p = st.param(c.name.clone(), "text");
+            format!("has_column_privilege({name}, {p}, 'SELECT')")
+        })
+        .collect();
+    st.sql = format!("select {}", checks.join(", "));
+    st
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

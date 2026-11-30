@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Json, Response};
 use cb_auth::Role;
 use serde_json::json;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RestError {
     pub status: StatusCode,
     pub code: String,

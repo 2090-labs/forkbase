@@ -8,9 +8,12 @@
 //! - `broadcast`: sent on to the topic's other sockets (and back, with `config.broadcast.self`).
 //! - `phx_leave`: the topic's subscriptions end.
 //!
-//! A change goes to a subscriber who may see it: the service key sees every change; anyone else gets an insert or
-//! update only if they can select that row now (by its primary key, under their role and policies), and a delete
-//! as its primary key alone. A table without a primary key sends its changes to the service key only.
+//! A change goes to a subscriber who may see it: the service key sees every change as written. Anyone else gets an
+//! insert or update only if they can select that row now (by its primary key, under their role and policies), and
+//! then the row as they read it now, only the columns they may select (never the values the trigger saw, which a
+//! later change in the same transaction may have hidden from them); a delete comes as its primary key alone. A table
+//! without a primary key sends its changes to the service key only. A topic whose token expires stops getting
+//! changes (an `access_token` event with a fresh token continues it).
 
 use crate::{Change, Realtime, Shout};
 use axum::extract::ws::{Message, WebSocket};
@@ -98,15 +101,34 @@ fn passes(f: &(String, String, Vec<String>), row: &Map<String, Value>) -> bool {
 }
 
 impl Binding {
-    fn matches(&self, c: &Change) -> bool {
+    /// The change's event and table are this binding's (its filter is checked on the row the subscriber sees).
+    fn covers(&self, c: &Change) -> bool {
         (self.event == "*" || self.event.eq_ignore_ascii_case(&c.op))
             && self.schema == c.schema
             && self.table.as_deref().is_none_or(|t| t == c.table)
-            && self.parsed.as_ref().is_none_or(|f| {
-                let row = if c.op == "DELETE" { c.old.as_ref() } else { c.new.as_ref() };
-                row.is_some_and(|r| passes(f, r))
-            })
     }
+
+    fn passes(&self, row: Option<&Map<String, Value>>) -> bool {
+        self.parsed.as_ref().is_none_or(|f| row.is_some_and(|r| passes(f, r)))
+    }
+}
+
+/// The caller's token has run out (a caller without `exp` never does).
+fn expired(caller: &Caller) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    caller.claims["exp"].as_i64().is_some_and(|e| e <= now)
+}
+
+/// Ends the topics whose token has expired, telling the client why.
+fn end_expired(topics: &mut HashMap<String, Topic>, out: &tokio::sync::mpsc::Sender<String>) {
+    topics.retain(|name, t| {
+        if !expired(&t.caller) {
+            return true;
+        }
+        let m = json!({"status": "error", "message": "the access token expired: send a new one with access_token and join again", "extension": "system"});
+        let _ = out.try_send(msg(name, "system", m, &Value::Null, &t.join_ref));
+        false
+    });
 }
 
 pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Caller) {
@@ -188,12 +210,15 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     }
                     Err(_) => break,
                 };
+                end_expired(&mut topics, &out);
                 for (name, t) in &topics {
-                    let ids: Vec<u64> = t.bindings.iter().filter(|b| b.matches(&c)).map(|b| b.id).collect();
-                    if ids.is_empty() {
+                    if !t.bindings.iter().any(|b| b.covers(&c)) {
                         continue;
                     }
-                    if let Some(data) = shown(&rt, &t.caller, &c).await {
+                    let Some((data, row)) = shown(&rt, &t.caller, &c).await else { continue };
+                    let ids: Vec<u64> =
+                        t.bindings.iter().filter(|b| b.covers(&c) && b.passes(row.as_ref())).map(|b| b.id).collect();
+                    if !ids.is_empty() {
                         let _ = out.try_send(msg(name, "postgres_changes", json!({"ids": ids, "data": data}), &Value::Null, &t.join_ref));
                     }
                 }
@@ -208,6 +233,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                 if heard.elapsed() > SILENCE {
                     break;
                 }
+                end_expired(&mut topics, &out);
             }
         }
     }
@@ -281,9 +307,9 @@ async fn join(
     Ok((t, json!({"postgres_changes": echoed})))
 }
 
-/// The change as `caller` may see it (supabase-js's `data`), or None.
-async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<Value> {
-    let new = c.new.clone();
+/// The change as `caller` may see it (supabase-js's `data`), and the row its filters are checked on; or None.
+async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<(Value, Option<Map<String, Value>>)> {
+    let mut new = c.new.clone();
     let mut old = c.old.clone();
     let mut errors = Value::Null;
     if c.too_big {
@@ -294,37 +320,24 @@ async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<Value> {
         if t.pk.is_empty() {
             return None;
         }
-        let key_of = |row: &Map<String, Value>| -> Option<Vec<(String, String)>> {
-            t.pk.iter().map(|k| Some((k.clone(), text(row.get(k)?)?))).collect()
-        };
         let only_key = |row: &Map<String, Value>| -> Map<String, Value> {
             row.iter().filter(|(k, _)| t.pk.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()
         };
-        if c.op == "DELETE" {
-            old = old.as_ref().map(only_key);
-        } else {
+        old = old.as_ref().map(only_key);
+        if c.op != "DELETE" {
             if c.too_big {
-                // nothing to check the row by: only the service key hears of it
+                // nothing to find the row by: only the service key hears of it
                 return None;
             }
-            let key = key_of(new.as_ref()?)?;
-            let st = cb_rest::sql::visible(&t, &key).ok()?;
-            match rt.rest().run(caller, &st.sql, &st.params, true).await {
-                Ok(Ran::Rows(r)) if !r.is_empty() => {}
-                Ok(_) => return None,
-                Err(e) => {
-                    let e = e.rest(caller.role);
-                    if e.status.is_server_error() {
-                        tracing::warn!("realtime: checking a change for a subscriber: {}", e.message);
-                    }
-                    return None;
-                }
-            }
-            old = old.as_ref().map(only_key);
+            let row = new.as_ref()?;
+            let key: Vec<(String, String)> =
+                t.pk.iter().map(|k| Some((k.clone(), text(row.get(k)?)?))).collect::<Option<_>>()?;
+            new = Some(read_as(rt, caller, &t, &key).await?);
         }
     }
+    let row = if c.op == "DELETE" { old.clone() } else { new.clone() };
     let ty = c.op.clone();
-    Some(json!({
+    let data = json!({
         "schema": c.schema,
         "table": c.table,
         "commit_timestamp": cb_auth::iso(c.at / 1000),
@@ -334,7 +347,45 @@ async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<Value> {
         "old": old.map(Value::Object).unwrap_or_else(|| json!({})),
         "columns": [],
         "errors": errors,
-    }))
+    });
+    Some((data, row))
+}
+
+/// The row of `t` with primary key `key` as `caller` reads it now: under their policies, and only the columns they
+/// may select. None if they can't see it.
+async fn read_as(rt: &Realtime, caller: &Caller, t: &cb_rest::schema::Table, key: &[(String, String)]) -> Option<Map<String, Value>> {
+    let rest = rt.rest();
+    let first = |ran: Ran| -> Option<Map<String, Value>> {
+        let Ran::Rows(r) = ran else { return None };
+        let text: String = r.first()?.get(0);
+        serde_json::from_str(&text).ok()
+    };
+    let warn = |e: cb_rest::RunError| {
+        let e = e.rest(caller.role);
+        if e.status.is_server_error() {
+            tracing::warn!("realtime: reading a change for a subscriber: {}", e.message);
+        }
+    };
+    let st = cb_rest::sql::row_json(t, key, None).ok()?;
+    match rest.run(caller, &st.sql, &st.params, true).await {
+        Ok(ran) => return first(ran),
+        // some columns are not theirs to read: send the others
+        Err(cb_rest::RunError::Sql(e)) if e.code().is_some_and(|c| c.code() == "42501") => {}
+        Err(e) => {
+            warn(e);
+            return None;
+        }
+    }
+    let st = cb_rest::sql::readable(t);
+    let Ran::Rows(r) = rest.run(caller, &st.sql, &st.params, true).await.map_err(warn).ok()? else { return None };
+    let r = r.first()?;
+    let cols: Vec<String> =
+        t.columns.iter().enumerate().filter(|(i, _)| r.get::<_, bool>(*i)).map(|(_, c)| c.name.clone()).collect();
+    if cols.is_empty() {
+        return None;
+    }
+    let st = cb_rest::sql::row_json(t, key, Some(&cols)).ok()?;
+    rest.run(caller, &st.sql, &st.params, true).await.map_err(warn).ok().and_then(first)
 }
 
 #[cfg(test)]
@@ -351,5 +402,13 @@ mod tests {
         assert!(!passes(&parse_filter("x=eq.null").unwrap(), &row), "null matches nothing");
         assert!(parse_filter("room=like.a").is_err());
         assert!(parse_filter("nonsense").is_err());
+    }
+
+    #[test]
+    fn a_token_past_its_exp_has_expired() {
+        let at = |exp: Value| Caller { role: Role::Authenticated, claims: json!({"sub": "u", "exp": exp}) };
+        assert!(expired(&at(json!(1))));
+        assert!(!expired(&at(json!(i64::MAX))));
+        assert!(!expired(&Caller { role: Role::Anon, claims: json!({}) }), "no exp, no end");
     }
 }
