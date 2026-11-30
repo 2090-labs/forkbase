@@ -15,6 +15,10 @@
 //! [chronos]
 //! bin = "/usr/local/bin/chronos"  # default: $CHRONOBASE_CHRONOS_BIN, next to chronobase, then PATH
 //! pg_listen = "127.0.0.1:54329"   # chronos mode: where apps reach the database over the Postgres protocol
+//!
+//! [auth]                          # sign-in for the app's people (see `Auth`)
+//! external_url = "https://api.example.com"   # where this server is reached; default http://<server.listen>
+//! site_url = "http://localhost:3000"          # the app: where emailed links and social sign-ins return
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -102,6 +106,152 @@ impl Default for Chronos {
     }
 }
 
+/// A secret setting (a client secret, a mail password): never printed.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "\"\"" } else { "\"..\"" })
+    }
+}
+
+impl Secret {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+}
+
+/// How sign-in emails (verify, sign-in link and code, reset, invite) go out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MailMode {
+    /// Written to the server's log, links included: for development only.
+    #[default]
+    Log,
+    /// Sent through an SMTP server (`[auth.email]` smtp_*).
+    Smtp,
+    /// Appended, one JSON line each, to `[auth.email] file`: for tests and for piping elsewhere.
+    File,
+    /// None: anything that needs an email is refused.
+    Off,
+}
+
+impl std::str::FromStr for MailMode {
+    type Err = ConfigError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "log" => Ok(MailMode::Log),
+            "smtp" => Ok(MailMode::Smtp),
+            "file" => Ok(MailMode::File),
+            "off" | "none" => Ok(MailMode::Off),
+            o => Err(ConfigError::Invalid(format!("auth.email.mode {o:?}: use log, smtp, file or off"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Email {
+    pub mode: MailMode,
+    /// The sender, as `Name <address>`.
+    pub from: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_user: String,
+    pub smtp_password: Secret,
+    /// `starttls` (default), `tls` (implicit, port 465) or `none` (a relay on this machine only).
+    pub smtp_tls: String,
+    /// mode `file`: where.
+    pub file: Option<PathBuf>,
+}
+
+impl Default for Email {
+    fn default() -> Self {
+        Email {
+            mode: MailMode::Log,
+            from: "Chronobase <noreply@localhost>".into(),
+            smtp_host: String::new(),
+            smtp_port: 587,
+            smtp_user: String::new(),
+            smtp_password: Secret::default(),
+            smtp_tls: "starttls".into(),
+            file: None,
+        }
+    }
+}
+
+/// A social sign-in provider's app (Google or GitHub). On when it has a client id and secret. The endpoints have the
+/// provider's defaults; they are settings so a test (or a compatible provider) can stand in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Provider {
+    pub client_id: String,
+    pub client_secret: Secret,
+    pub auth_url: Option<String>,
+    pub token_url: Option<String>,
+    /// Google: the userinfo endpoint. GitHub: the API's base (`/user`, `/user/emails` under it).
+    pub api_url: Option<String>,
+}
+
+impl Provider {
+    pub fn on(&self) -> bool {
+        !self.client_id.trim().is_empty() && !self.client_secret.is_empty()
+    }
+}
+
+/// Sign-in for the app's people (`/auth/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Auth {
+    /// Where this server is reached from outside (tokens name it as their issuer, emailed links point at it).
+    /// Default: `http://<server.listen>`.
+    pub external_url: Option<String>,
+    /// The app's own address: where people go back to after an emailed link or a social sign-in when the app names
+    /// no `redirect_to`. Always an allowed redirect.
+    pub site_url: Option<String>,
+    /// Other places `redirect_to` may send people: a URL allows itself and the paths under it.
+    pub redirect_urls: Vec<String>,
+    /// Browser origins that may call `/auth/v1` (CORS). The site URL's origin is always one.
+    pub origins: Vec<String>,
+    /// New people may sign up (off: only those an admin makes or invites).
+    pub signups: bool,
+    /// Email and password sign-in.
+    pub passwords: bool,
+    /// Emailed sign-in links and six-digit codes.
+    pub magic_links: bool,
+    /// A password sign-in waits until the address is verified.
+    pub require_verified: bool,
+    /// How long an access token lives, in seconds.
+    pub access_ttl_s: u64,
+    pub email: Email,
+    pub google: Provider,
+    pub github: Provider,
+}
+
+impl Default for Auth {
+    fn default() -> Self {
+        Auth {
+            external_url: None,
+            site_url: None,
+            redirect_urls: vec![],
+            origins: vec![],
+            signups: true,
+            passwords: true,
+            magic_links: true,
+            require_verified: false,
+            access_ttl_s: 3600,
+            email: Email::default(),
+            google: Provider::default(),
+            github: Provider::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -109,6 +259,7 @@ struct File {
     server: Server,
     database: Database,
     chronos: Chronos,
+    auth: Auth,
 }
 
 impl Default for File {
@@ -118,8 +269,21 @@ impl Default for File {
             server: Server::default(),
             database: Database::default(),
             chronos: Chronos::default(),
+            auth: Auth::default(),
         }
     }
+}
+
+fn flag(k: &str, v: &str) -> Result<bool, ConfigError> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(ConfigError::Invalid(format!("{k} {v:?}: use true or false"))),
+    }
+}
+
+fn list(v: &str) -> Vec<String> {
+    v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 
 /// The resolved configuration.
@@ -133,6 +297,8 @@ pub struct Config {
     pub pool_size: usize,
     pub chronos_bin: Option<PathBuf>,
     pub chronos_pg_listen: SocketAddr,
+    /// `[auth]` (`external_url` without a trailing slash; None: the address the server listens on).
+    pub auth: Auth,
 }
 
 impl Config {
@@ -175,6 +341,33 @@ impl Config {
                 }
                 "CHRONOBASE_CHRONOS_BIN" => f.chronos.bin = Some(PathBuf::from(v)),
                 "CHRONOBASE_CHRONOS_PG_LISTEN" => f.chronos.pg_listen = v,
+                "CHRONOBASE_EXTERNAL_URL" => f.auth.external_url = Some(v),
+                "CHRONOBASE_SITE_URL" => f.auth.site_url = Some(v),
+                "CHRONOBASE_REDIRECT_URLS" => f.auth.redirect_urls = list(&v),
+                "CHRONOBASE_ORIGINS" => f.auth.origins = list(&v),
+                "CHRONOBASE_SIGNUPS" => f.auth.signups = flag(&k, &v)?,
+                "CHRONOBASE_PASSWORDS" => f.auth.passwords = flag(&k, &v)?,
+                "CHRONOBASE_MAGIC_LINKS" => f.auth.magic_links = flag(&k, &v)?,
+                "CHRONOBASE_REQUIRE_VERIFIED" => f.auth.require_verified = flag(&k, &v)?,
+                "CHRONOBASE_ACCESS_TTL_S" => {
+                    f.auth.access_ttl_s =
+                        v.parse().map_err(|_| ConfigError::Invalid(format!("CHRONOBASE_ACCESS_TTL_S {v:?}")))?
+                }
+                "CHRONOBASE_MAIL" => f.auth.email.mode = v.parse()?,
+                "CHRONOBASE_MAIL_FROM" => f.auth.email.from = v,
+                "CHRONOBASE_MAIL_FILE" => f.auth.email.file = Some(PathBuf::from(v)),
+                "CHRONOBASE_SMTP_HOST" => f.auth.email.smtp_host = v,
+                "CHRONOBASE_SMTP_PORT" => {
+                    f.auth.email.smtp_port =
+                        v.parse().map_err(|_| ConfigError::Invalid(format!("CHRONOBASE_SMTP_PORT {v:?}")))?
+                }
+                "CHRONOBASE_SMTP_USER" => f.auth.email.smtp_user = v,
+                "CHRONOBASE_SMTP_PASSWORD" => f.auth.email.smtp_password = Secret(v),
+                "CHRONOBASE_SMTP_TLS" => f.auth.email.smtp_tls = v,
+                "CHRONOBASE_GOOGLE_CLIENT_ID" => f.auth.google.client_id = v,
+                "CHRONOBASE_GOOGLE_CLIENT_SECRET" => f.auth.google.client_secret = Secret(v),
+                "CHRONOBASE_GITHUB_CLIENT_ID" => f.auth.github.client_id = v,
+                "CHRONOBASE_GITHUB_CLIENT_SECRET" => f.auth.github.client_secret = Secret(v),
                 _ => {}
             }
         }
@@ -186,14 +379,25 @@ impl Config {
         let addr = |what: &str, s: &str| -> Result<SocketAddr, ConfigError> {
             s.parse().map_err(|_| ConfigError::Invalid(format!("{what} {s:?}: give an address and port, as 127.0.0.1:8000")))
         };
+        let listen = addr("server.listen", &f.server.listen)?;
+        let mut auth = f.auth;
+        // unset: filled in by the server once it is listening (the port may be chosen then)
+        auth.external_url =
+            auth.external_url.take().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
+        if let Some(file) = &auth.email.file
+            && file.is_relative()
+        {
+            auth.email.file = Some(data.join(file));
+        }
         let cfg = Config {
-            data,
-            listen: addr("server.listen", &f.server.listen)?,
+            listen,
             mode: f.database.mode,
             database_url: f.database.url.filter(|u| !u.trim().is_empty()),
             pool_size: f.database.pool_size.max(1),
             chronos_bin: f.chronos.bin,
             chronos_pg_listen: addr("chronos.pg_listen", &f.chronos.pg_listen)?,
+            auth,
+            data,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -213,7 +417,40 @@ impl Config {
                 "chronos mode runs its own database: remove database.url (or CHRONOBASE_DATABASE_URL)".into(),
             )),
             _ => Ok(()),
+        }?;
+        let a = &self.auth;
+        let web = |what: &str, u: &str| -> Result<(), ConfigError> {
+            if u.starts_with("https://") || u.starts_with("http://") {
+                Ok(())
+            } else {
+                Err(ConfigError::Invalid(format!("{what} {u:?} must start with https:// or http://")))
+            }
+        };
+        if let Some(u) = &a.external_url {
+            web("auth.external_url", u)?;
         }
+        if let Some(s) = &a.site_url {
+            web("auth.site_url", s)?;
+        }
+        for u in &a.redirect_urls {
+            web("auth.redirect_urls", u)?;
+        }
+        if a.access_ttl_s < 60 || a.access_ttl_s > 7 * 86_400 {
+            return Err(ConfigError::Invalid("auth.access_ttl_s must be between 60 and 604800 seconds".into()));
+        }
+        match a.email.mode {
+            MailMode::Smtp if a.email.smtp_host.trim().is_empty() => {
+                return Err(ConfigError::Invalid("auth.email.mode smtp needs auth.email.smtp_host".into()));
+            }
+            MailMode::Smtp if !["starttls", "tls", "none"].contains(&a.email.smtp_tls.as_str()) => {
+                return Err(ConfigError::Invalid("auth.email.smtp_tls is starttls, tls or none".into()));
+            }
+            MailMode::File if a.email.file.is_none() => {
+                return Err(ConfigError::Invalid("auth.email.mode file needs auth.email.file".into()));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// The text of a new `chronobase.toml` for `mode` (and, in postgres mode, `url`).
@@ -229,7 +466,14 @@ impl Config {
         format!(
             "# Chronobase configuration. Any setting can be overridden by a CHRONOBASE_* variable.\n\
              data = \".chronobase\"\n\n[server]\nlisten = \"127.0.0.1:8000\"\n\n[database]\n{db}pool_size = 16\n\n\
-             [chronos]\n# bin = \"/usr/local/bin/chronos\"\npg_listen = \"127.0.0.1:54329\"\n"
+             [chronos]\n# bin = \"/usr/local/bin/chronos\"\npg_listen = \"127.0.0.1:54329\"\n\n\
+             [auth]\n# external_url = \"https://api.example.com\"\n# site_url = \"http://localhost:3000\"\n\
+             redirect_urls = []\norigins = []\nsignups = true\npasswords = true\nmagic_links = true\n\
+             require_verified = false\naccess_ttl_s = 3600\n\n[auth.email]\nmode = \"log\"   # smtp, file or off\n\
+             # from = \"My App <noreply@example.com>\"\n# smtp_host = \"smtp.example.com\"\n# smtp_port = 587\n\
+             # smtp_user = \"apikey\"\n# smtp_password: set CHRONOBASE_SMTP_PASSWORD\n\n\
+             # [auth.google]\n# client_id = \"...\"   # client_secret: CHRONOBASE_GOOGLE_CLIENT_SECRET\n\
+             # [auth.github]\n# client_id = \"...\"   # client_secret: CHRONOBASE_GITHUB_CLIENT_SECRET\n"
         )
     }
 }
@@ -289,6 +533,37 @@ mod tests {
         assert!(e.to_string().contains("postgres://"));
         let e = parse(None, &[("CHRONOBASE_DATABASE_URL", "postgres://a@b/c"), ("CHRONOBASE_LISTEN", "8000")]).unwrap_err();
         assert!(e.to_string().contains("server.listen"));
+    }
+
+    #[test]
+    fn auth_settings() {
+        let pg = ("CHRONOBASE_DATABASE_URL", "postgres://u@h/db");
+        let c = parse(None, &[pg]).unwrap();
+        assert_eq!(c.auth.external_url, None, "the server fills it in from where it listens");
+        assert!(c.auth.signups && c.auth.passwords && !c.auth.require_verified);
+        let c = parse(
+            None,
+            &[
+                pg,
+                ("CHRONOBASE_EXTERNAL_URL", "https://api.example.com/"),
+                ("CHRONOBASE_SIGNUPS", "false"),
+                ("CHRONOBASE_ORIGINS", "http://a.test, http://b.test"),
+                ("CHRONOBASE_GOOGLE_CLIENT_SECRET", "shh"),
+                ("CHRONOBASE_MAIL", "file"),
+                ("CHRONOBASE_MAIL_FILE", "mail.jsonl"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(c.auth.external_url.as_deref(), Some("https://api.example.com"));
+        assert!(!c.auth.signups);
+        assert_eq!(c.auth.origins, vec!["http://a.test", "http://b.test"]);
+        assert_eq!(c.auth.email.file, Some(PathBuf::from("/srv/app/.chronobase/mail.jsonl")), "under the data folder");
+        assert!(!format!("{c:?}").contains("shh"), "secrets are never printed");
+        assert!(!c.auth.google.on(), "no client id");
+        let e = parse(None, &[pg, ("CHRONOBASE_MAIL", "smtp")]).unwrap_err();
+        assert!(e.to_string().contains("smtp_host"));
+        let e = parse(None, &[pg, ("CHRONOBASE_SITE_URL", "localhost:3000")]).unwrap_err();
+        assert!(e.to_string().contains("auth.site_url"));
     }
 
     #[test]

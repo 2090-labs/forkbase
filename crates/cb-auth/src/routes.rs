@@ -1,0 +1,1015 @@
+//! The public endpoints under `/auth/v1`, and what they share: checking addresses and passwords, hashing, sessions,
+//! where people may be sent back to, the emailed links.
+
+use crate::error::{Body, Fail, Res};
+use crate::keys::{now, s256, same};
+use crate::mail::Kind;
+use crate::store::{self, Event, NewOnce, NewUser, Refresh, User};
+use crate::{Auth, Caller, PREFIX, Role};
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use axum::extract::{Form, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub const MIN_PASSWORD: usize = 8;
+pub const MAX_PASSWORD: usize = 256;
+pub const MAX_NAME: usize = 120;
+pub const VERIFY_TTL_S: i64 = 24 * 3600;
+pub const RESET_TTL_S: i64 = 3600;
+pub const INVITE_TTL_S: i64 = 7 * 86_400;
+pub const MAGIC_TTL_S: i64 = 15 * 60;
+pub const CODE_TTL_S: i64 = 5 * 60;
+
+pub fn router(auth: Auth) -> Router {
+    Router::new()
+        .route(&format!("{PREFIX}/settings"), get(settings))
+        .route(&format!("{PREFIX}/signup"), post(signup))
+        .route(&format!("{PREFIX}/token"), post(token))
+        .route(&format!("{PREFIX}/logout"), post(logout))
+        .route(&format!("{PREFIX}/user"), get(user).put(update_user))
+        .route(&format!("{PREFIX}/recover"), post(recover))
+        .route(&format!("{PREFIX}/reset"), post(reset))
+        .route(&format!("{PREFIX}/resend"), post(resend))
+        .route(&format!("{PREFIX}/otp"), post(otp))
+        .route(&format!("{PREFIX}/verify"), get(verify_page).post(verify_link))
+        .route(&format!("{PREFIX}/.well-known/jwks.json"), get(jwks))
+        .with_state(auth)
+}
+
+// ---- checks ----
+
+pub fn email(e: &str) -> Res<String> {
+    let e = e.trim().to_ascii_lowercase();
+    let ok = e.len() <= 254
+        && e.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.'))
+        && !e.chars().any(|c| c.is_whitespace() || c.is_control());
+    if ok { Ok(e) } else { Err(Fail::bad("that is not an email address")) }
+}
+
+pub fn password(p: &str) -> Res<()> {
+    let n = p.chars().count();
+    if n < MIN_PASSWORD {
+        return Err(Fail::bad(format!("the password needs at least {MIN_PASSWORD} characters")));
+    }
+    if n > MAX_PASSWORD {
+        return Err(Fail::bad(format!("the password can have at most {MAX_PASSWORD} characters")));
+    }
+    Ok(())
+}
+
+pub fn name(n: Option<&str>) -> Res<Option<String>> {
+    match n.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) if n.chars().count() > MAX_NAME => Err(Fail::bad(format!("a name has at most {MAX_NAME} characters"))),
+        n => Ok(n.map(String::from)),
+    }
+}
+
+pub fn metadata(v: Option<Value>) -> Res<Value> {
+    match v {
+        None | Some(Value::Null) => Ok(json!({})),
+        Some(v @ Value::Object(_)) if v.to_string().len() <= 16_384 => Ok(v),
+        Some(Value::Object(_)) => Err(Fail::bad("metadata can be at most 16 KB")),
+        Some(_) => Err(Fail::bad("metadata is a JSON object")),
+    }
+}
+
+/// Argon2id with the crate's defaults (19 MiB, 2 passes), off the async threads.
+pub async fn hash_password(p: String) -> Res<String> {
+    tokio::task::spawn_blocking(move || {
+        let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>()).map_err(|e| e.to_string())?;
+        Argon2::default().hash_password(p.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(Fail::internal)?
+    .map_err(Fail::internal)
+}
+
+pub async fn check_password(p: String, hash: String) -> Res<bool> {
+    tokio::task::spawn_blocking(move || {
+        PasswordHash::new(&hash).is_ok_and(|h| Argon2::default().verify_password(p.as_bytes(), &h).is_ok())
+    })
+    .await
+    .map_err(Fail::internal)
+}
+
+/// Checked against when an address has no password, so a wrong address takes as long as a wrong password.
+static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+async fn dummy_hash() -> Res<String> {
+    if let Some(h) = DUMMY.get() {
+        return Ok(h.clone());
+    }
+    let h = hash_password("not a password anyone has".into()).await?;
+    Ok(DUMMY.get_or_init(|| h).clone())
+}
+
+// ---- who is calling ----
+
+pub fn ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+pub fn user_agent(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.chars().take(300).collect::<String>())
+        .filter(|v| !v.is_empty())
+}
+
+/// Records an event for this request.
+pub async fn event(auth: &Auth, kind: &str, user: Option<&str>, email: Option<&str>, h: Option<&HeaderMap>, detail: Value) {
+    let ip = h.and_then(ip);
+    let ua = h.and_then(user_agent);
+    store::event(
+        auth.db(),
+        Event { kind, user_id: user, email, ip: ip.as_deref(), user_agent: ua.as_deref(), detail },
+    )
+    .await;
+}
+
+/// Any API key (anon or service), or the caller's own token: every public endpoint wants one.
+async fn key(auth: &Auth, h: &HeaderMap) -> Res<Caller> {
+    auth.caller(h).await
+}
+
+/// Refuses when the email or the address has failed too often lately.
+async fn throttle(auth: &Auth, keys: &[String], e: &str, h: &HeaderMap) -> Res<()> {
+    if store::failures(auth.db(), keys).await? >= store::MAX_FAILURES {
+        event(auth, "locked", None, Some(e), Some(h), json!({})).await;
+        return Err(Fail::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_attempts",
+            "too many failed sign-ins: wait 15 minutes and try again",
+        ));
+    }
+    Ok(())
+}
+
+/// By address, and by the caller's IP when a proxy says it (without one, every caller would share one key and
+/// ten failures anywhere would lock everyone out).
+fn throttle_keys(e: &str, h: &HeaderMap) -> Vec<String> {
+    let mut keys = vec![format!("email:{e}")];
+    if let Some(ip) = ip(h) {
+        keys.push(format!("ip:{ip}"));
+    }
+    keys
+}
+
+// ---- sessions ----
+
+/// A new session for `user`, begun with `method`: an access token and the first refresh token.
+pub async fn open_session(auth: &Auth, user: &User, method: &str, h: &HeaderMap) -> Res<Value> {
+    let (ip, ua) = (ip(h), user_agent(h));
+    let sid = store::open_session(auth.db(), &user.id, method, ip.as_deref(), ua.as_deref()).await?;
+    event(auth, "signin", Some(&user.id), Some(&user.email), Some(h), json!({"method": method})).await;
+    issue(auth, user, &sid).await
+}
+
+/// An access token and a fresh refresh token for session `sid` (Supabase's shape).
+pub async fn issue(auth: &Auth, user: &User, sid: &str) -> Res<Value> {
+    let t = now();
+    let ttl = auth.cfg().access_ttl_s as i64;
+    let access = auth
+        .keys()
+        .sign(json!({
+            "aud": "authenticated",
+            "sub": user.id,
+            "email": user.email,
+            "email_verified": user.email_verified.is_some(),
+            "role": "authenticated",
+            "session_id": sid,
+            "app_metadata": user.app_metadata,
+            "user_metadata": user.user_metadata,
+            "aal": "aal1",
+            "is_anonymous": false,
+            "iat": t,
+            "exp": t + ttl,
+        }))
+        .await?;
+    let refresh = store::new_refresh(auth.db(), sid).await?;
+    Ok(json!({
+        "access_token": access,
+        "token_type": "bearer",
+        "expires_in": ttl,
+        "expires_at": t + ttl,
+        "refresh_token": refresh,
+        "user": user.json(),
+    }))
+}
+
+/// The person behind an access token, if the token checks out, its session is open and the account is usable.
+pub async fn signed_in(auth: &Auth, h: &HeaderMap) -> Res<(User, Caller)> {
+    let c = auth.caller(h).await?;
+    let uid = c.user_id().ok_or_else(|| Fail::unauthorized("sign in first: send Authorization: Bearer <access token>"))?;
+    if let Some(sid) = c.claims["session_id"].as_str()
+        && !store::session_open(auth.db(), sid).await?
+    {
+        return Err(Fail::unauthorized("this session has ended: sign in again"));
+    }
+    let user = store::user_by_id(auth.db(), uid).await?.ok_or_else(|| Fail::unauthorized("this account no longer exists"))?;
+    if user.disabled {
+        return Err(Fail::forbidden("this account is disabled"));
+    }
+    Ok((user, c))
+}
+
+// ---- where people may be sent back to ----
+
+fn under(full: &str, base: &str) -> bool {
+    let b = base.trim_end_matches('/');
+    full == b
+        || full.strip_prefix(b).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#'))
+}
+
+/// `to` if people may be sent there: the site URL or a redirect URL (or a path under one), or an allowed origin.
+pub fn allowed_redirect(auth: &Auth, to: &str) -> Res<String> {
+    let bad = || Fail::bad(format!("{to} is not a redirect this server allows: add it to auth.redirect_urls"));
+    let u = url::Url::parse(to.trim()).map_err(|_| bad())?;
+    if !matches!(u.scheme(), "https" | "http") || u.host_str().is_none() || !u.username().is_empty() {
+        return Err(bad());
+    }
+    let full = u.to_string();
+    let cfg = auth.cfg();
+    let canon = |s: &str| url::Url::parse(s).map(|u| u.to_string()).unwrap_or_else(|_| s.to_string());
+    let ok = cfg.site_url.iter().chain(cfg.redirect_urls.iter()).any(|b| under(&full, &canon(b)))
+        || auth.origin_allowed(&u.origin().ascii_serialization());
+    if ok { Ok(full) } else { Err(bad()) }
+}
+
+/// Where to send people back to: `to` if given (and allowed), else the site URL, else the first redirect URL.
+pub fn redirect_for(auth: &Auth, to: Option<&str>) -> Res<Option<String>> {
+    match to.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => allowed_redirect(auth, t).map(Some),
+        None => Ok(auth.cfg().site_url.clone().or_else(|| auth.cfg().redirect_urls.first().cloned())),
+    }
+}
+
+pub fn with_params(base: &str, params: &[(&str, &str)]) -> String {
+    match url::Url::parse(base) {
+        Ok(mut u) => {
+            {
+                let mut q = u.query_pairs_mut();
+                for (k, v) in params {
+                    q.append_pair(k, v);
+                }
+            }
+            u.to_string()
+        }
+        Err(_) => base.to_string(),
+    }
+}
+
+/// The app's `code_challenge`: base64url(SHA-256(code_verifier)).
+pub fn challenge(c: Option<&str>) -> Res<String> {
+    let c = c.map(str::trim).unwrap_or("");
+    if c.len() < 43 || c.len() > 128 || !c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(Fail::bad(
+            "code_challenge is required: base64url(SHA-256(code_verifier)), with code_verifier a random string the \
+             page keeps and sends with grant_type pkce",
+        ));
+    }
+    Ok(c.to_string())
+}
+
+fn email_off() -> Fail {
+    Fail::new(StatusCode::SERVICE_UNAVAILABLE, "email_off", "email is not set up on this server (auth.email.mode)")
+}
+
+/// The answer to every "email me" call, sent or not: it never says which addresses have accounts.
+fn sent() -> (StatusCode, Json<Value>) {
+    (StatusCode::ACCEPTED, Json(json!({"sent": true, "message": "if that address can use this, an email is on its way"})))
+}
+
+/// Emails a one-time token's link; if it doesn't go out, the token goes too (nothing was delivered).
+async fn send_once(auth: &Auth, to: &str, k: Kind, link: &str, code: Option<&str>, token: &str) -> Res<()> {
+    if let Err(e) = auth.mailer().send(to, k, link, code).await {
+        store::drop_once(auth.db(), token).await;
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn send_verify(auth: &Auth, user: &User, back: Option<&str>, h: &HeaderMap) -> Res<bool> {
+    let made = store::new_once_mailed(
+        auth.db(),
+        NewOnce {
+            kind: "verify",
+            email: &user.email,
+            user_id: Some(&user.id),
+            ttl_s: VERIFY_TTL_S,
+            code: false,
+            detail: json!({"redirect_to": back}),
+        },
+    )
+    .await?;
+    let Some((token, _)) = made else { return Ok(false) };
+    let link = with_params(&format!("{}/verify", auth.issuer()), &[("token", &token)]);
+    send_once(auth, &user.email, Kind::Verify, &link, None, &token).await?;
+    event(auth, "verify_sent", Some(&user.id), Some(&user.email), Some(h), json!({})).await;
+    Ok(true)
+}
+
+/// Emails `user` a link to `back` carrying a reset token (an invitation lives longer). False: the address had its
+/// hourly share.
+pub async fn send_reset(auth: &Auth, user: &User, back: &str, invite: bool) -> Res<bool> {
+    let made = store::new_once_mailed(
+        auth.db(),
+        NewOnce {
+            kind: "reset",
+            email: &user.email,
+            user_id: Some(&user.id),
+            ttl_s: if invite { INVITE_TTL_S } else { RESET_TTL_S },
+            code: false,
+            detail: json!({}),
+        },
+    )
+    .await?;
+    let Some((token, _)) = made else { return Ok(false) };
+    let link = with_params(back, &[("type", if invite { "invite" } else { "recovery" }), ("token", &token)]);
+    send_once(auth, &user.email, if invite { Kind::Invite } else { Kind::Reset }, &link, None, &token).await?;
+    Ok(true)
+}
+
+// ---- the endpoints ----
+
+/// `GET /settings`: how people may sign in, for the app's sign-in page.
+async fn settings(State(auth): State<Auth>, h: HeaderMap) -> Res<Json<Value>> {
+    key(&auth, &h).await?;
+    let c = auth.cfg();
+    let mut providers = vec![];
+    if c.google.on() {
+        providers.push("google");
+    }
+    if c.github.on() {
+        providers.push("github");
+    }
+    Ok(Json(json!({
+        "passwords": c.passwords,
+        "magic_links": c.magic_links && auth.mailer().on(),
+        "signups": c.signups,
+        "require_verified": c.require_verified,
+        "providers": providers,
+        "email": auth.mailer().on(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SignUp {
+    email: String,
+    password: String,
+    name: Option<String>,
+    /// the user's own metadata (`user_metadata`)
+    data: Option<Value>,
+    redirect_to: Option<String>,
+}
+
+/// `POST /signup {email, password, name?, data?, redirect_to?}`: a new user, signed in (unless verification is
+/// required), and an email to verify the address.
+async fn signup(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<SignUp>) -> Res<(StatusCode, Json<Value>)> {
+    key(&auth, &h).await?;
+    let c = auth.cfg();
+    if !c.signups {
+        return Err(Fail::forbidden("this app does not take new sign-ups"));
+    }
+    if !c.passwords {
+        return Err(Fail::forbidden("this app does not use passwords: sign in with an emailed link or code"));
+    }
+    let e = email(&b.email)?;
+    password(&b.password)?;
+    let nm = name(b.name.as_deref())?;
+    let data = metadata(b.data)?;
+    let back = redirect_for(&auth, b.redirect_to.as_deref())?;
+    if c.require_verified && !auth.mailer().on() {
+        return Err(email_off());
+    }
+    let hash = hash_password(b.password).await?;
+    let made = store::create_user(
+        auth.db(),
+        NewUser { email: &e, password_hash: Some(hash), name: nm, verified: false, app_metadata: json!({"provider": "email"}), user_metadata: data },
+    )
+    .await?;
+    let Some(user) = made else {
+        return Err(Fail::conflict("that email already has an account: sign in instead"));
+    };
+    event(&auth, "signup", Some(&user.id), Some(&e), Some(&h), json!({"method": "password"})).await;
+    let sent = auth.mailer().on() && send_verify(&auth, &user, back.as_deref(), &h).await.unwrap_or(false);
+    if c.require_verified && !sent {
+        // an account that must verify, with no email to verify by, could never sign in, nor sign up again
+        store::delete_user(auth.db(), &user.id).await?;
+        return Err(Fail::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "email_unavailable",
+            "the verification email couldn't be sent, and this app needs it: nothing was made, try again later",
+        ));
+    }
+    if c.require_verified {
+        return Ok((StatusCode::CREATED, Json(json!({"user": user.json(), "verification_sent": true, "session": null}))));
+    }
+    let mut out = open_session(&auth, &user, "password", &h).await?;
+    out["verification_sent"] = json!(sent);
+    Ok((StatusCode::CREATED, Json(out)))
+}
+
+#[derive(Deserialize, Default)]
+struct Grant {
+    grant_type: Option<String>,
+    email: Option<String>,
+    password: Option<String>,
+    refresh_token: Option<String>,
+    code: Option<String>,
+    auth_code: Option<String>,
+    code_verifier: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GrantQuery {
+    grant_type: Option<String>,
+}
+
+/// `POST /token?grant_type=...` (or `grant_type` in the body):
+/// `password {email, password}`; `refresh_token {refresh_token}`; `email_code {email, code}` (the six-digit code of
+/// a sign-in email); `pkce {auth_code, code_verifier}` (the `?code=` an emailed link or a social sign-in handed the
+/// app's page; `authorization_code` with `code` is the same).
+async fn token(State(auth): State<Auth>, h: HeaderMap, Query(q): Query<GrantQuery>, Body(g): Body<Grant>) -> Res<Json<Value>> {
+    key(&auth, &h).await?;
+    let c = auth.cfg();
+    let gt = q.grant_type.or(g.grant_type.clone()).unwrap_or_default();
+    match gt.as_str() {
+        "password" => {
+            if !c.passwords {
+                return Err(Fail::forbidden("this app does not use passwords"));
+            }
+            let e = email(g.email.as_deref().unwrap_or(""))?;
+            let p = g.password.unwrap_or_default();
+            let keys = throttle_keys(&e, &h);
+            throttle(&auth, &keys, &e, &h).await?;
+            let user = store::user_by_email(auth.db(), &e).await?;
+            let wrong = || Fail::new(StatusCode::BAD_REQUEST, "invalid_credentials", "the email or the password is wrong");
+            let Some((user, hash)) = user.and_then(|u| u.password_hash.clone().map(|h| (u, h))) else {
+                // no such user, or one without a password: the same answer, the same time
+                check_password(p, dummy_hash().await?).await?;
+                store::failed(auth.db(), &keys).await?;
+                event(&auth, "signin_failed", None, Some(&e), Some(&h), json!({"why": "no password"})).await;
+                return Err(wrong());
+            };
+            if !check_password(p, hash).await? {
+                store::failed(auth.db(), &keys).await?;
+                event(&auth, "signin_failed", Some(&user.id), Some(&e), Some(&h), json!({"why": "wrong password"})).await;
+                return Err(wrong());
+            }
+            if user.disabled {
+                return Err(Fail::forbidden("this account is disabled"));
+            }
+            if c.require_verified && user.email_verified.is_none() {
+                return Err(Fail::new(
+                    StatusCode::FORBIDDEN,
+                    "email_not_verified",
+                    "verify your email first: follow the link we sent (POST /auth/v1/resend sends another)",
+                ));
+            }
+            Ok(Json(open_session(&auth, &user, "password", &h).await?))
+        }
+        "refresh_token" => {
+            let rt = g.refresh_token.unwrap_or_default();
+            let bad = || Fail::new(StatusCode::BAD_REQUEST, "invalid_grant", "the refresh token is not valid: sign in again");
+            match store::spend_refresh(auth.db(), &rt).await? {
+                Refresh::Invalid => Err(bad()),
+                Refresh::Reused { session, user_id } => {
+                    tracing::warn!(%session, "refresh token reused: session ended");
+                    event(&auth, "refresh_reused", Some(&user_id), None, Some(&h), json!({"session": session})).await;
+                    Err(bad())
+                }
+                Refresh::Ok { session, user_id } => {
+                    let user = store::user_by_id(auth.db(), &user_id).await?.ok_or_else(bad)?;
+                    if user.disabled {
+                        return Err(Fail::forbidden("this account is disabled"));
+                    }
+                    Ok(Json(issue(&auth, &user, &session).await?))
+                }
+            }
+        }
+        "email_code" | "otp" => {
+            if !c.magic_links {
+                return Err(Fail::forbidden("this app does not use emailed codes"));
+            }
+            let e = email(g.email.as_deref().unwrap_or(""))?;
+            let keys = throttle_keys(&e, &h);
+            throttle(&auth, &keys, &e, &h).await?;
+            let Some(once) = store::take_code(auth.db(), &e, g.code.as_deref().unwrap_or("")).await? else {
+                store::failed(auth.db(), &keys).await?;
+                event(&auth, "signin_failed", None, Some(&e), Some(&h), json!({"why": "wrong code"})).await;
+                return Err(Fail::new(StatusCode::BAD_REQUEST, "invalid_code", "that code is wrong or has expired: ask for a new one"));
+            };
+            let user = magic_user(&auth, &once, &h).await?;
+            Ok(Json(open_session(&auth, &user, "email_code", &h).await?))
+        }
+        "pkce" | "authorization_code" => {
+            let code = g.auth_code.or(g.code).unwrap_or_default();
+            let bad = || Fail::new(StatusCode::BAD_REQUEST, "invalid_grant", "that code is not valid (each works once, for 5 minutes): sign in again");
+            let Some(once) = store::take_once(auth.db(), &["code"], &code).await? else { return Err(bad()) };
+            let ch = once.detail["challenge"].as_str().unwrap_or("");
+            let verifier = g.code_verifier.unwrap_or_default();
+            if verifier.is_empty() || !same(s256(&verifier).as_bytes(), ch.as_bytes()) {
+                return Err(Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_grant",
+                    "code_verifier doesn't match the code_challenge this sign-in began with: sign in again from this page",
+                ));
+            }
+            let uid = once.user_id.ok_or_else(bad)?;
+            let user = store::user_by_id(auth.db(), &uid).await?.ok_or_else(bad)?;
+            if user.disabled {
+                return Err(Fail::forbidden("this account is disabled"));
+            }
+            let method = once.detail["method"].as_str().unwrap_or("magic_link").to_string();
+            // the way this sign-in began must still be on
+            let still_on = match method.as_str() {
+                "magic_link" => c.magic_links,
+                "google" => c.google.on(),
+                "github" => c.github.on(),
+                _ => false,
+            };
+            if !still_on {
+                return Err(Fail::forbidden("that way of signing in is off for this app"));
+            }
+            Ok(Json(open_session(&auth, &user, &method, &h).await?))
+        }
+        _ => Err(Fail::bad("grant_type is password, refresh_token, email_code or pkce")),
+    }
+}
+
+/// The user an emailed link or code signs in: the one it was sent to, or a new one if sign-ups are open. Either
+/// way the address is now verified: the person read the email.
+pub async fn magic_user(auth: &Auth, once: &store::Once, h: &HeaderMap) -> Res<User> {
+    let existing = match &once.user_id {
+        Some(id) => store::user_by_id(auth.db(), id).await?,
+        None => store::user_by_email(auth.db(), &once.email).await?,
+    };
+    let mut user = match existing {
+        Some(u) => u,
+        None if auth.cfg().signups => {
+            let u = store::create_user(
+                auth.db(),
+                NewUser {
+                    email: &once.email,
+                    password_hash: None,
+                    name: None,
+                    verified: true,
+                    app_metadata: json!({"provider": "email"}),
+                    user_metadata: json!({}),
+                },
+            )
+            .await?;
+            let u = match u {
+                Some(u) => u,
+                None => store::user_by_email(auth.db(), &once.email)
+                    .await?
+                    .ok_or_else(|| Fail::conflict("that email just got an account: sign in again"))?,
+            };
+            event(auth, "signup", Some(&u.id), Some(&u.email), Some(h), json!({"method": "email_code"})).await;
+            u
+        }
+        None => return Err(Fail::forbidden("this app does not take new sign-ups")),
+    };
+    if user.disabled {
+        return Err(Fail::forbidden("this account is disabled"));
+    }
+    if user.email_verified.is_none() {
+        store::mark_verified(auth.db(), &mut user).await?;
+        event(auth, "verified", Some(&user.id), Some(&user.email), Some(h), json!({"by": "email"})).await;
+    }
+    Ok(user)
+}
+
+#[derive(Deserialize, Default)]
+struct Logout {
+    refresh_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LogoutQuery {
+    scope: Option<String>,
+}
+
+/// `POST /logout?scope=local|global|others` with the access token (or `{refresh_token}`): ends this session, every
+/// session of the person, or every other one. An access token already handed out still works until it expires.
+async fn logout(
+    State(auth): State<Auth>,
+    h: HeaderMap,
+    Query(q): Query<LogoutQuery>,
+    body: axum::body::Bytes,
+) -> Res<StatusCode> {
+    let c = key(&auth, &h).await?;
+    let b: Logout = if body.iter().all(u8::is_ascii_whitespace) {
+        Logout::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|e| Fail::bad(format!("the body: {e}")))?
+    };
+    let (uid, sid) = match (c.user_id(), b.refresh_token.as_deref()) {
+        (Some(u), _) => (u.to_string(), c.claims["session_id"].as_str().map(String::from)),
+        (None, Some(rt)) => {
+            let Some(sid) = store::session_of_refresh(auth.db(), rt).await? else { return Ok(StatusCode::NO_CONTENT) };
+            let Some(uid) = store::end_session(auth.db(), &sid).await? else { return Ok(StatusCode::NO_CONTENT) };
+            event(&auth, "signout", Some(&uid), None, Some(&h), json!({"scope": "local"})).await;
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        (None, None) => return Err(Fail::unauthorized("send the access token, or {refresh_token}")),
+    };
+    let scope = q.scope.as_deref().unwrap_or("local");
+    match scope {
+        "local" => {
+            if let Some(s) = &sid {
+                store::end_session(auth.db(), s).await?;
+            }
+        }
+        "global" => {
+            store::end_sessions(auth.db(), &uid, None).await?;
+        }
+        "others" => {
+            store::end_sessions(auth.db(), &uid, sid.as_deref()).await?;
+        }
+        _ => return Err(Fail::bad("scope is local, global or others")),
+    }
+    event(&auth, "signout", Some(&uid), None, Some(&h), json!({"scope": scope})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /user` with the access token: who it is.
+async fn user(State(auth): State<Auth>, h: HeaderMap) -> Res<Json<Value>> {
+    let (user, _) = signed_in(&auth, &h).await?;
+    Ok(Json(user.json()))
+}
+
+#[derive(Deserialize)]
+struct UserUpdate {
+    password: Option<String>,
+    name: Option<String>,
+    data: Option<Value>,
+}
+
+/// `PUT /user {password?, name?, data?}` with the access token: changes the person's own password, name or
+/// `user_metadata`. A new password ends every other session.
+async fn update_user(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<UserUpdate>) -> Res<Json<Value>> {
+    let (user, c) = signed_in(&auth, &h).await?;
+    let t = now();
+    if let Some(p) = b.password {
+        if !auth.cfg().passwords {
+            return Err(Fail::forbidden("this app does not use passwords"));
+        }
+        password(&p)?;
+        let hash = hash_password(p).await?;
+        let conn = auth.db().conn().await?;
+        conn.execute("update auth.users set password_hash = $2, updated = $3 where id = $1", &[&user.id, &hash, &t]).await?;
+        drop(conn);
+        store::end_sessions(auth.db(), &user.id, c.claims["session_id"].as_str()).await?;
+        event(&auth, "password_changed", Some(&user.id), Some(&user.email), Some(&h), json!({})).await;
+    }
+    if b.name.is_some() {
+        let n = name(b.name.as_deref())?;
+        let conn = auth.db().conn().await?;
+        conn.execute("update auth.users set name = $2, updated = $3 where id = $1", &[&user.id, &n, &t]).await?;
+    }
+    if let Some(d) = b.data {
+        let Value::Object(add) = metadata(Some(d))? else { unreachable!() };
+        // merged into what is there, as Supabase does; a key set to null is removed
+        let mut m = user.user_metadata.as_object().cloned().unwrap_or_default();
+        for (k, v) in add {
+            if v.is_null() {
+                m.remove(&k);
+            } else {
+                m.insert(k, v);
+            }
+        }
+        let text = Value::Object(m).to_string();
+        if text.len() > 16_384 {
+            return Err(Fail::bad("metadata can be at most 16 KB"));
+        }
+        let conn = auth.db().conn().await?;
+        conn.execute("update auth.users set user_metadata = $2, updated = $3 where id = $1", &[&user.id, &text, &t]).await?;
+    }
+    let user = store::user_by_id(auth.db(), &user.id).await?.ok_or_else(|| Fail::unauthorized("this account no longer exists"))?;
+    Ok(Json(user.json()))
+}
+
+#[derive(Deserialize)]
+struct EmailOnly {
+    email: String,
+    redirect_to: Option<String>,
+}
+
+/// `POST /recover {email, redirect_to?}`: emails a link to the app's page (`?type=recovery&token=`), where the
+/// person sets a new password (`POST /reset`).
+async fn recover(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<EmailOnly>) -> Res<(StatusCode, Json<Value>)> {
+    key(&auth, &h).await?;
+    if !auth.cfg().passwords {
+        return Err(Fail::forbidden("this app does not use passwords"));
+    }
+    if !auth.mailer().on() {
+        return Err(email_off());
+    }
+    let e = email(&b.email)?;
+    let back = redirect_for(&auth, b.redirect_to.as_deref())?
+        .ok_or_else(|| Fail::bad("there is no page to reset the password on: set auth.site_url, or send redirect_to"))?;
+    // the lookup and the send happen after the answer, which is the same, as soon, for any address
+    tokio::spawn(async move {
+        let Ok(Some(user)) = store::user_by_email(auth.db(), &e).await else { return };
+        if user.disabled {
+            return;
+        }
+        match send_reset(&auth, &user, &back, false).await {
+            Ok(true) => event(&auth, "reset_sent", Some(&user.id), Some(&e), Some(&h), json!({})).await,
+            Ok(false) => {}
+            Err(x) => tracing::warn!("auth reset email not sent: {}", x.message),
+        }
+    });
+    Ok(sent())
+}
+
+#[derive(Deserialize)]
+struct ResetBody {
+    token: String,
+    password: String,
+}
+
+/// `POST /reset {token, password}`: the new password, from the emailed link's token (a reset or an invitation).
+/// Every other session ends; the person is signed in, and the address counts as verified.
+async fn reset(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<ResetBody>) -> Res<Json<Value>> {
+    key(&auth, &h).await?;
+    if !auth.cfg().passwords {
+        return Err(Fail::forbidden("this app does not use passwords"));
+    }
+    password(&b.password)?;
+    let gone = || Fail::unauthorized("that link has expired or was used already: ask for a new one");
+    // a live token first: hashing costs real CPU and memory, so a made-up token gets no hash
+    if store::peek_once(auth.db(), &b.token).await?.as_deref() != Some("reset") {
+        return Err(gone());
+    }
+    let hash = hash_password(b.password).await?;
+    let once = store::take_once(auth.db(), &["reset"], &b.token).await?.ok_or_else(gone)?;
+    let uid = once.user_id.ok_or_else(gone)?;
+    let mut user = store::user_by_id(auth.db(), &uid).await?.ok_or_else(|| Fail::unauthorized("this account no longer exists"))?;
+    if user.disabled {
+        return Err(Fail::forbidden("this account is disabled"));
+    }
+    let conn = auth.db().conn().await?;
+    conn.execute("update auth.users set password_hash = $2, updated = $3 where id = $1", &[&uid, &hash, &now()]).await?;
+    drop(conn);
+    store::spend_all(auth.db(), &uid, "reset").await?;
+    store::end_sessions(auth.db(), &uid, None).await?;
+    user.password_hash = Some(hash);
+    store::mark_verified(auth.db(), &mut user).await?;
+    event(&auth, "password_reset", Some(&uid), Some(&user.email), Some(&h), json!({})).await;
+    Ok(Json(open_session(&auth, &user, "reset", &h).await?))
+}
+
+/// `POST /resend {email, redirect_to?}`: another verification email, if the address has an unverified account.
+async fn resend(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<EmailOnly>) -> Res<(StatusCode, Json<Value>)> {
+    key(&auth, &h).await?;
+    if !auth.mailer().on() {
+        return Err(email_off());
+    }
+    let e = email(&b.email)?;
+    let back = redirect_for(&auth, b.redirect_to.as_deref())?;
+    tokio::spawn(async move {
+        let Ok(Some(user)) = store::user_by_email(auth.db(), &e).await else { return };
+        if user.disabled || user.email_verified.is_some() {
+            return;
+        }
+        if let Err(x) = send_verify(&auth, &user, back.as_deref(), &h).await {
+            tracing::warn!("auth verification email not sent: {}", x.message);
+        }
+    });
+    Ok(sent())
+}
+
+#[derive(Deserialize)]
+struct Otp {
+    email: String,
+    redirect_to: Option<String>,
+    code_challenge: Option<String>,
+}
+
+/// `POST /otp {email, code_challenge, redirect_to?}`: emails a sign-in link and a six-digit code
+/// (`grant_type=email_code`). The link ends on the app's page with a `?code=` that only the `code_verifier` of
+/// `code_challenge` redeems (`grant_type=pkce`). An address with no account gets one when it is used, if sign-ups
+/// are open.
+async fn otp(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<Otp>) -> Res<(StatusCode, Json<Value>)> {
+    key(&auth, &h).await?;
+    if !auth.cfg().magic_links {
+        return Err(Fail::forbidden("this app does not use emailed sign-in links (auth.magic_links)"));
+    }
+    if !auth.mailer().on() {
+        return Err(email_off());
+    }
+    let e = email(&b.email)?;
+    let ch = challenge(b.code_challenge.as_deref())?;
+    let back = redirect_for(&auth, b.redirect_to.as_deref())?;
+    tokio::spawn(async move {
+        if let Err(x) = otp_send(&auth, &e, back, ch, &h).await {
+            tracing::warn!("auth sign-in email not sent: {}", x.message);
+        }
+    });
+    Ok(sent())
+}
+
+async fn otp_send(auth: &Auth, e: &str, back: Option<String>, ch: String, h: &HeaderMap) -> Res<()> {
+    let user = store::user_by_email(auth.db(), e).await?;
+    let may = match &user {
+        Some(u) => !u.disabled,
+        None => auth.cfg().signups,
+    };
+    if !may {
+        return Ok(());
+    }
+    let uid = user.as_ref().map(|u| u.id.clone());
+    let made = store::new_once_mailed(
+        auth.db(),
+        NewOnce {
+            kind: "magic",
+            email: e,
+            user_id: uid.as_deref(),
+            ttl_s: MAGIC_TTL_S,
+            code: true,
+            detail: json!({"redirect_to": back, "challenge": ch}),
+        },
+    )
+    .await?;
+    if let Some((token, code)) = made {
+        let link = with_params(&format!("{}/verify", auth.issuer()), &[("token", &token)]);
+        send_once(auth, e, Kind::Magic, &link, code.as_deref(), &token).await?;
+        event(auth, "magic_sent", uid.as_deref(), Some(e), Some(h), json!({})).await;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct LinkQuery {
+    token: String,
+}
+
+/// `GET /verify?token=`: where emailed links land. A page with one button, and nothing spent: mail scanners and
+/// link previews follow links on their own, and must not verify an address or use up a sign-in.
+async fn verify_page(State(auth): State<Auth>, Query(q): Query<LinkQuery>) -> Response {
+    let kind = store::peek_once(auth.db(), &q.token).await.ok().flatten();
+    let (title, body, button) = match kind.as_deref() {
+        Some("verify") => ("Verify your email", "Confirm that this address is yours.", "Verify email"),
+        Some("magic") => ("Sign in", "Continue to sign in to the app.", "Continue"),
+        _ => return page("This link doesn't work", "It has expired or was used already. Ask the app for a new one."),
+    };
+    let mut r = Html(format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>{t}</title><body style='font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#111'>\
+         <h1 style='font-size:1.5rem;font-weight:600'>{t}</h1><p style='color:#444'>{b}</p>\
+         <form method=post action=verify><input type=hidden name=token value=\"{k}\">\
+         <button type=submit style='font:inherit;font-weight:600;padding:12px 20px;border:0;border-radius:6px;background:#111;color:#fff;cursor:pointer'>{c}</button>\
+         </form></body>",
+        t = esc(title),
+        b = esc(body),
+        k = esc(&q.token),
+        c = esc(button)
+    ))
+    .into_response();
+    let hs = r.headers_mut();
+    hs.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    hs.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    hs.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    r
+}
+
+/// `POST /verify` `token=` (the page's button): a verification link marks the address verified, then goes on to the
+/// app's page (`?verified=true`); a sign-in link goes on with a one-time `?code=` the page trades for tokens.
+async fn verify_link(State(auth): State<Auth>, h: HeaderMap, Form(q): Form<LinkQuery>) -> Response {
+    match verify_inner(&auth, &h, &q.token).await {
+        Ok((Some(to), params)) => {
+            let ps: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            Redirect::to(&with_params(&to, &ps)).into_response()
+        }
+        Ok((None, params)) => {
+            let done = params.iter().any(|(k, _)| k == "verified");
+            page(
+                if done { "Email verified" } else { "Signed in" },
+                if done { "Your email address is verified. Go back to the app." } else { "Go back to the app." },
+            )
+        }
+        Err(e) => page("This link doesn't work", &format!("{} Ask the app for a new one.", e.message)),
+    }
+}
+
+async fn verify_inner(auth: &Auth, h: &HeaderMap, token: &str) -> Res<(Option<String>, Vec<(String, String)>)> {
+    let Some(once) = store::take_once(auth.db(), &["verify", "magic"], token).await? else {
+        return Err(Fail::unauthorized("It has expired or was used already."));
+    };
+    // the page the link was sent for, if still allowed: one removed since gets no flag and, above all, no code
+    let sent_for = once.detail["redirect_to"].as_str();
+    let back = sent_for.and_then(|to| allowed_redirect(auth, to).ok());
+    if once.kind == "verify" {
+        let uid = once.user_id.clone().unwrap_or_default();
+        let mut user = store::user_by_id(auth.db(), &uid).await?.ok_or_else(|| Fail::unauthorized("The account no longer exists."))?;
+        store::mark_verified(auth.db(), &mut user).await?;
+        event(auth, "verified", Some(&user.id), Some(&user.email), Some(h), json!({"by": "link"})).await;
+        return Ok((back, vec![("verified".into(), "true".into())]));
+    }
+    if !auth.cfg().magic_links {
+        return Err(Fail::forbidden("Sign-in by email link is off for this app."));
+    }
+    if sent_for.is_some() && back.is_none() {
+        return Err(Fail::forbidden("The page it goes to is no longer one this app allows."));
+    }
+    let user = magic_user(auth, &once, h).await?;
+    let (code, _) = store::new_once(
+        auth.db(),
+        NewOnce {
+            kind: "code",
+            email: &user.email,
+            user_id: Some(&user.id),
+            ttl_s: CODE_TTL_S,
+            code: false,
+            detail: json!({"method": "magic_link", "challenge": once.detail["challenge"]}),
+        },
+    )
+    .await?;
+    Ok((back, vec![("code".into(), code), ("type".into(), "magic_link".into())]))
+}
+
+/// `GET /.well-known/jwks.json`: the public keys tokens are signed with.
+async fn jwks(State(auth): State<Auth>) -> Res<Response> {
+    let mut r = Json(auth.keys().jwks().await?).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300"));
+    Ok(r)
+}
+
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// A plain page, for links opened with no app page to go on to.
+pub fn page(title: &str, body: &str) -> Response {
+    let mut r = Html(format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>{t}</title><body style='font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#111'>\
+         <h1 style='font-size:1.5rem;font-weight:600'>{t}</h1><p style='color:#444'>{b}</p></body>",
+        t = esc(title),
+        b = esc(body)
+    ))
+    .into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// Only the service key may do this.
+pub async fn service(auth: &Auth, h: &HeaderMap) -> Res<()> {
+    match auth.caller(h).await?.role {
+        Role::Service => Ok(()),
+        _ => Err(Fail::forbidden("this needs the service_role key (keep it on your servers, never in a browser)")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emails_and_passwords() {
+        assert_eq!(email("  Ann@Example.COM ").unwrap(), "ann@example.com");
+        for bad in ["", "ann", "ann@", "@x.com", "ann@x", "ann@.com", "a nn@x.com"] {
+            assert!(email(bad).is_err(), "{bad}");
+        }
+        assert!(password("short").is_err());
+        assert!(password("long enough").is_ok());
+        assert!(name(Some(&"x".repeat(200))).is_err());
+        assert_eq!(name(Some("  ")).unwrap(), None);
+        assert!(metadata(Some(json!([1]))).is_err());
+    }
+
+    #[test]
+    fn redirect_prefixes() {
+        assert!(under("http://a.test/app/x", "http://a.test/app"));
+        assert!(under("http://a.test/app?x=1", "http://a.test/app/"));
+        assert!(!under("http://a.test/apple", "http://a.test/app"));
+        assert!(!under("http://a.test.evil/app", "http://a.test"));
+    }
+
+    #[test]
+    fn challenges() {
+        assert!(challenge(Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")).is_ok());
+        assert!(challenge(None).is_err());
+        assert!(challenge(Some("short")).is_err());
+    }
+
+    #[tokio::test]
+    async fn passwords_hash_and_check() {
+        let h = hash_password("correct horse".into()).await.unwrap();
+        assert!(check_password("correct horse".into(), h.clone()).await.unwrap());
+        assert!(!check_password("wrong horse".into(), h).await.unwrap());
+    }
+}

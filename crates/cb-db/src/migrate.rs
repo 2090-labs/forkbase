@@ -13,11 +13,10 @@ pub struct Migration {
 }
 
 /// Every migration, in order. Append only: never edit or reorder one that has shipped.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "instance",
-    sql: include_str!("../migrations/0001_instance.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, name: "instance", sql: include_str!("../migrations/0001_instance.sql") },
+    Migration { version: 2, name: "auth", sql: include_str!("../migrations/0002_auth.sql") },
+];
 
 const LEDGER: &str = "create schema if not exists chronobase;
 create table if not exists chronobase.migrations (

@@ -7,9 +7,9 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M0 (foundation)**. The server, both database modes, the bundled engine, Chronobase's schemas and health
-> checks work. Auth, REST, storage, realtime, agents, runtime, MCP and the dashboard come in M1–M8 (see
-> [docs/ROADMAP.md](docs/ROADMAP.md)).
+> Status: **M1 (auth)**. The server, both database modes, the bundled engine, health checks, and sign-in for the
+> app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin) work. REST, storage,
+> realtime, agents, runtime, MCP and the dashboard come in M2–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -22,6 +22,7 @@ chronobase start
 chronobase init --db chronos
 chronobase start
 
+chronobase keys             # the API keys: anon (browsers), service_role (your servers only)
 chronobase status           # GET /health
 ```
 
@@ -58,6 +59,14 @@ agents still work in worlds and merge.
 | `CHRONOBASE_CHRONOS_BIN` | `chronos.bin` |
 | `CHRONOBASE_CHRONOS_PG_LISTEN` | `chronos.pg_listen` (default `127.0.0.1:54329`) |
 | `CHRONOBASE_LOG` | log filter (default `info`) |
+| `CHRONOBASE_EXTERNAL_URL` | `auth.external_url`: where this server is reached (tokens name it; links point at it) |
+| `CHRONOBASE_SITE_URL` | `auth.site_url`: your app, where people return after links and social sign-in |
+| `CHRONOBASE_REDIRECT_URLS`, `CHRONOBASE_ORIGINS` | `auth.redirect_urls`, `auth.origins` (comma-separated) |
+| `CHRONOBASE_SIGNUPS`, `CHRONOBASE_PASSWORDS`, `CHRONOBASE_MAGIC_LINKS`, `CHRONOBASE_REQUIRE_VERIFIED` | `auth.*` switches |
+| `CHRONOBASE_ACCESS_TTL_S` | `auth.access_ttl_s` (default 3600) |
+| `CHRONOBASE_MAIL` | `auth.email.mode`: `log` (default), `smtp`, `file`, `off` |
+| `CHRONOBASE_MAIL_FROM`, `CHRONOBASE_SMTP_HOST`, `CHRONOBASE_SMTP_PORT`, `CHRONOBASE_SMTP_USER`, `CHRONOBASE_SMTP_PASSWORD`, `CHRONOBASE_SMTP_TLS` | `auth.email.*` |
+| `CHRONOBASE_GOOGLE_CLIENT_ID`, `CHRONOBASE_GOOGLE_CLIENT_SECRET`, `CHRONOBASE_GITHUB_CLIENT_ID`, `CHRONOBASE_GITHUB_CLIENT_SECRET` | `auth.google`, `auth.github` |
 
 ## HTTP
 
@@ -66,6 +75,34 @@ agents still work in worlds and merge.
 | `GET /` | name, version, mode |
 | `GET /health` | 200 when the database (and in chronos mode the engine) answers, 503 otherwise |
 | `GET /metrics` | Prometheus text |
+| `/auth/v1/...` | sign-in for your app's people (below) |
+
+## Auth
+
+Every call sends an API key in the `apikey` header: `anon` from browsers and phones, `service_role` from your
+servers only. A signed-in person also sends `Authorization: Bearer <access token>`. Access tokens are JWTs signed
+EdDSA, checkable offline against `/auth/v1/.well-known/jwks.json`; refresh tokens rotate on every use, and a
+spent one presented again ends its session.
+
+| Route | |
+|---|---|
+| `POST /auth/v1/signup` | `{email, password, name?, data?, redirect_to?}`: a user, signed in, and a verification email |
+| `POST /auth/v1/token?grant_type=password` | `{email, password}` |
+| `POST /auth/v1/token?grant_type=refresh_token` | `{refresh_token}` |
+| `POST /auth/v1/otp` | `{email, code_challenge, redirect_to?}`: emails a sign-in link and a six-digit code |
+| `POST /auth/v1/token?grant_type=email_code` | `{email, code}` |
+| `POST /auth/v1/token?grant_type=pkce` | `{auth_code, code_verifier}`: the `?code=` a link or social sign-in hands your page |
+| `GET /auth/v1/authorize?provider=google\|github&code_challenge=&redirect_to=` | social sign-in |
+| `POST /auth/v1/recover`, `POST /auth/v1/reset` | forgotten password: emails `?type=recovery&token=`, then `{token, password}` |
+| `POST /auth/v1/resend` | another verification email |
+| `GET /auth/v1/user`, `PUT /auth/v1/user` | who is signed in; change own password, name, `data` |
+| `POST /auth/v1/logout?scope=local\|global\|others` | sign out |
+| `/auth/v1/admin/users[/{id}]`, `/admin/invite`, `/admin/events`, `/admin/keys[/rotate]` | `service_role` only |
+
+Emailed links and social sign-ins return to your page (`auth.site_url`, or an allowed `redirect_to`) with a
+one-time `?code=` that only the PKCE `code_verifier` your page kept can redeem: tokens never travel in a URL.
+Failed sign-ins are throttled (10 per 15 minutes per address, and per IP when a proxy sets `X-Forwarded-For`);
+emails are capped at 5 of a kind per address per hour.
 
 ## Build and test
 

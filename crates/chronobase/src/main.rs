@@ -1,4 +1,4 @@
-//! The `chronobase` command: `init` a project, `start` the server, `migrate`, `status`.
+//! The `chronobase` command: `init` a project, `start` the server, `migrate`, `keys`, `status`.
 
 use cb_core::{Config, DbMode};
 use clap::{Parser, Subcommand};
@@ -33,6 +33,8 @@ enum Command {
     Start,
     /// Set up or update Chronobase's schemas in the database, then exit.
     Migrate,
+    /// Print the API keys (anon for browsers, service_role for your servers), written at the last start.
+    Keys,
     /// Ask a running Chronobase how it is.
     Status {
         #[arg(long, env = "CHRONOBASE_URL", default_value = "http://127.0.0.1:8000")]
@@ -86,6 +88,14 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             running.stop().await;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Keys => {
+            let cfg = Config::load(&cli.config).map_err(|e| e.to_string())?;
+            let path = chronobase::api_keys_path(&cfg.data);
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("{}: {e} (they are written when chronobase starts)", path.display()))?;
+            println!("{}", text.trim());
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Status { url } => status(&url).await,
     }
 }
@@ -108,7 +118,7 @@ fn init(path: &std::path::Path, mode: DbMode, url: Option<String>, force: bool) 
     if mode == DbMode::Postgres && url.is_none() {
         eprintln!("chronobase: set database.url in {} or CHRONOBASE_DATABASE_URL, then `chronobase start`", path.display());
     } else {
-        eprintln!("chronobase: next, `chronobase start`");
+        eprintln!("chronobase: next, `chronobase start`, then `chronobase keys` for the API keys");
     }
     Ok(ExitCode::SUCCESS)
 }
