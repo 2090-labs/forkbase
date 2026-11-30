@@ -1,0 +1,41 @@
+# Chronobase over a Postgres 16 it doesn't run itself.
+#
+#   POSTGRES_PASSWORD=$(openssl rand -hex 16) docker compose -f deploy/docker-compose.postgres.yml up -d
+#   curl http://127.0.0.1:8000/health
+#
+# Ports are published on the host's loopback only. Put a TLS proxy in front before exposing Chronobase.
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: chronobase
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: app
+    command: ["postgres", "-c", "wal_level=logical"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chronobase -d app"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  chronobase:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CHRONOBASE_DB: postgres
+      CHRONOBASE_DATABASE_URL: postgres://chronobase:${POSTGRES_PASSWORD}@postgres:5432/app?sslmode=disable
+    volumes:
+      - cbdata:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+
+volumes:
+  pgdata:
+  cbdata:
