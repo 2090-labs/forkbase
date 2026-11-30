@@ -131,6 +131,9 @@ impl Rest {
             sql.push(format!("grant usage on schema {s} to anon, authenticated, service_role"));
             sql.push(format!("grant all on all tables in schema {s} to service_role"));
             sql.push(format!("alter default privileges in schema {s} grant all on tables to service_role"));
+            // a serial or identity column's default needs its sequence
+            sql.push(format!("grant usage, select on all sequences in schema {s} to service_role"));
+            sql.push(format!("alter default privileges in schema {s} grant usage, select on sequences to service_role"));
         }
         for q in sql {
             if let Err(e) = c.batch_execute(&q).await {

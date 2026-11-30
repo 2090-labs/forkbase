@@ -82,10 +82,20 @@ fn text(v: &Value) -> Option<String> {
 
 fn passes(f: &(String, String, Vec<String>), row: &Map<String, Value>) -> bool {
     let (col, op, vals) = f;
-    let Some(have) = row.get(col).and_then(text) else { return false };
-    let cmp = |want: &str| match (have.parse::<f64>(), want.parse::<f64>()) {
-        (Ok(a), Ok(b)) => a.partial_cmp(&b),
-        _ => Some(have.as_str().cmp(want)),
+    let Some(v) = row.get(col) else { return false };
+    let Some(have) = text(v) else { return false };
+    // a number column compares as numbers (whole numbers exactly), anything else as text
+    let number = v.is_number();
+    let cmp = |want: &str| {
+        if number {
+            if let (Ok(a), Ok(b)) = (have.parse::<i128>(), want.parse::<i128>()) {
+                return Some(a.cmp(&b));
+            }
+            if let (Ok(a), Ok(b)) = (have.parse::<f64>(), want.parse::<f64>()) {
+                return a.partial_cmp(&b);
+            }
+        }
+        Some(have.as_str().cmp(want))
     };
     use std::cmp::Ordering::*;
     match op.as_str() {
@@ -324,6 +334,10 @@ async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<(Value, Opt
             row.iter().filter(|(k, _)| t.pk.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()
         };
         old = old.as_ref().map(only_key);
+        if c.op == "DELETE" && !keys_readable(rt, caller, &t).await {
+            // a deleted row can't be checked against policies: its key goes only to those who may select the key
+            return None;
+        }
         if c.op != "DELETE" {
             if c.too_big {
                 // nothing to find the row by: only the service key hears of it
@@ -349,6 +363,14 @@ async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<(Value, Opt
         "errors": errors,
     });
     Some((data, row))
+}
+
+/// Whether `caller` may select every primary-key column of `t`.
+async fn keys_readable(rt: &Realtime, caller: &Caller, t: &cb_rest::schema::Table) -> bool {
+    let st = cb_rest::sql::readable(t);
+    let Ok(Ran::Rows(r)) = rt.rest().run(caller, &st.sql, &st.params, true).await else { return false };
+    let Some(r) = r.first() else { return false };
+    t.columns.iter().enumerate().filter(|(_, c)| t.pk.contains(&c.name)).all(|(i, _)| r.get::<_, bool>(i))
 }
 
 /// The row of `t` with primary key `key` as `caller` reads it now: under their policies, and only the columns they
@@ -400,6 +422,11 @@ mod tests {
         assert!(passes(&parse_filter("room=eq.a").unwrap(), &row));
         assert!(passes(&parse_filter("room=in.(b,a)").unwrap(), &row));
         assert!(!passes(&parse_filter("x=eq.null").unwrap(), &row), "null matches nothing");
+        let row: Map<String, Value> =
+            serde_json::from_str(r#"{"code": "001", "big": 9007199254740993}"#).unwrap();
+        assert!(!passes(&parse_filter("code=eq.1").unwrap(), &row), "a text column compares as text");
+        assert!(!passes(&parse_filter("big=eq.9007199254740992").unwrap(), &row), "big integers compare exactly");
+        assert!(passes(&parse_filter("big=eq.9007199254740993").unwrap(), &row));
         assert!(parse_filter("room=like.a").is_err());
         assert!(parse_filter("nonsense").is_err());
     }

@@ -127,8 +127,9 @@ pub async fn load(db: &Db, schemas: &[String]) -> Result<Schema, DbError> {
                 "select tc.constraint_name, kcu.table_name, kcu.column_name, ccu.table_schema, ccu.table_name, \
                  ccu.column_name from information_schema.table_constraints tc \
                  join information_schema.key_column_usage kcu on tc.constraint_name = kcu.constraint_name \
-                 and tc.table_name = kcu.table_name \
+                 and kcu.constraint_schema = tc.constraint_schema and tc.table_name = kcu.table_name \
                  join information_schema.constraint_column_usage ccu on ccu.constraint_name = tc.constraint_name \
+                 and ccu.constraint_schema = tc.constraint_schema \
                  where tc.table_schema = $1 and kcu.table_schema = $1 and tc.constraint_type = 'FOREIGN KEY'",
                 &[s],
             )

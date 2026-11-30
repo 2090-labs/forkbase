@@ -10,3 +10,12 @@ Findings left for later, each with where it came from.
 - **secrets.json:** two first-time `init`/`start` runs on one data folder can each write their own secrets, and the
   second replaces the first (`crates/cb-core/src/secrets.rs`). Fix: create the file with `create_new` (O_EXCL) and,
   when it already exists, load it.
+
+## REST (Codex on PR #3, P2)
+
+- **Column grants on writes:** `insert`/`update`/`delete` with `return=representation` use `returning *`
+  (`crates/cb-rest/src/sql.rs`), so a role that may write a table but select only some of its columns gets 42501 even
+  when `select=` names only those. Fix: return only the selected columns (and what embeds need).
+- **Types in other schemas:** casts use the bare type name (`crates/cb-rest/src/schema.rs`, `type_of`), so an enum
+  `app.status` in a served schema other than the search path's fails as `type "status" does not exist`. Fix: load
+  `udt_schema` and qualify user-defined types (and array element types).

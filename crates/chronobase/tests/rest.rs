@@ -330,6 +330,16 @@ async fn flow(r: &chronobase::Running) {
     c.batch_execute("insert into public.cards values ('c1', 'hello', 'the secret')").await.unwrap();
     let got = wait(&mut a, "the card", |v| change(v) && v["topic"] == "realtime:cards").await;
     assert_eq!(got["payload"]["data"]["new"], json!({"id": "c1", "title": "hello"}), "no column Ann can't select: {got}");
+
+    // ---- a deleted row's key goes only to those who may select it ----
+    let mut nobody = ws(r.addr, &anon).await;
+    let gone = json!({"postgres_changes": [{"event": "DELETE", "schema": "public", "table": "cards"}]});
+    assert_eq!(join(&mut nobody, "realtime:gone", gone.clone(), None).await["payload"]["status"], "ok");
+    assert_eq!(join(&mut a, "realtime:gone", gone, Some(&ann)).await["payload"]["status"], "ok");
+    c.batch_execute("delete from public.cards where id = 'c1'").await.unwrap();
+    let got = wait(&mut a, "the card's delete", |v| change(v) && v["topic"] == "realtime:gone").await;
+    assert_eq!(got["payload"]["data"]["old"], json!({"id": "c1"}));
+    quiet(&mut nobody, 500, change).await;
     drop(c);
 
     // ---- a one-object write that matches several rows keeps nothing ----
