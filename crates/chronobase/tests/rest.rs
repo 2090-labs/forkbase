@@ -333,12 +333,13 @@ async fn flow(r: &chronobase::Running) {
     drop(c);
 
     // ---- a one-object write that matches several rows keeps nothing ----
-    t.call(M::POST, "/rest/v1/notes", &service, None, &[], Some(json!([{"id": "s1", "owner": bob_id, "body": "one", "n": 5}, {"id": "s2", "owner": bob_id, "body": "two", "n": 5}]))).await;
+    let res = t.call(M::POST, "/rest/v1/notes", &service, None, &[], Some(json!([{"id": "w1", "owner": bob_id, "body": "one", "n": 55}, {"id": "w2", "owner": bob_id, "body": "two", "n": 55}]))).await;
+    assert_eq!(res.status, 201, "{}", res.body);
     let res = t
-        .call(M::PATCH, "/rest/v1/notes?n=eq.5", &service, None, &[REP, ("accept", "application/vnd.pgrst.object+json")], Some(json!({"body": "changed"})))
+        .call(M::PATCH, "/rest/v1/notes?n=eq.55", &service, None, &[REP, ("accept", "application/vnd.pgrst.object+json")], Some(json!({"body": "changed"})))
         .await;
     assert_eq!((res.status, res.body["code"].as_str()), (406, Some("PGRST116")), "{}", res.body);
-    let res = t.get("notes?n=eq.5&body=eq.changed", &service, None).await;
+    let res = t.get("notes?n=eq.55&body=eq.changed", &service, None).await;
     assert_eq!(res.body, json!([]), "the refused update was rolled back");
 
     // ---- broadcast between sockets ----
