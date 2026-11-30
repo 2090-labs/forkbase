@@ -470,8 +470,17 @@ async fn change(State(rest): State<Rest>, Path(table): Path<String>, RawQuery(ra
     let (schema, t) = rest.table(&s, &table).await?;
     let v = body_json(&body)?;
     let p = prefer(&h);
+    no_limit(&q)?;
     let st = sql::update(&schema, &t, &q, &v, p.rows)?;
     wrote(&rest, &caller, st, p.rows, StatusCode::OK, &h).await
+}
+
+/// Updates and deletes change every row their filters match: a `limit` or `offset` is refused, never ignored.
+fn no_limit(q: &Query) -> Res<()> {
+    if q.limit.is_some() || q.offset.is_some() {
+        return Err(RestError::parse("limit and offset don't apply to updates and deletes: narrow the filters instead"));
+    }
+    Ok(())
 }
 
 async fn remove(State(rest): State<Rest>, Path(table): Path<String>, RawQuery(raw): RawQuery, h: HeaderMap) -> Res<Response> {
@@ -480,6 +489,7 @@ async fn remove(State(rest): State<Rest>, Path(table): Path<String>, RawQuery(ra
     let s = profile(&rest, &h, true)?;
     let (schema, t) = rest.table(&s, &table).await?;
     let p = prefer(&h);
+    no_limit(&q)?;
     let st = sql::delete(&schema, &t, &q, p.rows)?;
     wrote(&rest, &caller, st, p.rows, StatusCode::OK, &h).await
 }

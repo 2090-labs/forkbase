@@ -342,6 +342,10 @@ async fn flow(r: &chronobase::Running) {
     quiet(&mut nobody, 500, change).await;
     drop(c);
 
+    // ---- a limit on a write is refused, not ignored ----
+    let res = t.call(M::DELETE, "/rest/v1/notes?n=eq.55&limit=1", &service, None, &[], None).await;
+    assert_eq!((res.status, res.body["code"].as_str()), (400, Some("PGRST100")), "{}", res.body);
+
     // ---- a one-object write that matches several rows keeps nothing ----
     let res = t.call(M::POST, "/rest/v1/notes", &service, None, &[], Some(json!([{"id": "w1", "owner": bob_id, "body": "one", "n": 55}, {"id": "w2", "owner": bob_id, "body": "two", "n": 55}]))).await;
     assert_eq!(res.status, 201, "{}", res.body);
