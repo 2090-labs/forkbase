@@ -252,6 +252,32 @@ impl Default for Auth {
     }
 }
 
+/// The REST API over the database's tables (`/rest/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Rest {
+    /// The schemas whose tables and views the API serves; the first is the default (`Accept-Profile` and
+    /// `Content-Profile` pick another).
+    pub schemas: Vec<String>,
+    /// The most rows one read returns (a larger `limit` is cut to it).
+    pub max_rows: u64,
+}
+
+impl Default for Rest {
+    fn default() -> Self {
+        Rest { schemas: vec!["public".into()], max_rows: 1000 }
+    }
+}
+
+/// Changes pushed to browsers over WebSocket (`/realtime/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Realtime {
+    /// The tables whose changes are sent (`schema.table`, or `table` in the first REST schema). Tables can also be
+    /// added while running, with the service key (`POST /realtime/v1/tables`).
+    pub tables: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -260,6 +286,8 @@ struct File {
     database: Database,
     chronos: Chronos,
     auth: Auth,
+    rest: Rest,
+    realtime: Realtime,
 }
 
 impl Default for File {
@@ -270,6 +298,8 @@ impl Default for File {
             database: Database::default(),
             chronos: Chronos::default(),
             auth: Auth::default(),
+            rest: Rest::default(),
+            realtime: Realtime::default(),
         }
     }
 }
@@ -299,6 +329,8 @@ pub struct Config {
     pub chronos_pg_listen: SocketAddr,
     /// `[auth]` (`external_url` without a trailing slash; None: the address the server listens on).
     pub auth: Auth,
+    pub rest: Rest,
+    pub realtime: Realtime,
 }
 
 impl Config {
@@ -368,6 +400,12 @@ impl Config {
                 "CHRONOBASE_GOOGLE_CLIENT_SECRET" => f.auth.google.client_secret = Secret(v),
                 "CHRONOBASE_GITHUB_CLIENT_ID" => f.auth.github.client_id = v,
                 "CHRONOBASE_GITHUB_CLIENT_SECRET" => f.auth.github.client_secret = Secret(v),
+                "CHRONOBASE_REST_SCHEMAS" => f.rest.schemas = list(&v),
+                "CHRONOBASE_MAX_ROWS" => {
+                    f.rest.max_rows =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of rows")))?
+                }
+                "CHRONOBASE_REALTIME_TABLES" => f.realtime.tables = list(&v),
                 _ => {}
             }
         }
@@ -397,6 +435,8 @@ impl Config {
             chronos_bin: f.chronos.bin,
             chronos_pg_listen: addr("chronos.pg_listen", &f.chronos.pg_listen)?,
             auth,
+            rest: f.rest,
+            realtime: f.realtime,
             data,
         };
         cfg.validate()?;
@@ -418,6 +458,21 @@ impl Config {
             )),
             _ => Ok(()),
         }?;
+        let ident = |x: &str| !x.is_empty() && x.len() <= 63 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
+            return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
+        }
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "chronobase" | "pg_catalog" | "information_schema")) {
+            return Err(ConfigError::Invalid("rest.schemas: Chronobase's own and the system's schemas are not served".into()));
+        }
+        if self.rest.max_rows == 0 {
+            return Err(ConfigError::Invalid("rest.max_rows: at least 1".into()));
+        }
+        for t in &self.realtime.tables {
+            if !t.split('.').all(ident) || t.split('.').count() > 2 {
+                return Err(ConfigError::Invalid(format!("realtime.tables {t:?}: schema.table or table")));
+            }
+        }
         let a = &self.auth;
         let web = |what: &str, u: &str| -> Result<(), ConfigError> {
             if u.starts_with("https://") || u.starts_with("http://") {
@@ -473,7 +528,9 @@ impl Config {
              # from = \"My App <noreply@example.com>\"\n# smtp_host = \"smtp.example.com\"\n# smtp_port = 587\n\
              # smtp_user = \"apikey\"\n# smtp_password: set CHRONOBASE_SMTP_PASSWORD\n\n\
              # [auth.google]\n# client_id = \"...\"   # client_secret: CHRONOBASE_GOOGLE_CLIENT_SECRET\n\
-             # [auth.github]\n# client_id = \"...\"   # client_secret: CHRONOBASE_GITHUB_CLIENT_SECRET\n"
+             # [auth.github]\n# client_id = \"...\"   # client_secret: CHRONOBASE_GITHUB_CLIENT_SECRET\n\n\
+             [rest]\nschemas = [\"public\"]\nmax_rows = 1000\n\n\
+             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n"
         )
     }
 }

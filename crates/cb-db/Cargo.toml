@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 cb-core.workspace = true
 deadpool-postgres.workspace = true
+futures-util.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 thiserror.workspace = true
 tokio.workspace = true
