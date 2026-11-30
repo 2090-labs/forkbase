@@ -278,6 +278,62 @@ pub struct Realtime {
     pub tables: Vec<String>,
 }
 
+/// Where storage keeps files' bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageBackend {
+    /// A folder on this machine (`storage.path`).
+    #[default]
+    Local,
+    /// An S3 bucket, or anything that speaks S3 (MinIO, R2, ...): `storage.s3_*`, and the usual `AWS_*` variables.
+    S3,
+}
+
+impl std::str::FromStr for StorageBackend {
+    type Err = ConfigError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "local" | "file" | "disk" => Ok(StorageBackend::Local),
+            "s3" => Ok(StorageBackend::S3),
+            other => Err(ConfigError::Invalid(format!("storage.backend {other:?}: use \"local\" or \"s3\""))),
+        }
+    }
+}
+
+/// Files in buckets (`/storage/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Storage {
+    pub backend: StorageBackend,
+    /// Local backend: the folder (relative: inside the data folder). Default `<data>/storage`.
+    pub path: Option<PathBuf>,
+    /// The largest file, in bytes (a bucket may set a smaller one).
+    pub file_size_limit: u64,
+    pub s3_bucket: String,
+    /// Default: `AWS_REGION`, then us-east-1.
+    pub s3_region: Option<String>,
+    /// For S3-compatible services: their URL (path-style requests are used then).
+    pub s3_endpoint: Option<String>,
+    /// Default: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (or the machine's role).
+    pub s3_access_key_id: Option<String>,
+    pub s3_secret_access_key: Option<Secret>,
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Storage {
+            backend: StorageBackend::Local,
+            path: None,
+            file_size_limit: 50 * 1024 * 1024,
+            s3_bucket: String::new(),
+            s3_region: None,
+            s3_endpoint: None,
+            s3_access_key_id: None,
+            s3_secret_access_key: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -288,6 +344,7 @@ struct File {
     auth: Auth,
     rest: Rest,
     realtime: Realtime,
+    storage: Storage,
 }
 
 impl Default for File {
@@ -300,6 +357,7 @@ impl Default for File {
             auth: Auth::default(),
             rest: Rest::default(),
             realtime: Realtime::default(),
+            storage: Storage::default(),
         }
     }
 }
@@ -331,6 +389,8 @@ pub struct Config {
     pub auth: Auth,
     pub rest: Rest,
     pub realtime: Realtime,
+    /// `[storage]` (`path` absolute, for the local backend).
+    pub storage: Storage,
 }
 
 impl Config {
@@ -406,6 +466,17 @@ impl Config {
                         v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of rows")))?
                 }
                 "CHRONOBASE_REALTIME_TABLES" => f.realtime.tables = list(&v),
+                "CHRONOBASE_STORAGE_BACKEND" => f.storage.backend = v.parse()?,
+                "CHRONOBASE_STORAGE_PATH" => f.storage.path = Some(PathBuf::from(v)),
+                "CHRONOBASE_FILE_SIZE_LIMIT" => {
+                    f.storage.file_size_limit =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of bytes")))?
+                }
+                "CHRONOBASE_S3_BUCKET" => f.storage.s3_bucket = v,
+                "CHRONOBASE_S3_REGION" => f.storage.s3_region = Some(v),
+                "CHRONOBASE_S3_ENDPOINT" => f.storage.s3_endpoint = Some(v),
+                "CHRONOBASE_S3_ACCESS_KEY_ID" => f.storage.s3_access_key_id = Some(v),
+                "CHRONOBASE_S3_SECRET_ACCESS_KEY" => f.storage.s3_secret_access_key = Some(Secret(v)),
                 _ => {}
             }
         }
@@ -427,6 +498,9 @@ impl Config {
         {
             auth.email.file = Some(data.join(file));
         }
+        let mut storage = f.storage;
+        let path = storage.path.take().unwrap_or_else(|| PathBuf::from("storage"));
+        storage.path = Some(if path.is_absolute() { path } else { data.join(path) });
         let cfg = Config {
             listen,
             mode: f.database.mode,
@@ -437,6 +511,7 @@ impl Config {
             auth,
             rest: f.rest,
             realtime: f.realtime,
+            storage,
             data,
         };
         cfg.validate()?;
@@ -462,7 +537,7 @@ impl Config {
         if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
             return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
         }
-        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "chronobase" | "pg_catalog" | "information_schema")) {
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "chronobase" | "pg_catalog" | "information_schema")) {
             return Err(ConfigError::Invalid("rest.schemas: Chronobase's own and the system's schemas are not served".into()));
         }
         if self.rest.max_rows == 0 {
@@ -472,6 +547,13 @@ impl Config {
             if !t.split('.').all(ident) || t.split('.').count() > 2 {
                 return Err(ConfigError::Invalid(format!("realtime.tables {t:?}: schema.table or table")));
             }
+        }
+        let st = &self.storage;
+        if st.file_size_limit == 0 {
+            return Err(ConfigError::Invalid("storage.file_size_limit: at least 1 byte".into()));
+        }
+        if st.backend == StorageBackend::S3 && st.s3_bucket.trim().is_empty() {
+            return Err(ConfigError::Invalid("storage.backend s3 needs storage.s3_bucket (or CHRONOBASE_S3_BUCKET)".into()));
         }
         let a = &self.auth;
         let web = |what: &str, u: &str| -> Result<(), ConfigError> {
@@ -530,7 +612,10 @@ impl Config {
              # [auth.google]\n# client_id = \"...\"   # client_secret: CHRONOBASE_GOOGLE_CLIENT_SECRET\n\
              # [auth.github]\n# client_id = \"...\"   # client_secret: CHRONOBASE_GITHUB_CLIENT_SECRET\n\n\
              [rest]\nschemas = [\"public\"]\nmax_rows = 1000\n\n\
-             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n"
+             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\n\
+             [storage]\nbackend = \"local\"   # or \"s3\" (s3_bucket, s3_region, s3_endpoint; AWS_* credentials)\n\
+             # path = \"storage\"   # local backend: inside the data folder\n\
+             file_size_limit = 52428800   # bytes\n"
         )
     }
 }

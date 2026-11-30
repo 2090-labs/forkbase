@@ -219,7 +219,7 @@ pub async fn cors(State(auth): State<Auth>, req: Request, next: Next) -> Respons
             h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
         }
         h.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
-        h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("content-range, location"));
+        h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("content-range, location, etag, content-disposition"));
         h.append(header::VARY, HeaderValue::from_static("Origin"));
         if preflight {
             h.insert(
@@ -229,7 +229,8 @@ pub async fn cors(State(auth): State<Auth>, req: Request, next: Next) -> Respons
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
                 HeaderValue::from_static(
-                    "authorization, apikey, content-type, prefer, range, x-client-info, accept-profile, content-profile",
+                    "authorization, apikey, content-type, prefer, range, x-client-info, accept-profile, content-profile, \
+                     x-upsert, cache-control, x-metadata",
                 ),
             );
             h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));

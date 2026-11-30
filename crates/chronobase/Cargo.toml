@@ -20,6 +20,7 @@ anyhow.workspace = true
 axum.workspace = true
 cb-auth.workspace = true
 cb-realtime.workspace = true
+cb-storage.workspace = true
 cb-rest.workspace = true
 cb-core.workspace = true
 cb-db.workspace = true

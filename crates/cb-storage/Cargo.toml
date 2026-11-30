@@ -1,0 +1,26 @@
+[package]
+name = "cb-storage"
+description = "Chronobase: files in buckets, on a local folder or S3, with access decided by row-level security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+cb-auth.workspace = true
+cb-core.workspace = true
+cb-db.workspace = true
+cb-rest.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+object_store.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

@@ -29,6 +29,7 @@ pub struct App {
     pub auth: Auth,
     pub rest: cb_rest::Rest,
     pub realtime: cb_realtime::Realtime,
+    pub storage: cb_storage::Storage,
 }
 
 /// Where the API keys are written for the operator (`chronobase keys`).
@@ -177,8 +178,11 @@ async fn bring_up(
     rest.prepare().await.map_err(|e| format!("the REST API: {e}"))?;
     let realtime = cb_realtime::Realtime::new(rest.clone(), cfg.realtime.clone());
     let listening = realtime.start().await.map_err(|e| format!("realtime: {e}"))?;
+    let storage = cb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone())
+        .map_err(|e| format!("storage: {e}"))?;
+    storage.prepare().await.map_err(|e| format!("storage: {e}"))?;
     let pruning = auth.start_pruning();
-    let app = App { db, mode: cfg.mode, engine, instance, started: std::time::Instant::now(), auth, rest, realtime };
+    let app = App { db, mode: cfg.mode, engine, instance, started: std::time::Instant::now(), auth, rest, realtime, storage };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
     let server = tokio::spawn(async move {
