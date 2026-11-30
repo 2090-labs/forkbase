@@ -460,11 +460,13 @@ pub async fn void_once(db: &Db, user_id: &str) -> Res<()> {
     Ok(())
 }
 
-/// Takes away what an account's maker set up without proving its address (password, sessions, pending links),
-/// before someone who did prove it is let in.
+/// Takes away what an account's maker set up without proving its address (password, linked sign-in providers,
+/// sessions, pending links), before someone who did prove it is let in. The address was never verified, so nothing
+/// linked to the account so far proved it.
 pub async fn disown(db: &Db, user_id: &str) -> Res<()> {
     let c = db.conn().await?;
     c.execute("update auth.users set password_hash = null, updated = $2 where id = $1", &[&user_id, &now()]).await?;
+    c.execute("delete from auth.identities where user_id = $1", &[&user_id]).await?;
     drop(c);
     end_sessions(db, user_id, None).await?;
     void_once(db, user_id).await

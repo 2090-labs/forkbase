@@ -261,6 +261,7 @@ async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User
                     &[&p, &prof.subject, &user.id, &e, &t],
                 )
                 .await;
+            drop(c);
             if let Err(x) = r
                 && !crate::error::is_unique(&x)
             {
