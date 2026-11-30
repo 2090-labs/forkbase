@@ -98,6 +98,10 @@ pub struct ApiKeys {
     pub service_role: String,
 }
 
+/// How long this instance trusts its copy of the keys table: a key rotated or retired on another instance takes
+/// effect here within this time.
+const CACHE_LIFE: Duration = Duration::from_secs(10);
+
 impl Keys {
     pub fn new(db: Db, sealer: Sealer, issuer: String) -> Keys {
         Keys { db, sealer, issuer, cache: RwLock::new(Cache::default()) }
@@ -199,6 +203,10 @@ impl Keys {
     }
 
     async fn signing(&self) -> Res<Signing> {
+        // another instance may have rotated: sign with the key the database names, at most CACHE_LIFE late
+        if let Err(e) = self.refresh_if_old(CACHE_LIFE).await {
+            tracing::warn!("auth keys: reloading failed ({}); using the cached ones", e.message);
+        }
         if let Some(s) = self.cache.read().await.signing.clone() {
             return Ok(s);
         }
@@ -258,6 +266,10 @@ impl Keys {
             return None;
         }
         let kid = head["kid"].as_str()?;
+        // a key retired by another instance stops verifying here within CACHE_LIFE
+        if self.refresh_if_old(CACHE_LIFE).await.is_err() {
+            return None;
+        }
         let mut vk = self.find(kid).await;
         if vk.is_none() {
             // a key made by another instance since this one loaded: look again, at most every few seconds

@@ -156,7 +156,7 @@ async fn update(State(auth): State<Auth>, h: HeaderMap, Path(id): Path<String>, 
                 }
             }
             // links already mailed to the old address must not work for the account now
-            store::void_once(auth.db(), &id).await?;
+            c.execute("update auth.one_time set used = $2 where user_id = $1 and used is null", &[&id, &t]).await?;
         }
     }
     if let Some(p) = b.password {
