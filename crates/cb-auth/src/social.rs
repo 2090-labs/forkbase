@@ -242,11 +242,10 @@ async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User
                         },
                     )
                     .await?;
-                    let u = match made {
-                        Some(u) => u,
-                        None => store::user_by_email(auth.db(), &e)
-                            .await?
-                            .ok_or_else(|| Fail::conflict("that email just got an account: sign in again"))?,
+                    // Lost a race to another sign-up for this address: start over, so the account that won goes
+                    // through the checks above (verified address, unproven credentials) like any found one.
+                    let Some(u) = made else {
+                        return Err(Fail::conflict("that email just got an account: sign in again"));
                     };
                     event(auth, "signup", Some(&u.id), Some(&e), Some(h), json!({"method": p})).await;
                     u
