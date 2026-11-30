@@ -331,7 +331,8 @@ fn respond(status: StatusCode, body: String, single_obj: bool, range: Option<Str
 /// `GET /rest/v1/`: the served tables and views, their columns and keys.
 async fn root(State(rest): State<Rest>, h: HeaderMap) -> Res<Json<Value>> {
     who(&rest, &h).await?;
-    let s = rest.schema().await?;
+    // read afresh: this is where a client looks for the table it just made
+    let s = rest.reload().await?;
     let tables: Vec<Value> = s
         .tables
         .values()
