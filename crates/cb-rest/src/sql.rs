@@ -17,7 +17,8 @@ pub struct Stmt {
 impl Stmt {
     fn param(&mut self, v: impl Into<String>, ty: &str) -> String {
         self.params.push(v.into());
-        format!("cast(${} as {ty})", self.params.len())
+        // sent as text, then cast: left bare, `$n` takes the target's type and a Rust string can't be sent as that
+        format!("cast(${}::text as {ty})", self.params.len())
     }
 }
 
@@ -401,9 +402,9 @@ mod tests {
         let t = s.table("public", "notes").unwrap();
         let q = Query::parse(Some("select=id,tags(name)&n=gt.3&id=in.(a,b)&order=n.desc&owner=like.*x*")).unwrap();
         let (st, count) = read(&s, t, &q, 10, 0, true).unwrap();
-        assert!(st.sql.contains("t0.\"n\" > cast($1 as integer)"), "{}", st.sql);
-        assert!(st.sql.contains("t0.\"id\" in (cast($2 as text), cast($3 as text))"), "{}", st.sql);
-        assert!(st.sql.contains("cast(t0.\"owner\" as text) like cast($4 as text)"), "{}", st.sql);
+        assert!(st.sql.contains("t0.\"n\" > cast($1::text as integer)"), "{}", st.sql);
+        assert!(st.sql.contains("t0.\"id\" in (cast($2::text as text), cast($3::text as text))"), "{}", st.sql);
+        assert!(st.sql.contains("cast(t0.\"owner\" as text) like cast($4::text as text)"), "{}", st.sql);
         assert!(st.sql.contains("coalesce(json_agg(e), '[]') from (select t1.\"name\" from \"public\".\"tags\" as t1 where t1.\"note_id\" = t0.\"id\")"), "{}", st.sql);
         assert!(st.sql.ends_with("order by t0.\"n\" desc limit 10 offset 0) r"), "{}", st.sql);
         assert_eq!(st.params, vec!["3", "a", "b", "%x%"]);
