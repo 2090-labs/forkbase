@@ -1,0 +1,25 @@
+# Roadmap
+
+Chronobase is built in milestones, each one PR with its tests green on both database modes.
+
+| # | Milestone | Status |
+|---|---|---|
+| M0 | Workspace, config, CLI (`init`, `start`, `migrate`, `status`), both database modes, the bundled engine (supervised, pinned TLS), Chronobase's schemas, `/health`, `/metrics`, Docker Compose for both modes | this PR |
+| M1 | Auth for people: sign-up and sign-in, magic link and code, Google and GitHub, JWT + JWKS, refresh rotation, user admin; anon and service keys | next |
+| M2 | Auto REST API over the schema with row-level security; realtime over WebSocket | |
+| M3 | Storage: buckets, objects (local disk or S3), signed URLs, policies | |
+| M4 | Agents: agent identities, per-run tokens, a world per run, propose/merge/undo, policies as code, approvals (web, Slack, email), webhooks, held side effects | |
+| M5 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers | |
+| M6 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | |
+| M7 | Dashboard | |
+| M8 | Observability (run ledger, OpenTelemetry), docs, signed releases and image, example app | |
+
+## Design notes
+
+- **One binary.** Services are crates in this workspace (`crates/`), mounted on one axum server under their own
+  prefixes (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/mcp`).
+- **The engine is a separate program.** Chronobase runs the signed `chronos` release and talks to it over HTTP and
+  the Postgres protocol, as chronos-gateway does; it never links the engine.
+- **Chronobase's own tables** live in the database in their own schemas (`chronobase`, later `auth`, `storage`,
+  `agents`, `jobs`), made by numbered migrations that run on Postgres 16 and on the engine alike: plain DDL, no
+  extensions, ids made by Chronobase.
