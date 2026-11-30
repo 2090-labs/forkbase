@@ -17,12 +17,20 @@ pub enum DbError {
     Url(String),
     #[error("connecting to the database: {0}")]
     Connect(String),
-    #[error("{0}")]
+    #[error("{}", sql_words(.0))]
     Sql(#[from] tokio_postgres::Error),
     #[error("the database pool: {0}")]
     Pool(String),
     #[error("migration {0}: {1}")]
     Migration(String, String),
+}
+
+/// A statement's error in the server's own words (tokio-postgres says only "db error").
+pub fn sql_words(e: &tokio_postgres::Error) -> String {
+    match e.as_db_error() {
+        Some(d) => format!("{} ({})", d.message(), d.code().code()),
+        None => e.to_string(),
+    }
 }
 
 impl From<deadpool_postgres::PoolError> for DbError {
@@ -63,7 +71,22 @@ pub struct Db {
 /// TLS for a Postgres reached over the network, against the public roots (Supabase, Neon, RDS...): used when the
 /// URL's `sslmode` asks for it (`prefer`, the default, falls back to plain only when the server offers no TLS).
 fn tls() -> tokio_postgres_rustls::MakeRustlsConnect {
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    tls_with(rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() })
+}
+
+/// TLS trusting `ca_pem` alone (the bundled engine's own authority).
+fn tls_pinned(ca_pem: &str) -> Result<tokio_postgres_rustls::MakeRustlsConnect, DbError> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+        let cert = cert.map_err(|e| DbError::Url(format!("the engine's authority: {e}")))?;
+        roots.add(cert).map_err(|e| DbError::Url(format!("the engine's authority: {e}")))?;
+    }
+    Ok(tls_with(roots))
+}
+
+fn tls_with(roots: rustls::RootCertStore) -> tokio_postgres_rustls::MakeRustlsConnect {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -76,12 +99,21 @@ fn tls() -> tokio_postgres_rustls::MakeRustlsConnect {
 impl Db {
     /// Connects to `url` with a pool of at most `size` connections, and asks the server what it is.
     pub async fn connect(url: &str, size: usize) -> Result<Db, DbError> {
+        Db::connect_with(url, size, tls()).await
+    }
+
+    /// `connect`, trusting only the authority `ca_pem` for TLS (the bundled engine, reached over loopback).
+    pub async fn connect_pinned(url: &str, size: usize, ca_pem: &str) -> Result<Db, DbError> {
+        Db::connect_with(url, size, tls_pinned(ca_pem)?).await
+    }
+
+    async fn connect_with(url: &str, size: usize, tls: tokio_postgres_rustls::MakeRustlsConnect) -> Result<Db, DbError> {
         let mut cfg = tokio_postgres::Config::from_str(url).map_err(|e| DbError::Url(e.to_string()))?;
         if cfg.get_application_name().is_none() {
             cfg.application_name("chronobase");
         }
         cfg.connect_timeout(Duration::from_secs(10));
-        let mgr = Manager::from_config(cfg, tls(), ManagerConfig { recycling_method: RecyclingMethod::Fast });
+        let mgr = Manager::from_config(cfg, tls, ManagerConfig { recycling_method: RecyclingMethod::Fast });
         let pool = Pool::builder(mgr)
             .max_size(size)
             .wait_timeout(Some(Duration::from_secs(30)))
@@ -89,7 +121,7 @@ impl Db {
             .runtime(deadpool_postgres::Runtime::Tokio1)
             .build()
             .map_err(|e| DbError::Pool(e.to_string()))?;
-        let conn = pool.get().await.map_err(|e| DbError::Connect(e.to_string()))?;
+        let conn = pool.get().await.map_err(|e| DbError::Connect(pool_error(&e)))?;
         let version: String = conn.query_one("select version()", &[]).await?.get(0);
         drop(conn);
         Ok(Db { kind: Kind::of_version(&version), version, pool })
@@ -137,4 +169,17 @@ mod tests {
         let e = Db::connect("postgres://a@b:notaport/c", 1).await.err().unwrap();
         assert!(matches!(e, DbError::Url(_)), "{e}");
     }
+}
+
+/// A pool error with the server's own words, when it said any (deadpool's text alone is "db error").
+fn pool_error(e: &deadpool_postgres::PoolError) -> String {
+    if let deadpool_postgres::PoolError::Backend(pg) = e {
+        if let Some(d) = pg.as_db_error() {
+            return format!("{} ({})", d.message(), d.code().code());
+        }
+        if let Some(src) = std::error::Error::source(pg) {
+            return format!("{pg}: {src}");
+        }
+    }
+    e.to_string()
 }

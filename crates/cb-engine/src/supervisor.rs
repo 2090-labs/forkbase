@@ -2,8 +2,10 @@
 //! minute between tries), stopped with SIGTERM (then SIGKILL after 10 s) when Chronobase stops.
 //!
 //! Chronobase proves the engine it talks to is the one it started before it sends it anything: each start gets a port
-//! of its own, picked then, and a TLS certificate of its own, signed by an authority made for that start alone, whose
-//! key is never written anywhere. The client trusts that authority only (see `client::pinned_client`). The engine is
+//! of its own, picked then, and a TLS certificate of its own, signed by an authority made for this supervisor alone
+//! (kept in memory, never written anywhere). The HTTP client and the database pool trust that authority only (see
+//! `client::pinned_client`, `Supervisor::ca_pem`); it lasts as long as the supervisor, so a restarted engine is
+//! trusted by connections made before it. The engine is
 //! given only the environment it needs (see `clean_env`), never Chronobase's own secrets. Ported from
 //! chronos-gateway's `supervisor.rs`, for one engine.
 
@@ -29,6 +31,35 @@ pub struct Spec {
     pub admin_token: String,
     /// The server token (`CHRONOS_TOKEN`): every other login must prove it, or be an agent's or a role's.
     pub token: String,
+    /// Turn the engine's `protect_main` off before it serves, so clients write `main` as they would a Postgres
+    /// (agents still work in worlds). The engine allows that only from its own shell, so it is done here.
+    pub open_main: bool,
+}
+
+/// Turns `protect_main` off in `folder`, through the engine's own shell (`chronos <folder>`, a statement on stdin).
+pub async fn open_main(bin: &Path, folder: &Path) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let mut cmd = tokio::process::Command::new(bin);
+    clean_env(&mut cmd);
+    cmd.arg(folder)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(b"alter system set protect_main = off;\n").await.map_err(|e| e.to_string())?;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+        .await
+        .map_err(|_| "the engine's shell didn't finish within 60 s".to_string())?
+        .map_err(|e| e.to_string())?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() && text.contains("ALTER SYSTEM") {
+        Ok(())
+    } else {
+        Err(format!("turning the engine's protect_main off: {}", text.trim()))
+    }
 }
 
 impl std::fmt::Debug for Spec {
@@ -101,32 +132,51 @@ fn clean_env(cmd: &mut tokio::process::Command) {
     }
 }
 
-/// A certificate for 127.0.0.1 and its key, and the certificate of the authority that signed it (all PEM): the
-/// authority's key lives only in this call.
-fn engine_tls() -> Result<(String, String, String), rcgen::Error> {
-    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose, SanType};
-    let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-    let mut ca = CertificateParams::new(Vec::<String>::new())?;
-    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    ca.distinguished_name.push(DnType::CommonName, format!("chronobase engine {}", cb_core::id("")));
-    let ca = ca.self_signed(&ca_key)?;
-    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-    let mut leaf = CertificateParams::new(Vec::<String>::new())?;
-    leaf.subject_alt_names = vec![SanType::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))];
-    leaf.distinguished_name.push(DnType::CommonName, "chronos engine");
-    let leaf = leaf.signed_by(&key, &ca, &ca_key)?;
-    Ok((leaf.pem(), key.serialize_pem(), ca.pem()))
+/// The authority that signs the engine's certificates, for one supervisor's life: its key is only in memory.
+pub struct Authority {
+    cert: rcgen::Certificate,
+    key: rcgen::KeyPair,
 }
 
-/// A free loopback port now, and this start's certificate (written to `state`, mode 600) and authority (PEM).
-fn listen_here(state: &Path) -> Result<(u16, String), String> {
+impl Authority {
+    pub fn new() -> Result<Authority, String> {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
+        let mk = || -> Result<Authority, rcgen::Error> {
+            let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+            let mut ca = CertificateParams::new(Vec::<String>::new())?;
+            ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+            ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            ca.distinguished_name.push(DnType::CommonName, format!("chronobase engine {}", cb_core::id("")));
+            let cert = ca.self_signed(&key)?;
+            Ok(Authority { cert, key })
+        };
+        mk().map_err(|e| format!("making the engine's authority: {e}"))
+    }
+
+    pub fn pem(&self) -> String {
+        self.cert.pem()
+    }
+
+    /// A certificate for 127.0.0.1 and its key (PEM).
+    fn leaf(&self) -> Result<(String, String), rcgen::Error> {
+        use rcgen::{CertificateParams, DnType, KeyPair, SanType};
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+        let mut leaf = CertificateParams::new(Vec::<String>::new())?;
+        leaf.subject_alt_names = vec![SanType::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))];
+        leaf.distinguished_name.push(DnType::CommonName, "chronos engine");
+        let leaf = leaf.signed_by(&key, &self.cert, &self.key)?;
+        Ok((leaf.pem(), key.serialize_pem()))
+    }
+}
+
+/// A free loopback port now, and this start's certificate, signed by `ca` (written to `state`, mode 600).
+fn listen_here(state: &Path, ca: &Authority) -> Result<u16, String> {
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
-    let (cert, key, ca) = engine_tls().map_err(|e| format!("making the engine's certificate: {e}"))?;
+    let (cert, key) = ca.leaf().map_err(|e| format!("making the engine's certificate: {e}"))?;
     for (name, text) in [("engine-tls.key", &key), ("engine-tls.pem", &cert)] {
         cb_core::write_private(&state.join(name), text.as_bytes()).map_err(|e| format!("{name}: {e}"))?;
     }
-    Ok((port, ca))
+    Ok(port)
 }
 
 struct Shared {
@@ -138,6 +188,7 @@ struct Shared {
 /// The running engine. Dropping it doesn't stop the engine: call `stop`.
 pub struct Supervisor {
     shared: Arc<Shared>,
+    ca_pem: String,
     engine: Engine,
     task: tokio::task::JoinHandle<()>,
 }
@@ -149,9 +200,14 @@ impl Supervisor {
         if spec.admin_token.chars().count() < 24 || spec.token.chars().count() < 24 {
             return Err("the engine's tokens must be at least 24 characters".into());
         }
+        if spec.open_main {
+            open_main(&spec.bin, &spec.folder).await?;
+        }
         let shared = Arc::new(Shared { stopping: AtomicBool::new(false), pid: AtomicU32::new(0) });
-        let task = tokio::spawn(keep_running(spec.clone(), engine.clone(), shared.clone()));
-        let sup = Supervisor { shared, engine: engine.clone(), task };
+        let ca = Arc::new(Authority::new()?);
+        let ca_pem = ca.pem();
+        let task = tokio::spawn(keep_running(spec.clone(), engine.clone(), shared.clone(), ca));
+        let sup = Supervisor { shared, ca_pem, engine: engine.clone(), task };
         for _ in 0..240 {
             if engine.healthy().await {
                 return Ok(sup);
@@ -166,6 +222,11 @@ impl Supervisor {
             "the chronos engine didn't start within 60 s: see {}",
             spec.state.join("engine.log").display()
         ))
+    }
+
+    /// The authority the engine's certificates are signed by (PEM): trust it, and only it, to reach the engine.
+    pub fn ca_pem(&self) -> &str {
+        &self.ca_pem
     }
 
     /// The engine's pid, while it runs.
@@ -232,14 +293,14 @@ fn dies_with_parent(cmd: &mut tokio::process::Command) {
     }
 }
 
-async fn keep_running(spec: Spec, engine: Engine, shared: Arc<Shared>) {
+async fn keep_running(spec: Spec, engine: Engine, shared: Arc<Shared>, ca: Arc<Authority>) {
     let mut wait = 1;
     loop {
         if shared.stopping.load(Ordering::SeqCst) {
             return;
         }
         let started = std::time::Instant::now();
-        match run_once(&spec, &engine, &shared).await {
+        match run_once(&spec, &engine, &shared, &ca).await {
             Ok(status) if !shared.stopping.load(Ordering::SeqCst) => {
                 tracing::warn!("the chronos engine stopped ({status}); starting it again in {wait} s")
             }
@@ -255,9 +316,9 @@ async fn keep_running(spec: Spec, engine: Engine, shared: Arc<Shared>) {
     }
 }
 
-async fn run_once(spec: &Spec, engine: &Engine, shared: &Shared) -> Result<std::process::ExitStatus, String> {
-    let (port, ca) = listen_here(&spec.state)?;
-    engine.set_pinned_target(Target { url: format!("https://127.0.0.1:{port}"), admin_token: spec.admin_token.clone() }, &ca)?;
+async fn run_once(spec: &Spec, engine: &Engine, shared: &Shared, ca: &Authority) -> Result<std::process::ExitStatus, String> {
+    let port = listen_here(&spec.state, ca)?;
+    engine.set_pinned_target(Target { url: format!("https://127.0.0.1:{port}"), admin_token: spec.admin_token.clone() }, &ca.pem())?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -310,12 +371,16 @@ mod tests {
     }
 
     #[test]
-    fn each_start_has_its_own_port_and_authority() {
+    fn each_start_has_its_own_port_and_certificate() {
         let dir = std::env::temp_dir().join(cb_core::id("cb-engine-"));
-        let (p1, ca1) = listen_here(&dir).unwrap();
-        let (p2, ca2) = listen_here(&dir).unwrap();
+        let ca = Authority::new().unwrap();
+        let p1 = listen_here(&dir, &ca).unwrap();
+        let c1 = std::fs::read_to_string(dir.join("engine-tls.pem")).unwrap();
+        let p2 = listen_here(&dir, &ca).unwrap();
+        let c2 = std::fs::read_to_string(dir.join("engine-tls.pem")).unwrap();
         assert!(p1 != 0 && p2 != 0);
-        assert_ne!(ca1, ca2);
+        assert_ne!(c1, c2, "a certificate of its own each start");
+        assert_ne!(Authority::new().unwrap().pem(), ca.pem(), "an authority of its own each supervisor");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -346,6 +411,7 @@ mod tests {
             pg_listen: None,
             admin_token: "short".into(),
             token: "x".repeat(40),
+            open_main: true,
         };
         let e = Supervisor::start(spec, Engine::new()).await.err().unwrap();
         assert!(e.contains("24 characters"));

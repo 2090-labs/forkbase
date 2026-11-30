@@ -18,11 +18,13 @@ RUN set -eu; \
     base="https://github.com/2090-labs/Chronos-DB/releases/download/v${ENGINE_VERSION}"; \
     curl -fsSLO "$base/chronos-$t.tar.gz"; curl -fsSLO "$base/SHA256SUMS"; \
     grep " chronos-$t.tar.gz\$" SHA256SUMS | sha256sum -c -; \
-    tar -xzf "chronos-$t.tar.gz"; install -m 755 chronos /chronos
+    tar -xzf "chronos-$t.tar.gz"; install -m 755 chronos /chronos; mkdir -p /data
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /chronobase /usr/local/bin/chronobase
 COPY --from=engine /chronos /usr/local/bin/chronos
+# The data folder belongs to the image's nonroot user (65532), so a fresh named volume starts writable.
+COPY --from=engine --chown=65532:65532 /data /data
 ENV CHRONOBASE_DATA=/data CHRONOBASE_LISTEN=0.0.0.0:8000 CHRONOBASE_CHRONOS_BIN=/usr/local/bin/chronos
 VOLUME /data
 EXPOSE 8000

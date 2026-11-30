@@ -61,32 +61,43 @@ fn engine_spec(cfg: &Config, secrets: &Secrets) -> Result<Spec, String> {
         pg_listen: Some(cfg.chronos_pg_listen),
         admin_token: secrets.engine_admin_token.clone(),
         token: secrets.engine_token.clone(),
+        open_main: true,
     })
 }
 
 /// Chronos mode: the URL Chronobase connects to the engine with, as the database's own user (the admin token as the
-/// password, proved with SCRAM; over loopback only).
+/// password, proved with SCRAM), over TLS to a certificate the supervisor's own authority signed.
 fn engine_url(cfg: &Config, secrets: &Secrets) -> String {
     let a = cfg.chronos_pg_listen;
-    let host = if a.ip().is_unspecified() { "127.0.0.1".to_string() } else { a.ip().to_string() };
-    format!("postgres://chronobase:{}@{host}:{}/main?sslmode=disable", secrets.engine_admin_token, a.port())
+    format!("postgres://chronobase:{}@{}/main?sslmode=require", secrets.engine_admin_token, host_port(a))
+}
+
+/// `a` as a URL's host and port: IPv6 in brackets, and a wildcard listener reached on its own family's loopback.
+pub fn host_port(a: SocketAddr) -> String {
+    let ip = match a.ip() {
+        std::net::IpAddr::V4(v) if v.is_unspecified() => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        std::net::IpAddr::V6(v) if v.is_unspecified() => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, a.port()).to_string()
 }
 
 /// Brings Chronobase up (see the module's docs). In chronos mode a failure after the engine started stops it again.
 pub async fn start(cfg: Config) -> Result<Running, String> {
     std::fs::create_dir_all(&cfg.data).map_err(|e| format!("the data folder {}: {e}", cfg.data.display()))?;
     let secrets = Secrets::load_or_create(&cfg.data)?;
-    let (supervisor, engine, url) = match cfg.mode {
-        DbMode::Postgres => (None, None, cfg.database_url.clone().ok_or("postgres mode needs database.url")?),
+    let (supervisor, engine, url, ca) = match cfg.mode {
+        DbMode::Postgres => (None, None, cfg.database_url.clone().ok_or("postgres mode needs database.url")?, None),
         DbMode::Chronos => {
             let spec = engine_spec(&cfg, &secrets)?;
             tracing::info!(bin = %spec.bin.display(), folder = %spec.folder.display(), "starting the chronos engine");
             let engine = Engine::new();
             let sup = Supervisor::start(spec, engine.clone()).await?;
-            (Some(sup), Some(engine), engine_url(&cfg, &secrets))
+            let ca = sup.ca_pem().to_string();
+            (Some(sup), Some(engine), engine_url(&cfg, &secrets), Some(ca))
         }
     };
-    match bring_up(&cfg, engine, &url).await {
+    match bring_up(&cfg, engine, &url, ca.as_deref()).await {
         Ok((app, addr, shutdown, server)) => Ok(Running { addr, app, shutdown: Some(shutdown), server, supervisor }),
         Err(e) => {
             if let Some(sup) = &supervisor {
@@ -99,14 +110,13 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
 
 type Up = (App, SocketAddr, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>);
 
-async fn bring_up(cfg: &Config, engine: Option<Engine>, url: &str) -> Result<Up, String> {
-    if let Some(engine) = &engine {
-        // Apps write main directly in chronos mode (as they would a Postgres); agents still work in worlds and merge.
-        if let Err(e) = engine.sql("alter system set protect_main = off", vec![], None).await {
-            tracing::warn!("couldn't turn protect_main off ({e}): writes to main may be refused");
-        }
+async fn bring_up(cfg: &Config, engine: Option<Engine>, url: &str, ca: Option<&str>) -> Result<Up, String> {
+    // Apps write main directly in chronos mode (the supervisor opened it); agents still work in worlds and merge.
+    let db = match ca {
+        Some(ca) => Db::connect_pinned(url, cfg.pool_size, ca).await,
+        None => Db::connect(url, cfg.pool_size).await,
     }
-    let db = Db::connect(url, cfg.pool_size).await.map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?;
     match (cfg.mode, db.kind()) {
         (DbMode::Postgres, cb_db::Kind::Chronos) => {
             tracing::warn!("database.url points at a Chronos engine: use chronos mode to have Chronobase run it")
@@ -140,7 +150,7 @@ async fn bring_up(cfg: &Config, engine: Option<Engine>, url: &str) -> Result<Up,
 /// This database's instance id, made on first start. A database set up in the other mode is refused.
 async fn instance(db: &Db, mode: DbMode) -> Result<String, String> {
     let c = db.conn().await.map_err(|e| e.to_string())?;
-    let rows = c.query("select id, mode from chronobase.instance", &[]).await.map_err(|e| e.to_string())?;
+    let rows = c.query("select id, mode from chronobase.instance", &[]).await.map_err(|e| cb_db::sql_words(&e))?;
     if let Some(r) = rows.first() {
         let (id, was): (String, String) = (r.get(0), r.get(1));
         if was != mode.as_str() {
@@ -151,6 +161,19 @@ async fn instance(db: &Db, mode: DbMode) -> Result<String, String> {
     let id = cb_core::id("cbi_");
     c.execute("insert into chronobase.instance (id, mode) values ($1, $2)", &[&id, &mode.as_str()])
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| cb_db::sql_words(&e))?;
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_port;
+
+    #[test]
+    fn hosts_are_written_for_urls() {
+        assert_eq!(host_port("0.0.0.0:5432".parse().unwrap()), "127.0.0.1:5432");
+        assert_eq!(host_port("10.0.0.2:5432".parse().unwrap()), "10.0.0.2:5432");
+        assert_eq!(host_port("[::]:5432".parse().unwrap()), "[::1]:5432");
+        assert_eq!(host_port("[::1]:54329".parse().unwrap()), "[::1]:54329");
+    }
 }
