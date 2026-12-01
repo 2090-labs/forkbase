@@ -102,6 +102,10 @@ async fn flow(mode: DbMode) {
     assert!(e["message"].as_str().unwrap().contains("nope"), "{e}");
     assert!(e["position"].as_u64().is_some(), "{e}");
     assert_eq!(t.svc(M::POST, "/platform/v1/sql", Some(json!({"query": "  "}))).await.0, 400);
+    // the database itself stops a statement at 60 s, so a slow write never commits after the editor gave up
+    let (s, to) = t.sql("show statement_timeout").await;
+    assert_eq!(s, 200, "{to}");
+    assert_eq!(to["results"][0]["rows"][0][0], "1min", "{to}");
 
     // tables, with columns, the key and foreign keys
     t.sql("create table public.notes (id int primary key, claim text references public.claims(id))").await;

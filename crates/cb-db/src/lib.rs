@@ -221,6 +221,11 @@ impl Db {
         Ok(client)
     }
 
+    /// Cancels what a connection is running now (the server stops the statement and rolls it back).
+    pub async fn cancel(&self, token: &tokio_postgres::CancelToken) -> Result<(), DbError> {
+        token.cancel_query(self.tls.clone()).await.map_err(|e| DbError::Connect(sql_words(&e)))
+    }
+
     /// The pool's size now and how many connections are free.
     pub fn pool_status(&self) -> (usize, usize) {
         let s = self.pool.status();

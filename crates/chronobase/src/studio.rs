@@ -244,9 +244,20 @@ async fn run_sql(app: &App, h: &HeaderMap, b: &[u8]) -> Result<Value, Response> 
         .filter(|q| !q.is_empty())
         .ok_or_else(|| fail(Fail::bad("query is empty")))?;
     let c = app.db.own().await.map_err(|e| fail(words(&e)))?;
+    // the database stops a statement at SQL_TIME itself (and rolls it back); past that plus a margin, the query is
+    // cancelled here too, before saying so, so nothing keeps running or commits after the answer
+    if let Err(e) = c.batch_execute(&format!("set statement_timeout = '{}s'", SQL_TIME.as_secs())).await {
+        tracing::debug!("statement_timeout: {}", cb_db::sql_words(&e));
+    }
+    let token = c.cancel_token();
     let started = Instant::now();
-    let ran = tokio::time::timeout(SQL_TIME, stream(&c, q)).await;
+    let ran = tokio::time::timeout(SQL_TIME + Duration::from_secs(5), stream(&c, q)).await;
     let ms = started.elapsed().as_millis() as u64;
+    if ran.is_err()
+        && let Err(e) = app.db.cancel(&token).await
+    {
+        tracing::warn!("cancelling a timed-out dashboard query: {e}");
+    }
     match ran {
         Err(_) => Err(fail(Fail::new(
             StatusCode::REQUEST_TIMEOUT,

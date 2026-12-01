@@ -287,9 +287,20 @@ function FilterBox({ cols, value, onDone }: { cols: Column[]; value: Filter; onD
   );
 }
 
+/** Text-like types, where an empty string is a value of its own. */
+const TEXTY = /^(text|character|varchar|char|citext|name|bpchar)/;
+
 /** A form value as JSON for the column's type. */
 function typed(c: Column, v: string): any {
   const t = c.type.toLowerCase();
+  // arrays and JSON first: `integer[]` must not take the scalar number branch
+  if (t === "json" || t === "jsonb" || t.endsWith("[]") || t === "array") {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  }
   if (/^(smallint|integer|bigint|numeric|real|double precision|decimal)/.test(t)) {
     const n = Number(v);
     if (!Number.isFinite(n) || v.trim() === "") return v;
@@ -297,13 +308,6 @@ function typed(c: Column, v: string): any {
     return /^(bigint|numeric|decimal)/.test(t) ? v.trim() : n;
   }
   if (t === "boolean") return v === "true" ? true : v === "false" ? false : v;
-  if (t === "json" || t === "jsonb" || t.endsWith("[]")) {
-    try {
-      return JSON.parse(v);
-    } catch {
-      return v;
-    }
-  }
   return v;
 }
 
@@ -333,7 +337,9 @@ function RowSheet({ table, row, onClose, onSaved, prof, path, match }: { table: 
     const body: Row = {};
     for (const c of table.columns) {
       if (nulls[c.name]) body[c.name] = null;
-      else if (vals[c.name] === "" && (isNew ? c.has_default || c.nullable : false)) {
+      // a blank field on a new row is left to the database (its default, identity or NULL) when it has one, or when
+      // "" can't be a value of its type at all (identity columns report no default in information_schema)
+      else if (vals[c.name] === "" && (isNew ? c.has_default || c.nullable || !TEXTY.test(c.type.toLowerCase()) : false)) {
         if (!isNew) body[c.name] = c.nullable ? null : "";
       } else body[c.name] = typed(c, vals[c.name]);
     }
