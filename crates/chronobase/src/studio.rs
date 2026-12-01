@@ -170,39 +170,58 @@ impl Out {
     }
 }
 
-/// The statements' results, in order, from the simple query protocol's messages.
-fn results(msgs: Vec<SimpleQueryMessage>) -> Vec<Value> {
-    let mut list = Vec::new();
-    let mut cur: Option<Out> = None;
-    for m in msgs {
+/// The statements' results, in order, built as the simple query protocol's messages stream in: rows past
+/// `SQL_ROWS` are counted, never kept, so a large `select *` costs no more memory than 1,000 rows.
+#[derive(Default)]
+struct Results {
+    list: Vec<Value>,
+    cur: Option<Out>,
+}
+
+impl Results {
+    fn add(&mut self, m: SimpleQueryMessage) {
         match m {
             SimpleQueryMessage::RowDescription(cols) => {
-                cur = Some(Out {
+                self.cur = Some(Out {
                     columns: cols.iter().map(|c| c.name().to_string()).collect(),
                     ..Out::default()
                 });
             }
             SimpleQueryMessage::Row(r) => {
-                let o = cur.get_or_insert_with(|| Out {
+                let o = self.cur.get_or_insert_with(|| Out {
                     columns: r.columns().iter().map(|c| c.name().to_string()).collect(),
                     ..Out::default()
                 });
                 o.total += 1;
                 if o.rows.len() < SQL_ROWS {
-                    o.rows
-                        .push((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect());
+                    o.rows.push((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect());
                 }
             }
             SimpleQueryMessage::CommandComplete(n) => {
-                list.push(cur.take().unwrap_or_default().json(Some(n)))
+                let o = self.cur.take().unwrap_or_default();
+                self.list.push(o.json(Some(n)))
             }
             _ => {}
         }
     }
-    if let Some(o) = cur {
-        list.push(o.json(None));
+
+    fn done(mut self) -> Vec<Value> {
+        if let Some(o) = self.cur.take() {
+            self.list.push(o.json(None));
+        }
+        self.list
     }
-    list
+}
+
+async fn stream(c: &cb_db::tokio_postgres::Client, q: &str) -> Result<Vec<Value>, cb_db::tokio_postgres::Error> {
+    use futures_util::StreamExt;
+    let s = c.simple_query_raw(q).await?;
+    futures_util::pin_mut!(s);
+    let mut r = Results::default();
+    while let Some(m) = s.next().await {
+        r.add(m?);
+    }
+    Ok(r.done())
 }
 
 /// `POST /sql {"query"}`: `{"results": [{columns, rows, row_count, truncated, count}], "ms"}`, one result a
@@ -226,7 +245,7 @@ async fn run_sql(app: &App, h: &HeaderMap, b: &[u8]) -> Result<Value, Response> 
         .ok_or_else(|| fail(Fail::bad("query is empty")))?;
     let c = app.db.own().await.map_err(|e| fail(words(&e)))?;
     let started = Instant::now();
-    let ran = tokio::time::timeout(SQL_TIME, c.simple_query(q)).await;
+    let ran = tokio::time::timeout(SQL_TIME, stream(&c, q)).await;
     let ms = started.elapsed().as_millis() as u64;
     match ran {
         Err(_) => Err(fail(Fail::new(
@@ -250,12 +269,12 @@ async fn run_sql(app: &App, h: &HeaderMap, b: &[u8]) -> Result<Value, Response> 
             }
             Err((StatusCode::BAD_REQUEST, Json(v)).into_response())
         }
-        Ok(Ok(msgs)) => {
+        Ok(Ok(results)) => {
             // a table made or changed is served at once
             if let Err(e) = app.rest.reload().await {
                 tracing::warn!("reloading the schema after SQL: {}", e.message);
             }
-            Ok(json!({ "results": results(msgs), "ms": ms }))
+            Ok(json!({ "results": results, "ms": ms }))
         }
     }
 }

@@ -86,6 +86,44 @@ export async function api<T = any>(path: string, o: Opts = {}): Promise<T> {
   }
 }
 
+/** JSON.parse, but integers too big for a JS number (bigint keys and values) stay exact, as strings. */
+export function parseLossless(text: string): any {
+  let out = "";
+  let i = 0;
+  let inStr = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inStr) {
+      out += ch;
+      if (ch === "\\") {
+        out += text[i + 1] ?? "";
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      let j = i + 1;
+      while (j < text.length && /[0-9.eE+-]/.test(text[j])) j++;
+      const lit = text.slice(i, j);
+      out += /^-?\d+$/.test(lit) && !Number.isSafeInteger(Number(lit)) ? `"${lit}"` : lit;
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return JSON.parse(out);
+}
+
 // ---- shapes ----
 
 export type Project = {

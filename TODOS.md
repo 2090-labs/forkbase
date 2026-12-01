@@ -38,3 +38,9 @@ Findings left for later, each with where it came from.
   held in between is discarded at once. Condition the update on the selected status and its deadline.
 - P2: `GET /agents/v1/events?after=` pages by time alone; events in the same millisecond past a page break are skipped.
   Use an `(created_at, id)` cursor.
+
+## Dashboard (M5, from Codex on #6)
+
+- Approvals: the held tab reads up to 500 held runs (`status=held`); the merged, rejected and undone counts come from
+  the newest 500 runs of any status. Past that, page with a cursor (`GET /runs?before=`) and take counts from
+  `/platform/v1/project`.

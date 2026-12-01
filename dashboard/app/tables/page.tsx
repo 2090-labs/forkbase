@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, MenuSec } from "@/components/shell";
 import { Btn, Callout, Cli, Empty, Icon, Pill, SearchField, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
-import { call, Column, qname, Table } from "@/lib/api";
+import { call, Column, parseLossless, qname, Table } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { cell, num } from "@/lib/format";
 
@@ -92,7 +92,7 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
       const res = await call(`${path}?select=*&limit=${PAGE}&offset=${page * PAGE}${o}${filterQs}`, { headers: { ...prof, prefer: "count=exact" } });
       const range = res.headers.get("content-range");
       setTotal(range ? Number(range.split("/")[1]) : null);
-      setRows(await res.json());
+      setRows(parseLossless(await res.text()));
       setSel(new Set());
     } catch (e: any) {
       setErr(e.message);
@@ -292,7 +292,9 @@ function typed(c: Column, v: string): any {
   const t = c.type.toLowerCase();
   if (/^(smallint|integer|bigint|numeric|real|double precision|decimal)/.test(t)) {
     const n = Number(v);
-    return Number.isFinite(n) && v.trim() !== "" ? (/^numeric|^decimal/.test(t) ? v.trim() : n) : v;
+    if (!Number.isFinite(n) || v.trim() === "") return v;
+    // bigint and numeric go as decimal strings: a JS number would round them past 2^53
+    return /^(bigint|numeric|decimal)/.test(t) ? v.trim() : n;
   }
   if (t === "boolean") return v === "true" ? true : v === "false" ? false : v;
   if (t === "json" || t === "jsonb" || t.endsWith("[]")) {

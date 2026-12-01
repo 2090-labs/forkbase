@@ -15,12 +15,22 @@ type Tab = "held" | "merged" | "rejected" | "undone";
 export default function Approvals() {
   const { project, reload: reloadProject } = useProject();
   const agents = useAgents();
-  const runs = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?limit=1000" : null, 15000);
+  // held runs on their own (the server filters), so newer runs can never push one out of the inbox
+  const heldRuns = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?status=held&limit=500" : null, 15000);
+  const recent = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?limit=500" : null, 15000);
+  const runs = {
+    data: heldRuns.data && recent.data ? true : undefined,
+    error: heldRuns.error ?? recent.error,
+    reload: () => Promise.all([heldRuns.reload(), recent.reload()]),
+  };
   const [q, setQ] = useQuery();
   const [tab, setTab] = useState<Tab>("held");
   const [find, setFind] = useState("");
   const [sums, setSums] = useState<Record<string, Summary>>({});
-  const all = runs.data?.runs ?? [];
+  const all = useMemo(
+    () => [...(heldRuns.data?.runs ?? []), ...(recent.data?.runs ?? []).filter((r) => r.status !== "held")],
+    [heldRuns.data, recent.data],
+  );
   const count = (s: string) => all.filter((r) => r.status === s).length;
   const list = useMemo(() => {
     const f = find.trim().toLowerCase();
@@ -35,7 +45,7 @@ export default function Approvals() {
       api<Summary>(`/agents/v1/runs/${r.id}/changes?view=summary`).then((s) => setSums((m) => ({ ...m, [r.id]: s })), () => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runs.data]);
+  }, [all]);
   const open = q.get("id");
   const idx = list.findIndex((r) => r.id === open);
   const held = all.filter((r) => r.status === "held");
