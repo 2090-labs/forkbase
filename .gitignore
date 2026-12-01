@@ -1,5 +1,5 @@
 /target
-.chronobase/
-chronobase.toml
+.forkbase/
+forkbase.toml
 *.log
 .DS_Store

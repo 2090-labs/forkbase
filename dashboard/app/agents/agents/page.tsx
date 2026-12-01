@@ -97,8 +97,8 @@ function NewAgent({ open, policies, onClose, onDone }: { open: boolean; policies
     }
   };
   const run = `curl -X POST ${apiBase()}/agents/v1/runs \\
-  -H "apikey: $CHRONOBASE_ANON_KEY" \\
-  -H "authorization: Bearer ${made?.token ?? "cba_..."}" \\
+  -H "apikey: $FORKBASE_ANON_KEY" \\
+  -H "authorization: Bearer ${made?.token ?? "fba_..."}" \\
   -H "content-type: application/json" \\
   -d '{"intent": "what this run will do"}'`;
   return (
@@ -124,7 +124,7 @@ function NewAgent({ open, policies, onClose, onDone }: { open: boolean; policies
     >
       {made ? (
         <>
-          <Callout tone="warn" title="Copy the token now">It is shown once. Chronobase keeps only its hash.</Callout>
+          <Callout tone="warn" title="Copy the token now">It is shown once. Forkbase keeps only its hash.</Callout>
           <Secret value={made.token} label="the agent token" />
           <span className="label">Start a run with it</span>
           <pre className="code" tabIndex={0}>{run}</pre>

@@ -1,4 +1,4 @@
-/* Chronobase dashboard. Structure and scale follow Supabase Studio (measured from v2026.11.23); the brand hue is
+/* Forkbase dashboard. Structure and scale follow Supabase Studio (measured from v2026.11.23); the brand hue is
    our own (--hue). Spec: DESIGN.md. Fonts are the variable files Studio ships (SIL Open Font License), self-hosted:
    never a CDN, so offline and self-hosted installs look the same. */
 @font-face{font-family:'Inter';font-weight:100 900;font-style:normal;font-display:block;src:url('./fonts/Inter.woff2') format('woff2')}

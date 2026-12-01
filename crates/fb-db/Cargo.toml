@@ -1,0 +1,23 @@
+[package]
+name = "fb-db"
+description = "Forkbase: the database (Postgres or Chronos), its connection pool and Forkbase's own schemas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fb-core.workspace = true
+deadpool-postgres.workspace = true
+futures-util.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+tracing.workspace = true
+webpki-roots = "0.26"
+
+[dev-dependencies]
+tokio.workspace = true

@@ -74,8 +74,8 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
   const [other, setOther] = useState(false);
   const [base, setBase] = useState("");
   useEffect(() => {
-    document.title = "Sign in · Chronobase";
-    const b = localStorage.getItem("cb.api");
+    document.title = "Sign in · Forkbase";
+    const b = localStorage.getItem("fb.api");
     if (b) {
       setOther(true);
       setBase(b);
@@ -92,16 +92,16 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           setBusy(false);
         }}
       >
-        <span className="logo" role="img" aria-label="Chronobase">
+        <span className="logo" role="img" aria-label="Forkbase">
           <Icon name="logo" />
         </span>
         <div>
-          <h1>Sign in to Chronobase</h1>
+          <h1>Sign in to Forkbase</h1>
           <p>
             Paste this server&apos;s <code className="inline">service_role</code> key. It stays in this browser tab.
           </p>
         </div>
-        <pre className="code" tabIndex={0}><span className="cm"># on the server</span>{"\nchronobase keys"}</pre>
+        <pre className="code" tabIndex={0}><span className="cm"># on the server</span>{"\nforkbase keys"}</pre>
         <label className="fl">
           <span>Service role key</span>
           <input className="in mono" name="key" autoComplete="off" spellCheck={false} value={k} onChange={(e) => setK(e.target.value)} placeholder="eyJhbGciOi..." required autoFocus />
@@ -169,7 +169,7 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
       <TopBar onConnect={() => setConnect(true)} onSearch={() => setPalette(true)} nav={nav} onNav={() => setNav(!nav)} />
       <div className={`body ${menu ? "" : "nomenu"} ${nav ? "nav-open" : ""}`}>
         {nav && <div className="scrim nav-scrim" onClick={() => setNav(false)} aria-hidden="true" />}
-        <nav className="rail" id="cb-nav" aria-label="Products">
+        <nav className="rail" id="fb-nav" aria-label="Products">
           {RAIL.map((r) => (
             <RailLink key={r.s} r={r} on={r.s === section} badge={r.s === "agents" && held > 0 ? held : 0} />
           ))}
@@ -214,14 +214,14 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
     const next = r.classList.contains("dark") ? "light" : "dark";
     r.classList.remove("dark", "light");
     r.classList.add(next);
-    localStorage.setItem("cb.theme", next);
+    localStorage.setItem("fb.theme", next);
     setDark(next === "dark");
   };
   const host = typeof window === "undefined" ? "" : new URL(apiBase()).host;
   return (
     <header className="top">
-      <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="cb-nav" onClick={onNav} />
-      <Link href="/" className="logo" aria-label="Chronobase home">
+      <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
+      <Link href="/" className="logo" aria-label="Forkbase home">
         <Icon name="logo" />
       </Link>
       <nav className="crumb" aria-label="Project">
@@ -270,7 +270,7 @@ function ModeCard() {
         <b>{project.engine?.version?.replace(/^chronos\s*/, "") ?? (project.agents ? "attached" : "off")}</b>
       </div>
       <div className="r">
-        <span>chronobase</span>
+        <span>forkbase</span>
         <b>{project.version}</b>
       </div>
     </div>
@@ -304,19 +304,19 @@ function ConnectSheet({ open, onClose }: { open: boolean; onClose: () => void })
   const url = typeof window === "undefined" ? "" : apiBase();
   const js = `import { createClient } from '@supabase/supabase-js'
 
-const chronobase = createClient(
+const forkbase = createClient(
   '${url}',
-  process.env.CHRONOBASE_ANON_KEY,
+  process.env.FORKBASE_ANON_KEY,
 )`;
-  const env = `CHRONOBASE_URL=${url}\nCHRONOBASE_ANON_KEY=${project.keys.anon}\nCHRONOBASE_SERVICE_ROLE_KEY=<service key: servers only>`;
+  const env = `FORKBASE_URL=${url}\nFORKBASE_ANON_KEY=${project.keys.anon}\nFORKBASE_SERVICE_ROLE_KEY=<service key: servers only>`;
   const agent = `curl -X POST ${url}/agents/v1/runs \\
-  -H "apikey: $CHRONOBASE_SERVICE_ROLE_KEY" \\
+  -H "apikey: $FORKBASE_SERVICE_ROLE_KEY" \\
   -H "authorization: Bearer $AGENT_TOKEN" \\
   -d '{"intent": "close duplicate claims"}'
 # answers database_url: any Postgres driver works on the run's own world`;
   return (
     <Sheet open={open} onClose={onClose} title="Connect to your project">
-      <p className="muted">Chronobase speaks the Supabase APIs, so supabase-js and the other Supabase clients work as they are.</p>
+      <p className="muted">Forkbase speaks the Supabase APIs, so supabase-js and the other Supabase clients work as they are.</p>
       <div className="stack">
         <span className="label">Project URL</span>
         <Secret value={url} label="the project URL" />

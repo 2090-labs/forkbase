@@ -5,24 +5,24 @@ Findings left for later, each with where it came from.
 ## Startup races (Codex on PR #1, P2)
 
 - **Instance row:** two Postgres-mode processes starting together on a fresh database can each insert a
-  `chronobase.instance` row (`crates/chronobase/src/lib.rs`, `instance`). Fix: a singleton key (`one boolean primary
+  `forkbase.instance` row (`crates/forkbase/src/lib.rs`, `instance`). Fix: a singleton key (`one boolean primary
   key default true check (one)`) in a new migration, and read back the winning row after a unique violation.
 - **secrets.json:** two first-time `init`/`start` runs on one data folder can each write their own secrets, and the
-  second replaces the first (`crates/cb-core/src/secrets.rs`). Fix: create the file with `create_new` (O_EXCL) and,
+  second replaces the first (`crates/fb-core/src/secrets.rs`). Fix: create the file with `create_new` (O_EXCL) and,
   when it already exists, load it.
 
 ## REST (Codex on PR #3, P2)
 
 - **Column grants on writes:** `insert`/`update`/`delete` with `return=representation` use `returning *`
-  (`crates/cb-rest/src/sql.rs`), so a role that may write a table but select only some of its columns gets 42501 even
+  (`crates/fb-rest/src/sql.rs`), so a role that may write a table but select only some of its columns gets 42501 even
   when `select=` names only those. Fix: return only the selected columns (and what embeds need).
-- **Types in other schemas:** casts use the bare type name (`crates/cb-rest/src/schema.rs`, `type_of`), so an enum
+- **Types in other schemas:** casts use the bare type name (`crates/fb-rest/src/schema.rs`, `type_of`), so an enum
   `app.status` in a served schema other than the search path's fails as `type "status" does not exist`. Fix: load
   `udt_schema` and qualify user-defined types (and array element types).
 
 ## Storage (Codex on PR #4, P2)
 
-- **Concurrent replacements orphan bytes:** `record` (`crates/cb-storage/src/objects.rs`) reads the version it will
+- **Concurrent replacements orphan bytes:** `record` (`crates/fb-storage/src/objects.rs`) reads the version it will
   replace before the write, so two replacements of one file at once can both see the same old version and leave one
   new version unreferenced in the backend. Fix: read the replaced version inside the write (row lock), or sweep the
   backend for versions no row names and older than an hour.
@@ -57,7 +57,7 @@ Findings left for later, each with where it came from.
 
 ## Jobs (M6, from Codex on #7, P2)
 
-- **Schedule advance and enqueue apart:** `due_schedules` (`crates/cb-jobs/src/triggers.rs`) moves `next_at` on, then
+- **Schedule advance and enqueue apart:** `due_schedules` (`crates/fb-jobs/src/triggers.rs`) moves `next_at` on, then
   enqueues; a server stopping or a database error in between loses that occurrence. Fix: one transaction for both
   (the enqueue's `dedupe` key already makes a repeat harmless), or enqueue first and advance after.
 - **Deploy body limit:** `POST /jobs/v1/functions` reads the body with axum's default 2 MiB limit, so deploys between

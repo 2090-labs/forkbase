@@ -14,7 +14,7 @@ import { ago, num } from "@/lib/format";
 const TEMPLATES: Record<"node" | "python", { entry: string; code: string }> = {
   node: {
     entry: "index.ts",
-    code: `import { step } from "chronobase";
+    code: `import { step } from "forkbase";
 
 // A job's payload, and its context: ctx.job, ctx.run (its world, for an agent's function), ctx.sql, ctx.sleep.
 export default async function (payload: { name?: string }, ctx: any) {
@@ -27,12 +27,12 @@ export default async function (payload: { name?: string }, ctx: any) {
   },
   python: {
     entry: "main.py",
-    code: `import chronobase
+    code: `import forkbase
 
-# A job's payload, and its context: ctx.job, ctx.run (its world, for an agent's function), chronobase.sql, chronobase.sleep.
+# A job's payload, and its context: ctx.job, ctx.run (its world, for an agent's function), forkbase.sql, forkbase.sleep.
 def main(payload, ctx):
     # a step that finished is not run again when the job is tried again
-    greeting = chronobase.step("greet", lambda: f"hello {(payload or {}).get('name', 'world')}")
+    greeting = forkbase.step("greet", lambda: f"hello {(payload or {}).get('name', 'world')}")
     print(greeting, "on attempt", ctx.job["attempt"])
     return {"greeting": greeting}
 `,
@@ -58,7 +58,7 @@ export default function Functions() {
       </PageHead>
       {rt.data && (!rt.data.node || !rt.data.python || !rt.data.worker) && (
         <Callout tone="info" title={!rt.data.worker ? "This server doesn't run jobs (jobs.enabled is off)" : `${!rt.data.node ? "Node.js" : "Python"} isn't installed on this server`}>
-          {!rt.data.worker ? "Functions deploy and jobs queue here; another Chronobase on this database runs them." : `Its functions deploy, and their jobs wait for a server that has it. Set ${!rt.data.node ? "jobs.node_bin" : "jobs.python_bin"} if it is installed somewhere else.`}
+          {!rt.data.worker ? "Functions deploy and jobs queue here; another Forkbase on this database runs them." : `Its functions deploy, and their jobs wait for a server that has it. Set ${!rt.data.node ? "jobs.node_bin" : "jobs.python_bin"} if it is installed somewhere else.`}
         </Callout>
       )}
       <Failed error={fns.error} what="functions" />
@@ -95,7 +95,7 @@ export default function Functions() {
           </table>
           {fns.data && !list.length && (
             <Empty icon="code" title="No functions yet">
-              Deploy one here, or from a terminal: <code className="inline">chronobase deploy ./worker.ts</code>
+              Deploy one here, or from a terminal: <code className="inline">forkbase deploy ./worker.ts</code>
             </Empty>
           )}
         </div>
@@ -181,7 +181,7 @@ function Deploy({ open, onClose, onDone, runtimes, from }: { open: boolean; onCl
       title={from ? `Deploy ${from.name} again` : "Deploy a function"}
       foot={
         <>
-          <Cli cmd={`chronobase deploy ./${entry}${name ? ` --name ${name}` : ""}${agent ? ` --agent ${agent}` : ""}`} />
+          <Cli cmd={`forkbase deploy ./${entry}${name ? ` --name ${name}` : ""}${agent ? ` --agent ${agent}` : ""}`} />
           <span className="sp" />
           <Btn onClick={close}>Cancel</Btn>
           <Btn kind="primary" disabled={busy || !name || !code.trim()} onClick={() => void submit()}>{busy ? "Deploying…" : from ? `Deploy version ${from.version + 1}` : "Deploy"}</Btn>

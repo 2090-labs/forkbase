@@ -1,0 +1,865 @@
+//! The configuration: `forkbase.toml`, then `FORKBASE_*` variables over it (a variable always wins, so a container
+//! can be set up with variables alone).
+//!
+//! ```toml
+//! data = ".forkbase"            # the data folder: secrets, the bundled engine's database, logs
+//!
+//! [server]
+//! listen = "127.0.0.1:8000"
+//!
+//! [database]
+//! mode = "postgres"               # or "chronos"
+//! url = "postgres://user:pass@127.0.0.1:5432/app"   # postgres mode only
+//! pool_size = 16
+//!
+//! [chronos]
+//! bin = "/usr/local/bin/chronos"  # default: $FORKBASE_CHRONOS_BIN, next to forkbase, then PATH
+//! pg_listen = "127.0.0.1:54329"   # chronos mode: where apps reach the database over the Postgres protocol
+//!
+//! [auth]                          # sign-in for the app's people (see `Auth`)
+//! external_url = "https://api.example.com"   # where this server is reached; default http://<server.listen>
+//! site_url = "http://localhost:3000"          # the app: where emailed links and social sign-ins return
+//! ```
+
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+/// Which database holds the data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DbMode {
+    /// A Postgres (16 or later) you run: the system of record. Agents get Chronos worlds through the bundled engine.
+    #[default]
+    Postgres,
+    /// The bundled Chronos engine is the database itself: worlds are native.
+    Chronos,
+}
+
+impl DbMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DbMode::Postgres => "postgres",
+            DbMode::Chronos => "chronos",
+        }
+    }
+}
+
+impl std::str::FromStr for DbMode {
+    type Err = ConfigError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "postgres" | "postgresql" | "pg" => Ok(DbMode::Postgres),
+            "chronos" | "chronosdb" => Ok(DbMode::Chronos),
+            other => Err(ConfigError::Invalid(format!("database mode {other:?}: use \"postgres\" or \"chronos\""))),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{0}: {1}")]
+    Read(PathBuf, std::io::Error),
+    #[error("{0}: {1}")]
+    Parse(PathBuf, String),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Server {
+    pub listen: String,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Server { listen: "127.0.0.1:8000".into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Database {
+    pub mode: DbMode,
+    /// Postgres mode: the database's URL. Never written back by Forkbase; prefer `FORKBASE_DATABASE_URL_FILE`.
+    pub url: Option<String>,
+    pub pool_size: usize,
+}
+
+impl Default for Database {
+    fn default() -> Self {
+        Database { mode: DbMode::Postgres, url: None, pool_size: 16 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Chronos {
+    pub bin: Option<PathBuf>,
+    pub pg_listen: String,
+}
+
+impl Default for Chronos {
+    fn default() -> Self {
+        Chronos { bin: None, pg_listen: "127.0.0.1:54329".into() }
+    }
+}
+
+/// A secret setting (a client secret, a mail password): never printed.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "\"\"" } else { "\"..\"" })
+    }
+}
+
+impl Secret {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+}
+
+/// How sign-in emails (verify, sign-in link and code, reset, invite) go out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MailMode {
+    /// Written to the server's log, links included: for development only.
+    #[default]
+    Log,
+    /// Sent through an SMTP server (`[auth.email]` smtp_*).
+    Smtp,
+    /// Appended, one JSON line each, to `[auth.email] file`: for tests and for piping elsewhere.
+    File,
+    /// None: anything that needs an email is refused.
+    Off,
+}
+
+impl std::str::FromStr for MailMode {
+    type Err = ConfigError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "log" => Ok(MailMode::Log),
+            "smtp" => Ok(MailMode::Smtp),
+            "file" => Ok(MailMode::File),
+            "off" | "none" => Ok(MailMode::Off),
+            o => Err(ConfigError::Invalid(format!("auth.email.mode {o:?}: use log, smtp, file or off"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Email {
+    pub mode: MailMode,
+    /// The sender, as `Name <address>`.
+    pub from: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_user: String,
+    pub smtp_password: Secret,
+    /// `starttls` (default), `tls` (implicit, port 465) or `none` (a relay on this machine only).
+    pub smtp_tls: String,
+    /// mode `file`: where.
+    pub file: Option<PathBuf>,
+}
+
+impl Default for Email {
+    fn default() -> Self {
+        Email {
+            mode: MailMode::Log,
+            from: "Forkbase <noreply@localhost>".into(),
+            smtp_host: String::new(),
+            smtp_port: 587,
+            smtp_user: String::new(),
+            smtp_password: Secret::default(),
+            smtp_tls: "starttls".into(),
+            file: None,
+        }
+    }
+}
+
+/// A social sign-in provider's app (Google or GitHub). On when it has a client id and secret. The endpoints have the
+/// provider's defaults; they are settings so a test (or a compatible provider) can stand in.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Provider {
+    pub client_id: String,
+    pub client_secret: Secret,
+    pub auth_url: Option<String>,
+    pub token_url: Option<String>,
+    /// Google: the userinfo endpoint. GitHub: the API's base (`/user`, `/user/emails` under it).
+    pub api_url: Option<String>,
+}
+
+impl Provider {
+    pub fn on(&self) -> bool {
+        !self.client_id.trim().is_empty() && !self.client_secret.is_empty()
+    }
+}
+
+/// Sign-in for the app's people (`/auth/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Auth {
+    /// Where this server is reached from outside (tokens name it as their issuer, emailed links point at it).
+    /// Default: `http://<server.listen>`.
+    pub external_url: Option<String>,
+    /// The app's own address: where people go back to after an emailed link or a social sign-in when the app names
+    /// no `redirect_to`. Always an allowed redirect.
+    pub site_url: Option<String>,
+    /// Other places `redirect_to` may send people: a URL allows itself and the paths under it.
+    pub redirect_urls: Vec<String>,
+    /// Browser origins that may call `/auth/v1` (CORS). The site URL's origin is always one.
+    pub origins: Vec<String>,
+    /// New people may sign up (off: only those an admin makes or invites).
+    pub signups: bool,
+    /// Email and password sign-in.
+    pub passwords: bool,
+    /// Emailed sign-in links and six-digit codes.
+    pub magic_links: bool,
+    /// A password sign-in waits until the address is verified.
+    pub require_verified: bool,
+    /// How long an access token lives, in seconds.
+    pub access_ttl_s: u64,
+    pub email: Email,
+    pub google: Provider,
+    pub github: Provider,
+}
+
+impl Default for Auth {
+    fn default() -> Self {
+        Auth {
+            external_url: None,
+            site_url: None,
+            redirect_urls: vec![],
+            origins: vec![],
+            signups: true,
+            passwords: true,
+            magic_links: true,
+            require_verified: false,
+            access_ttl_s: 3600,
+            email: Email::default(),
+            google: Provider::default(),
+            github: Provider::default(),
+        }
+    }
+}
+
+/// The REST API over the database's tables (`/rest/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Rest {
+    /// The schemas whose tables and views the API serves; the first is the default (`Accept-Profile` and
+    /// `Content-Profile` pick another).
+    pub schemas: Vec<String>,
+    /// The most rows one read returns (a larger `limit` is cut to it).
+    pub max_rows: u64,
+}
+
+impl Default for Rest {
+    fn default() -> Self {
+        Rest { schemas: vec!["public".into()], max_rows: 1000 }
+    }
+}
+
+/// Changes pushed to browsers over WebSocket (`/realtime/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Realtime {
+    /// The tables whose changes are sent (`schema.table`, or `table` in the first REST schema). Tables can also be
+    /// added while running, with the service key (`POST /realtime/v1/tables`).
+    pub tables: Vec<String>,
+}
+
+/// Where storage keeps files' bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageBackend {
+    /// A folder on this machine (`storage.path`).
+    #[default]
+    Local,
+    /// An S3 bucket, or anything that speaks S3 (MinIO, R2, ...): `storage.s3_*`, and the usual `AWS_*` variables.
+    S3,
+}
+
+impl std::str::FromStr for StorageBackend {
+    type Err = ConfigError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "local" | "file" | "disk" => Ok(StorageBackend::Local),
+            "s3" => Ok(StorageBackend::S3),
+            other => Err(ConfigError::Invalid(format!("storage.backend {other:?}: use \"local\" or \"s3\""))),
+        }
+    }
+}
+
+/// Files in buckets (`/storage/v1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Storage {
+    pub backend: StorageBackend,
+    /// Local backend: the folder (relative: inside the data folder). Default `<data>/storage`.
+    pub path: Option<PathBuf>,
+    /// The largest file, in bytes (a bucket may set a smaller one).
+    pub file_size_limit: u64,
+    pub s3_bucket: String,
+    /// Default: `AWS_REGION`, then us-east-1.
+    pub s3_region: Option<String>,
+    /// For S3-compatible services: their URL (path-style requests are used then).
+    pub s3_endpoint: Option<String>,
+    /// Default: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (or the machine's role).
+    pub s3_access_key_id: Option<String>,
+    pub s3_secret_access_key: Option<Secret>,
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Storage {
+            backend: StorageBackend::Local,
+            path: None,
+            file_size_limit: 50 * 1024 * 1024,
+            s3_bucket: String::new(),
+            s3_region: None,
+            s3_endpoint: None,
+            s3_access_key_id: None,
+            s3_secret_access_key: None,
+        }
+    }
+}
+
+/// Agents (`/agents/v1`): runs in worlds of their own, merged by policy, approved by people, undone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Agents {
+    /// A folder of merge policies, one `<name>.toml` each (relative: beside forkbase.toml). Default `policies`.
+    pub policies: PathBuf,
+    /// The policy of runs whose agent names none. Made with `max_deletes = 0` if no file defines it.
+    pub default_policy: String,
+    /// How long a run may work before it is discarded, in seconds.
+    pub run_ttl_s: u64,
+    /// How long a held run waits for a person before it is discarded, in seconds.
+    pub hold_ttl_s: u64,
+    /// Postgres mode: how often the engine's copy takes Postgres's rows, in seconds.
+    pub refresh_every_s: u64,
+    /// Chronos mode: how far back merges can be undone (the engine's `history_retention`).
+    pub undo_window: String,
+    /// Where held runs are announced: a Slack incoming-webhook URL.
+    pub slack_webhook_url: Option<Secret>,
+    /// Who is emailed an approval link when a run is held.
+    pub approver_emails: Vec<String>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Agents {
+            policies: PathBuf::from("policies"),
+            default_policy: "forkbase_default".into(),
+            run_ttl_s: 3600,
+            hold_ttl_s: 7 * 86_400,
+            refresh_every_s: 60,
+            undo_window: "7 days".into(),
+            slack_webhook_url: None,
+            approver_emails: vec![],
+        }
+    }
+}
+
+/// Jobs (`/jobs/v1`): deployed TypeScript, JavaScript and Python functions run as jobs, by API, on a schedule, after a
+/// delay or on a trigger, with retries and a step journal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Jobs {
+    /// Run jobs on this server. Off: the API still takes functions and jobs, another Forkbase runs them.
+    pub enabled: bool,
+    /// How many jobs run at once on this server.
+    pub workers: usize,
+    /// The Node.js that runs `.js`, `.mjs` and `.ts` functions (default: `node` on PATH; `.ts` needs 22.6 or later).
+    pub node_bin: Option<PathBuf>,
+    /// The Python that runs `.py` functions (default: `python3` on PATH).
+    pub python_bin: Option<PathBuf>,
+    /// A function's limits when its deploy names none, and the most it may ask for.
+    pub timeout_s: u64,
+    pub max_timeout_s: u64,
+    pub memory_mb: u64,
+    pub max_memory_mb: u64,
+    pub max_attempts: u32,
+    /// How much of a job's output (stdout and stderr) is kept per attempt, in bytes: the end of it.
+    pub log_bytes: usize,
+    /// Finished jobs are deleted after this many days (0: kept).
+    pub keep_days: u64,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Jobs {
+            enabled: true,
+            workers: 4,
+            node_bin: None,
+            python_bin: None,
+            timeout_s: 300,
+            max_timeout_s: 3600,
+            memory_mb: 512,
+            max_memory_mb: 4096,
+            max_attempts: 3,
+            log_bytes: 65_536,
+            keep_days: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+struct File {
+    data: PathBuf,
+    server: Server,
+    database: Database,
+    chronos: Chronos,
+    auth: Auth,
+    rest: Rest,
+    realtime: Realtime,
+    storage: Storage,
+    agents: Agents,
+    jobs: Jobs,
+}
+
+impl Default for File {
+    fn default() -> Self {
+        File {
+            data: PathBuf::from(".forkbase"),
+            server: Server::default(),
+            database: Database::default(),
+            chronos: Chronos::default(),
+            auth: Auth::default(),
+            rest: Rest::default(),
+            realtime: Realtime::default(),
+            storage: Storage::default(),
+            agents: Agents::default(),
+            jobs: Jobs::default(),
+        }
+    }
+}
+
+fn flag(k: &str, v: &str) -> Result<bool, ConfigError> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(ConfigError::Invalid(format!("{k} {v:?}: use true or false"))),
+    }
+}
+
+fn list(v: &str) -> Vec<String> {
+    v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
+/// The resolved configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    /// The data folder, absolute.
+    pub data: PathBuf,
+    pub listen: SocketAddr,
+    pub mode: DbMode,
+    pub database_url: Option<String>,
+    pub pool_size: usize,
+    pub chronos_bin: Option<PathBuf>,
+    pub chronos_pg_listen: SocketAddr,
+    /// `[auth]` (`external_url` without a trailing slash; None: the address the server listens on).
+    pub auth: Auth,
+    pub rest: Rest,
+    pub realtime: Realtime,
+    /// `[storage]` (`path` absolute, for the local backend).
+    pub storage: Storage,
+    /// `[agents]` (`policies` absolute).
+    pub agents: Agents,
+    pub jobs: Jobs,
+}
+
+impl Config {
+    /// Reads `path` (absent: the defaults) and the process's `FORKBASE_*` variables.
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(ConfigError::Read(path.to_path_buf(), e)),
+        };
+        let base = path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
+        let base = base.unwrap_or_else(|| PathBuf::from("."));
+        let base = std::fs::canonicalize(&base).unwrap_or(base);
+        Config::from_parts(text.as_deref(), path, std::env::vars(), &base)
+    }
+
+    /// The configuration from the file's text (None: no file), the variables `env`, and the folder relative paths in
+    /// the file are taken from.
+    pub fn from_parts(
+        text: Option<&str>,
+        path: &Path,
+        env: impl IntoIterator<Item = (String, String)>,
+        base: &Path,
+    ) -> Result<Config, ConfigError> {
+        let mut f: File = match text {
+            Some(t) => toml::from_str(t).map_err(|e| ConfigError::Parse(path.to_path_buf(), e.to_string()))?,
+            None => File::default(),
+        };
+        let mut url_file = None;
+        for (k, v) in env {
+            match k.as_str() {
+                "FORKBASE_DATA" => f.data = PathBuf::from(v),
+                "FORKBASE_LISTEN" => f.server.listen = v,
+                "FORKBASE_DB" | "FORKBASE_DB_MODE" => f.database.mode = v.parse()?,
+                "FORKBASE_DATABASE_URL" => f.database.url = Some(v),
+                "FORKBASE_DATABASE_URL_FILE" => url_file = Some(PathBuf::from(v)),
+                "FORKBASE_POOL_SIZE" => {
+                    f.database.pool_size =
+                        v.parse().map_err(|_| ConfigError::Invalid(format!("FORKBASE_POOL_SIZE {v:?}")))?
+                }
+                "FORKBASE_CHRONOS_BIN" => f.chronos.bin = Some(PathBuf::from(v)),
+                "FORKBASE_CHRONOS_PG_LISTEN" => f.chronos.pg_listen = v,
+                "FORKBASE_EXTERNAL_URL" => f.auth.external_url = Some(v),
+                "FORKBASE_SITE_URL" => f.auth.site_url = Some(v),
+                "FORKBASE_REDIRECT_URLS" => f.auth.redirect_urls = list(&v),
+                "FORKBASE_ORIGINS" => f.auth.origins = list(&v),
+                "FORKBASE_SIGNUPS" => f.auth.signups = flag(&k, &v)?,
+                "FORKBASE_PASSWORDS" => f.auth.passwords = flag(&k, &v)?,
+                "FORKBASE_MAGIC_LINKS" => f.auth.magic_links = flag(&k, &v)?,
+                "FORKBASE_REQUIRE_VERIFIED" => f.auth.require_verified = flag(&k, &v)?,
+                "FORKBASE_ACCESS_TTL_S" => {
+                    f.auth.access_ttl_s =
+                        v.parse().map_err(|_| ConfigError::Invalid(format!("FORKBASE_ACCESS_TTL_S {v:?}")))?
+                }
+                "FORKBASE_MAIL" => f.auth.email.mode = v.parse()?,
+                "FORKBASE_MAIL_FROM" => f.auth.email.from = v,
+                "FORKBASE_MAIL_FILE" => f.auth.email.file = Some(PathBuf::from(v)),
+                "FORKBASE_SMTP_HOST" => f.auth.email.smtp_host = v,
+                "FORKBASE_SMTP_PORT" => {
+                    f.auth.email.smtp_port =
+                        v.parse().map_err(|_| ConfigError::Invalid(format!("FORKBASE_SMTP_PORT {v:?}")))?
+                }
+                "FORKBASE_SMTP_USER" => f.auth.email.smtp_user = v,
+                "FORKBASE_SMTP_PASSWORD" => f.auth.email.smtp_password = Secret(v),
+                "FORKBASE_SMTP_TLS" => f.auth.email.smtp_tls = v,
+                "FORKBASE_GOOGLE_CLIENT_ID" => f.auth.google.client_id = v,
+                "FORKBASE_GOOGLE_CLIENT_SECRET" => f.auth.google.client_secret = Secret(v),
+                "FORKBASE_GITHUB_CLIENT_ID" => f.auth.github.client_id = v,
+                "FORKBASE_GITHUB_CLIENT_SECRET" => f.auth.github.client_secret = Secret(v),
+                "FORKBASE_REST_SCHEMAS" => f.rest.schemas = list(&v),
+                "FORKBASE_MAX_ROWS" => {
+                    f.rest.max_rows =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of rows")))?
+                }
+                "FORKBASE_REALTIME_TABLES" => f.realtime.tables = list(&v),
+                "FORKBASE_STORAGE_BACKEND" => f.storage.backend = v.parse()?,
+                "FORKBASE_STORAGE_PATH" => f.storage.path = Some(PathBuf::from(v)),
+                "FORKBASE_FILE_SIZE_LIMIT" => {
+                    f.storage.file_size_limit =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of bytes")))?
+                }
+                "FORKBASE_S3_BUCKET" => f.storage.s3_bucket = v,
+                "FORKBASE_S3_REGION" => f.storage.s3_region = Some(v),
+                "FORKBASE_S3_ENDPOINT" => f.storage.s3_endpoint = Some(v),
+                "FORKBASE_S3_ACCESS_KEY_ID" => f.storage.s3_access_key_id = Some(v),
+                "FORKBASE_S3_SECRET_ACCESS_KEY" => f.storage.s3_secret_access_key = Some(Secret(v)),
+                "FORKBASE_POLICIES" => f.agents.policies = PathBuf::from(v),
+                "FORKBASE_DEFAULT_POLICY" => f.agents.default_policy = v,
+                "FORKBASE_RUN_TTL_S" | "FORKBASE_HOLD_TTL_S" | "FORKBASE_REFRESH_EVERY_S" => {
+                    let n = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of seconds")))?;
+                    match k.as_str() {
+                        "FORKBASE_RUN_TTL_S" => f.agents.run_ttl_s = n,
+                        "FORKBASE_HOLD_TTL_S" => f.agents.hold_ttl_s = n,
+                        _ => f.agents.refresh_every_s = n,
+                    }
+                }
+                "FORKBASE_UNDO_WINDOW" => f.agents.undo_window = v,
+                "FORKBASE_SLACK_WEBHOOK_URL" => f.agents.slack_webhook_url = Some(Secret(v)),
+                "FORKBASE_APPROVER_EMAILS" => f.agents.approver_emails = list(&v),
+                "FORKBASE_JOBS" => f.jobs.enabled = flag(&k, &v)?,
+                "FORKBASE_JOB_WORKERS" => {
+                    f.jobs.workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
+                }
+                "FORKBASE_NODE_BIN" => f.jobs.node_bin = Some(PathBuf::from(v)),
+                "FORKBASE_PYTHON_BIN" => f.jobs.python_bin = Some(PathBuf::from(v)),
+                _ => {}
+            }
+        }
+        if let Some(file) = url_file {
+            let url = std::fs::read_to_string(&file).map_err(|e| ConfigError::Read(file.clone(), e))?;
+            f.database.url = Some(url.trim().to_string());
+        }
+        let data = if f.data.is_absolute() { f.data } else { base.join(f.data) };
+        let addr = |what: &str, s: &str| -> Result<SocketAddr, ConfigError> {
+            s.parse().map_err(|_| ConfigError::Invalid(format!("{what} {s:?}: give an address and port, as 127.0.0.1:8000")))
+        };
+        let listen = addr("server.listen", &f.server.listen)?;
+        let mut auth = f.auth;
+        // unset: filled in by the server once it is listening (the port may be chosen then)
+        auth.external_url =
+            auth.external_url.take().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
+        if let Some(file) = &auth.email.file
+            && file.is_relative()
+        {
+            auth.email.file = Some(data.join(file));
+        }
+        let mut storage = f.storage;
+        let path = storage.path.take().unwrap_or_else(|| PathBuf::from("storage"));
+        storage.path = Some(if path.is_absolute() { path } else { data.join(path) });
+        let mut agents = f.agents;
+        if agents.policies.is_relative() {
+            agents.policies = base.join(&agents.policies);
+        }
+        let cfg = Config {
+            agents,
+            jobs: f.jobs,
+            listen,
+            mode: f.database.mode,
+            database_url: f.database.url.filter(|u| !u.trim().is_empty()),
+            pool_size: f.database.pool_size.max(1),
+            chronos_bin: f.chronos.bin,
+            chronos_pg_listen: addr("chronos.pg_listen", &f.chronos.pg_listen)?,
+            auth,
+            rest: f.rest,
+            realtime: f.realtime,
+            storage,
+            data,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        match (self.mode, &self.database_url) {
+            (DbMode::Postgres, None) => Err(ConfigError::Invalid(
+                "postgres mode needs the database's URL: database.url in forkbase.toml, or FORKBASE_DATABASE_URL \
+                 (or FORKBASE_DATABASE_URL_FILE)"
+                    .into(),
+            )),
+            (DbMode::Postgres, Some(u)) if !(u.starts_with("postgres://") || u.starts_with("postgresql://")) => {
+                Err(ConfigError::Invalid("database.url must start with postgres:// or postgresql://".into()))
+            }
+            (DbMode::Chronos, Some(_)) => Err(ConfigError::Invalid(
+                "chronos mode runs its own database: remove database.url (or FORKBASE_DATABASE_URL)".into(),
+            )),
+            _ => Ok(()),
+        }?;
+        let ident = |x: &str| !x.is_empty() && x.len() <= 63 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
+            return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
+        }
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "forkbase" | "agents" | "jobs" | "mcp" | "pg_catalog" | "information_schema")) {
+            return Err(ConfigError::Invalid("rest.schemas: Forkbase's own and the system's schemas are not served".into()));
+        }
+        if self.rest.max_rows == 0 {
+            return Err(ConfigError::Invalid("rest.max_rows: at least 1".into()));
+        }
+        for t in &self.realtime.tables {
+            if !t.split('.').all(ident) || t.split('.').count() > 2 {
+                return Err(ConfigError::Invalid(format!("realtime.tables {t:?}: schema.table or table")));
+            }
+        }
+        let st = &self.storage;
+        if st.file_size_limit == 0 {
+            return Err(ConfigError::Invalid("storage.file_size_limit: at least 1 byte".into()));
+        }
+        if st.backend == StorageBackend::S3 && st.s3_bucket.trim().is_empty() {
+            return Err(ConfigError::Invalid("storage.backend s3 needs storage.s3_bucket (or FORKBASE_S3_BUCKET)".into()));
+        }
+        let ag = &self.agents;
+        if !ident(&ag.default_policy) {
+            return Err(ConfigError::Invalid("agents.default_policy: a policy name (letters, digits, _)".into()));
+        }
+        if ag.run_ttl_s < 10 || ag.hold_ttl_s < 60 || ag.refresh_every_s == 0 {
+            return Err(ConfigError::Invalid(
+                "agents: run_ttl_s at least 10, hold_ttl_s at least 60, refresh_every_s at least 1".into(),
+            ));
+        }
+        if ag.slack_webhook_url.as_ref().is_some_and(|u| !u.as_str().starts_with("https://")) {
+            return Err(ConfigError::Invalid("agents.slack_webhook_url must start with https://".into()));
+        }
+        let j = &self.jobs;
+        if j.workers == 0 || j.workers > 256 {
+            return Err(ConfigError::Invalid("jobs.workers: 1 to 256".into()));
+        }
+        if j.timeout_s == 0 || j.timeout_s > j.max_timeout_s || j.memory_mb < 64 || j.memory_mb > j.max_memory_mb {
+            return Err(ConfigError::Invalid(
+                "jobs: timeout_s from 1 to max_timeout_s, memory_mb from 64 to max_memory_mb".into(),
+            ));
+        }
+        if j.max_attempts == 0 || j.max_attempts > 100 || j.log_bytes < 1024 {
+            return Err(ConfigError::Invalid("jobs: max_attempts 1 to 100, log_bytes at least 1024".into()));
+        }
+        let a = &self.auth;
+        let web = |what: &str, u: &str| -> Result<(), ConfigError> {
+            if u.starts_with("https://") || u.starts_with("http://") {
+                Ok(())
+            } else {
+                Err(ConfigError::Invalid(format!("{what} {u:?} must start with https:// or http://")))
+            }
+        };
+        if let Some(u) = &a.external_url {
+            web("auth.external_url", u)?;
+        }
+        if let Some(s) = &a.site_url {
+            web("auth.site_url", s)?;
+        }
+        for u in &a.redirect_urls {
+            web("auth.redirect_urls", u)?;
+        }
+        if a.access_ttl_s < 60 || a.access_ttl_s > 7 * 86_400 {
+            return Err(ConfigError::Invalid("auth.access_ttl_s must be between 60 and 604800 seconds".into()));
+        }
+        match a.email.mode {
+            MailMode::Smtp if a.email.smtp_host.trim().is_empty() => {
+                return Err(ConfigError::Invalid("auth.email.mode smtp needs auth.email.smtp_host".into()));
+            }
+            MailMode::Smtp if !["starttls", "tls", "none"].contains(&a.email.smtp_tls.as_str()) => {
+                return Err(ConfigError::Invalid("auth.email.smtp_tls is starttls, tls or none".into()));
+            }
+            MailMode::File if a.email.file.is_none() => {
+                return Err(ConfigError::Invalid("auth.email.mode file needs auth.email.file".into()));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The text of a new `forkbase.toml` for `mode` (and, in postgres mode, `url`).
+    pub fn template(mode: DbMode, url: Option<&str>) -> String {
+        let db = match (mode, url) {
+            (DbMode::Postgres, Some(u)) => format!("mode = \"postgres\"\nurl = {}\n", toml_str(u)),
+            (DbMode::Postgres, None) => {
+                "mode = \"postgres\"\n# url = \"postgres://user:password@127.0.0.1:5432/app\"   # or FORKBASE_DATABASE_URL\n"
+                    .to_string()
+            }
+            (DbMode::Chronos, _) => "mode = \"chronos\"\n".to_string(),
+        };
+        format!(
+            "# Forkbase configuration. Any setting can be overridden by a FORKBASE_* variable.\n\
+             data = \".forkbase\"\n\n[server]\nlisten = \"127.0.0.1:8000\"\n\n[database]\n{db}pool_size = 16\n\n\
+             [chronos]\n# bin = \"/usr/local/bin/chronos\"\npg_listen = \"127.0.0.1:54329\"\n\n\
+             [auth]\n# external_url = \"https://api.example.com\"\n# site_url = \"http://localhost:3000\"\n\
+             redirect_urls = []\norigins = []\nsignups = true\npasswords = true\nmagic_links = true\n\
+             require_verified = false\naccess_ttl_s = 3600\n\n[auth.email]\nmode = \"log\"   # smtp, file or off\n\
+             # from = \"My App <noreply@example.com>\"\n# smtp_host = \"smtp.example.com\"\n# smtp_port = 587\n\
+             # smtp_user = \"apikey\"\n# smtp_password: set FORKBASE_SMTP_PASSWORD\n\n\
+             # [auth.google]\n# client_id = \"...\"   # client_secret: FORKBASE_GOOGLE_CLIENT_SECRET\n\
+             # [auth.github]\n# client_id = \"...\"   # client_secret: FORKBASE_GITHUB_CLIENT_SECRET\n\n\
+             [rest]\nschemas = [\"public\"]\nmax_rows = 1000\n\n\
+             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\n\
+             [storage]\nbackend = \"local\"   # or \"s3\" (s3_bucket, s3_region, s3_endpoint; AWS_* credentials)\n\
+             # path = \"storage\"   # local backend: inside the data folder\n\
+             file_size_limit = 52428800   # bytes\n\n\
+             [agents]\npolicies = \"policies\"   # merge policies, one <name>.toml each\n\
+             default_policy = \"forkbase_default\"   # max_deletes = 0 unless policies/ defines it\n\
+             run_ttl_s = 3600\nhold_ttl_s = 604800\nrefresh_every_s = 60   # postgres mode\n\
+             undo_window = \"7 days\"   # chronos mode\napprover_emails = []\n\
+             # slack_webhook_url: set FORKBASE_SLACK_WEBHOOK_URL\n\n\
+             [jobs]\nenabled = true\nworkers = 4\n# node_bin = \"/usr/local/bin/node\"   # default: node on PATH\n\
+             # python_bin = \"/usr/bin/python3\"   # default: python3 on PATH\n\
+             timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n"
+        )
+    }
+}
+
+fn toml_str(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn parse(text: Option<&str>, e: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        Config::from_parts(text, Path::new("forkbase.toml"), env(e), Path::new("/srv/app"))
+    }
+
+    #[test]
+    fn defaults_need_a_postgres_url() {
+        let e = parse(None, &[]).unwrap_err().to_string();
+        assert!(e.contains("FORKBASE_DATABASE_URL"), "{e}");
+        let c = parse(None, &[("FORKBASE_DATABASE_URL", "postgres://u@h/db")]).unwrap();
+        assert_eq!(c.mode, DbMode::Postgres);
+        assert_eq!(c.data, PathBuf::from("/srv/app/.forkbase"), "relative to the file's folder");
+        assert_eq!(c.listen.to_string(), "127.0.0.1:8000");
+    }
+
+    #[test]
+    fn variables_win_over_the_file() {
+        let text = "data = \"/var/cb\"\n[server]\nlisten = \"0.0.0.0:9000\"\n[database]\nmode = \"postgres\"\nurl = \"postgres://a@b/c\"\n";
+        let c = parse(Some(text), &[]).unwrap();
+        assert_eq!((c.data.as_path(), c.listen.port()), (Path::new("/var/cb"), 9000));
+        let c = parse(Some(text), &[("FORKBASE_LISTEN", "127.0.0.1:7000"), ("FORKBASE_DATABASE_URL", "postgres://x@y/z")])
+            .unwrap();
+        assert_eq!(c.listen.port(), 7000);
+        assert_eq!(c.database_url.as_deref(), Some("postgres://x@y/z"));
+    }
+
+    #[test]
+    fn chronos_mode_has_no_url() {
+        let c = parse(Some("[database]\nmode = \"chronos\"\n"), &[]).unwrap();
+        assert_eq!(c.mode, DbMode::Chronos);
+        assert_eq!(c.chronos_pg_listen.port(), 54329);
+        let e = parse(Some("[database]\nmode = \"chronos\"\nurl = \"postgres://a@b/c\"\n"), &[]).unwrap_err();
+        assert!(e.to_string().contains("remove database.url"));
+        assert_eq!(parse(None, &[("FORKBASE_DB", "Chronos")]).unwrap().mode, DbMode::Chronos);
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        assert!(parse(Some("[database]\nmod = \"x\"\n"), &[]).unwrap_err().to_string().contains("forkbase.toml"));
+        assert!(parse(None, &[("FORKBASE_DB", "mysql")]).unwrap_err().to_string().contains("\"chronos\""));
+        let e = parse(None, &[("FORKBASE_DATABASE_URL", "mysql://a")]).unwrap_err();
+        assert!(e.to_string().contains("postgres://"));
+        let e = parse(None, &[("FORKBASE_DATABASE_URL", "postgres://a@b/c"), ("FORKBASE_LISTEN", "8000")]).unwrap_err();
+        assert!(e.to_string().contains("server.listen"));
+    }
+
+    #[test]
+    fn auth_settings() {
+        let pg = ("FORKBASE_DATABASE_URL", "postgres://u@h/db");
+        let c = parse(None, &[pg]).unwrap();
+        assert_eq!(c.auth.external_url, None, "the server fills it in from where it listens");
+        assert!(c.auth.signups && c.auth.passwords && !c.auth.require_verified);
+        let c = parse(
+            None,
+            &[
+                pg,
+                ("FORKBASE_EXTERNAL_URL", "https://api.example.com/"),
+                ("FORKBASE_SIGNUPS", "false"),
+                ("FORKBASE_ORIGINS", "http://a.test, http://b.test"),
+                ("FORKBASE_GOOGLE_CLIENT_SECRET", "shh"),
+                ("FORKBASE_MAIL", "file"),
+                ("FORKBASE_MAIL_FILE", "mail.jsonl"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(c.auth.external_url.as_deref(), Some("https://api.example.com"));
+        assert!(!c.auth.signups);
+        assert_eq!(c.auth.origins, vec!["http://a.test", "http://b.test"]);
+        assert_eq!(c.auth.email.file, Some(PathBuf::from("/srv/app/.forkbase/mail.jsonl")), "under the data folder");
+        assert!(!format!("{c:?}").contains("shh"), "secrets are never printed");
+        assert!(!c.auth.google.on(), "no client id");
+        let e = parse(None, &[pg, ("FORKBASE_MAIL", "smtp")]).unwrap_err();
+        assert!(e.to_string().contains("smtp_host"));
+        let e = parse(None, &[pg, ("FORKBASE_SITE_URL", "localhost:3000")]).unwrap_err();
+        assert!(e.to_string().contains("auth.site_url"));
+    }
+
+    #[test]
+    fn the_templates_parse() {
+        for (mode, url) in [(DbMode::Postgres, Some("postgres://u:p@h:5432/d")), (DbMode::Chronos, None)] {
+            let t = Config::template(mode, url);
+            assert_eq!(parse(Some(&t), &[]).unwrap().mode, mode, "{t}");
+        }
+        // without a URL the template is still valid TOML, and asks for one
+        let t = Config::template(DbMode::Postgres, None);
+        assert!(parse(Some(&t), &[]).unwrap_err().to_string().contains("needs the database's URL"));
+    }
+}

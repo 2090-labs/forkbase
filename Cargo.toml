@@ -8,18 +8,18 @@ edition = "2024"
 rust-version = "1.88"
 license = "FSL-1.1-ALv2"
 publish = false
-repository = "https://github.com/Abhishekxdg/chronobase"
+repository = "https://github.com/Abhishekxdg/forkbase"
 
 [workspace.dependencies]
-cb-core = { path = "crates/cb-core" }
-cb-engine = { path = "crates/cb-engine" }
-cb-db = { path = "crates/cb-db" }
-cb-auth = { path = "crates/cb-auth" }
-cb-rest = { path = "crates/cb-rest" }
-cb-realtime = { path = "crates/cb-realtime" }
-cb-storage = { path = "crates/cb-storage" }
-cb-agents = { path = "crates/cb-agents" }
-cb-jobs = { path = "crates/cb-jobs" }
+fb-core = { path = "crates/fb-core" }
+fb-engine = { path = "crates/fb-engine" }
+fb-db = { path = "crates/fb-db" }
+fb-auth = { path = "crates/fb-auth" }
+fb-rest = { path = "crates/fb-rest" }
+fb-realtime = { path = "crates/fb-realtime" }
+fb-storage = { path = "crates/fb-storage" }
+fb-agents = { path = "crates/fb-agents" }
+fb-jobs = { path = "crates/fb-jobs" }
 
 aes-gcm = "0.10"
 anyhow = "1"

@@ -1,6 +1,6 @@
-// Chronobase for TypeScript and JavaScript.
+// Forkbase for TypeScript and JavaScript.
 
-export class ChronobaseError extends Error {
+export class ForkbaseError extends Error {
   status: number;
   code: string;
   body: unknown;
@@ -88,7 +88,7 @@ export interface Jobs {
   schedule(fn: string, cron: string, payload?: unknown): Promise<any>;
 }
 
-export class ChronobaseClient {
+export class ForkbaseClient {
   url: string;
   key: string;
   agents: Agents;
@@ -104,7 +104,7 @@ export interface ClientOptions {
   headers?: Record<string, string>;
 }
 
-export function createClient(url: string, key: string, options?: ClientOptions): ChronobaseClient;
+export function createClient(url: string, key: string, options?: ClientOptions): ForkbaseClient;
 
 // ---- inside a job ----
 

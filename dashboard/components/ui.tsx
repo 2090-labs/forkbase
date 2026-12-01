@@ -128,7 +128,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, label, small }: 
 // ---- page parts ----
 export function PageHead({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
   useEffect(() => {
-    document.title = `${title} · Chronobase`;
+    document.title = `${title} · Forkbase`;
   }, [title]);
   return (
     <div className="head">

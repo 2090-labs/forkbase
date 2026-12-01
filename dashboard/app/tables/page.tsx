@@ -19,7 +19,7 @@ export default function Tables() {
   const table = list.find((t) => `${t.schema}.${t.name}` === cur) ?? (cur ? undefined : list[0]);
   const shown = list.filter((t) => t.name.toLowerCase().includes(find.toLowerCase()));
   useEffect(() => {
-    document.title = `${table ? table.name : "Table editor"} · Chronobase`;
+    document.title = `${table ? table.name : "Table editor"} · Forkbase`;
   }, [table]);
   const menu = (
     <>

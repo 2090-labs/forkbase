@@ -27,7 +27,7 @@ export default function Policies() {
         <>
           <Failed error={p.error} what="policies" />
           {p.data && (
-            <Callout tone="info" title={<>Runs without a policy use <code>{p.data.default}</code></>}>Set it with <code>agents.default_policy</code> in chronobase.toml or <code>CHRONOBASE_DEFAULT_POLICY</code>.</Callout>
+            <Callout tone="info" title={<>Runs without a policy use <code>{p.data.default}</code></>}>Set it with <code>agents.default_policy</code> in forkbase.toml or <code>FORKBASE_DEFAULT_POLICY</code>.</Callout>
           )}
           <div className="card">
             <div className="scroll" tabIndex={0} role="region" aria-label="Policies">

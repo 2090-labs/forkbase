@@ -49,7 +49,7 @@ type Ran = { results: SqlResult[]; ms: number } | { error: string; message: stri
 export default function Sql() {
   const { project } = useProject();
   const [q, setQ] = useQuery();
-  const [snips, setSnips] = useStored<Snippet[]>("cb.snippets", []);
+  const [snips, setSnips] = useStored<Snippet[]>("fb.snippets", []);
   const [cur, setCur] = useState<string | null>(null);
   const [text, setText] = useState("select now();");
   const [ran, setRan] = useState<Ran | null>(null);
@@ -59,7 +59,7 @@ export default function Sql() {
   const confirm = useConfirm();
 
   useEffect(() => {
-    document.title = "SQL editor · Chronobase";
+    document.title = "SQL editor · Forkbase";
   }, []);
 
   useEffect(() => {
@@ -75,14 +75,14 @@ export default function Sql() {
     if (q.get("new") === "table") setText(TEMPLATES[0].sql);
     else if (q.get("q")) setText(q.get("q")!);
     else {
-      const last = localStorage.getItem("cb.sql.draft");
+      const last = localStorage.getItem("fb.sql.draft");
       if (last) setText(last);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, snips.length]);
 
   useEffect(() => {
-    if (!cur) localStorage.setItem("cb.sql.draft", text);
+    if (!cur) localStorage.setItem("fb.sql.draft", text);
   }, [text, cur]);
 
   const run = useCallback(

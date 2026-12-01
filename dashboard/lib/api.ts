@@ -1,8 +1,8 @@
-// Calls to the Chronobase server with the service key the operator signed in with. The key lives in sessionStorage
+// Calls to the Forkbase server with the service key the operator signed in with. The key lives in sessionStorage
 // (gone when the tab closes) unless "remember" was ticked; it never leaves this origin.
 
-const KEY = "cb.key";
-const API = "cb.api";
+const KEY = "fb.key";
+const API = "fb.api";
 
 export class ApiError extends Error {
   status: number;
@@ -60,7 +60,7 @@ export async function call(path: string, o: Opts = {}): Promise<Response> {
   try {
     res = await fetch(apiBase() + path, { method: o.method || "GET", headers, body });
   } catch (e) {
-    throw new ApiError(0, `Can't reach the server at ${apiBase()}. Is chronobase running?`, null);
+    throw new ApiError(0, `Can't reach the server at ${apiBase()}. Is forkbase running?`, null);
   }
   if (!res.ok) {
     const text = await res.text();

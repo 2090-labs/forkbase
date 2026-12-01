@@ -1,15 +1,15 @@
-// Chronobase for TypeScript and JavaScript, with no dependencies (fetch is built in from Node 18, and in browsers,
+// Forkbase for TypeScript and JavaScript, with no dependencies (fetch is built in from Node 18, and in browsers,
 // Deno and Bun).
 //
 // - `createClient(url, key)`: agents' runs (each a world of its own; propose; review) and jobs. The key is the
-//   service_role key (servers only) or an agent's `cba_` token. Tables, auth, storage and realtime speak Supabase's
+//   service_role key (servers only) or an agent's `fba_` token. Tables, auth, storage and realtime speak Supabase's
 //   APIs: `client.supabase()` gives a supabase-js client for them (install `@supabase/supabase-js`).
-// - Inside a job (a function Chronobase runs), `step`, `sleep`, `sql` and `context` are the job's own helpers.
+// - Inside a job (a function Forkbase runs), `step`, `sleep`, `sql` and `context` are the job's own helpers.
 
-export class ChronobaseError extends Error {
+export class ForkbaseError extends Error {
   constructor(status, code, message, body) {
     super(message);
-    this.name = "ChronobaseError";
+    this.name = "ForkbaseError";
     this.status = status;
     this.code = code;
     this.body = body;
@@ -20,7 +20,7 @@ const enc = encodeURIComponent;
 
 async function request(base, token, method, path, body, fetchImpl = globalThis.fetch, extra = {}) {
   const headers = { authorization: `Bearer ${token}`, ...extra };
-  if (token && !String(token).startsWith("cb")) headers.apikey = token;
+  if (token && !String(token).startsWith("fb")) headers.apikey = token;
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetchImpl(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
@@ -33,7 +33,7 @@ async function request(base, token, method, path, body, fetchImpl = globalThis.f
 
 function fail(method, path, r) {
   const d = r.data && typeof r.data === "object" ? r.data : {};
-  return new ChronobaseError(r.status, d.code || d.error || "error", `${method} ${path}: ${r.status} ${d.message || d.error_description || r.data || ""}`.trim(), r.data);
+  return new ForkbaseError(r.status, d.code || d.error || "error", `${method} ${path}: ${r.status} ${d.message || d.error_description || r.data || ""}`.trim(), r.data);
 }
 
 /** A run: a world of its own where an agent reads and writes; nothing reaches the data until `propose()`. */
@@ -86,7 +86,7 @@ class Agents {
   constructor(c) {
     this._c = c;
   }
-  /** Makes an agent (service key): `{ name, token, ... }`, its `cba_` token shown once. */
+  /** Makes an agent (service key): `{ name, token, ... }`, its `fba_` token shown once. */
   create(name, { policy } = {}) {
     return this._c._do("POST", "/agents/v1/agents", { name, policy });
   }
@@ -183,10 +183,10 @@ class Jobs {
   }
 }
 
-export class ChronobaseClient {
+export class ForkbaseClient {
   constructor(url, key, { fetch: fetchImpl, headers } = {}) {
     if (!url) throw new Error("createClient: the server's URL");
-    if (!key) throw new Error("createClient: a key (service_role, or an agent's cba_ token)");
+    if (!key) throw new Error("createClient: a key (service_role, or an agent's fba_ token)");
     this.url = String(url).replace(/\/+$/, "");
     this.key = key;
     this._fetch = fetchImpl || globalThis.fetch.bind(globalThis);
@@ -213,16 +213,16 @@ export class ChronobaseClient {
   }
 }
 
-/** A client for a Chronobase server. */
+/** A client for a Forkbase server. */
 export function createClient(url, key, options) {
-  return new ChronobaseClient(url, key, options);
+  return new ForkbaseClient(url, key, options);
 }
 
 // ---- inside a job ----------------------------------------------------------------------------------------------
 
 const env = (typeof process !== "undefined" && process.env) || {};
 
-/** Thrown by `sleep` to end this attempt until the sleep is over; Chronobase starts the job again then. */
+/** Thrown by `sleep` to end this attempt until the sleep is over; Forkbase starts the job again then. */
 export class Suspend extends Error {
   constructor(until) {
     super(`sleeping until ${new Date(until).toISOString()}`);
@@ -231,11 +231,11 @@ export class Suspend extends Error {
 }
 
 function inJob(what) {
-  if (!env.CHRONOBASE_JOB_TOKEN) throw new Error(`${what}() works inside a Chronobase job`);
+  if (!env.FORKBASE_JOB_TOKEN) throw new Error(`${what}() works inside a Forkbase job`);
 }
 
 async function self(method, path, body) {
-  const r = await request(env.CHRONOBASE_URL, env.CHRONOBASE_JOB_TOKEN, method, path, body);
+  const r = await request(env.FORKBASE_URL, env.FORKBASE_JOB_TOKEN, method, path, body);
   if (!r.ok && r.status !== 404) throw fail(method, path, r);
   return r;
 }
@@ -267,9 +267,9 @@ export async function sleep(name, seconds) {
 
 /** SQL in the job's world (functions deployed with an agent): `{ columns, rows, ... }`. */
 export async function sql(query, params = []) {
-  const run = env.CHRONOBASE_RUN_ID;
+  const run = env.FORKBASE_RUN_ID;
   if (!run) throw new Error("sql() needs a function deployed with an agent: its jobs work in a world");
-  const r = await request(env.CHRONOBASE_URL, env.CHRONOBASE_RUN_TOKEN, "POST", `/agents/v1/runs/${enc(run)}/sql`, { sql: query, params });
+  const r = await request(env.FORKBASE_URL, env.FORKBASE_RUN_TOKEN, "POST", `/agents/v1/runs/${enc(run)}/sql`, { sql: query, params });
   if (!r.ok) throw fail("POST", "sql", r);
   return r.data;
 }
@@ -280,12 +280,12 @@ let jobPayload = null;
 export function context(payload) {
   inJob("context");
   if (payload !== undefined) jobPayload = payload;
-  const run = env.CHRONOBASE_RUN_ID ? { id: env.CHRONOBASE_RUN_ID, database_url: env.DATABASE_URL, token: env.CHRONOBASE_RUN_TOKEN } : null;
+  const run = env.FORKBASE_RUN_ID ? { id: env.FORKBASE_RUN_ID, database_url: env.DATABASE_URL, token: env.FORKBASE_RUN_TOKEN } : null;
   return {
     payload: jobPayload,
-    job: { id: env.CHRONOBASE_JOB_ID, attempt: Number(env.CHRONOBASE_ATTEMPT), function: env.CHRONOBASE_FUNCTION },
+    job: { id: env.FORKBASE_JOB_ID, attempt: Number(env.FORKBASE_ATTEMPT), function: env.FORKBASE_FUNCTION },
     run,
-    url: env.CHRONOBASE_URL,
+    url: env.FORKBASE_URL,
     step,
     sleep,
     sql,

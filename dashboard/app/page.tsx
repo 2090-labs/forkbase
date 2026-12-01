@@ -51,7 +51,7 @@ export default function Home() {
 
       {!project.agents && (
         <Callout tone="info" title="Agents are off">
-          Postgres mode needs the chronos engine installed to give agents worlds of their own. Install it and restart: <code>chronobase start</code>.
+          Postgres mode needs the chronos engine installed to give agents worlds of their own. Install it and restart: <code>forkbase start</code>.
         </Callout>
       )}
       {c.held ? (

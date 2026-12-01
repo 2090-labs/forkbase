@@ -37,7 +37,7 @@ export default function Triggers() {
   };
   return (
     <Frame section="jobs" menuTitle="Jobs" menu={<JobsMenu />}>
-      <PageHead title="Triggers" sub="A job for each change to a table (the row is its payload, as Supabase's database webhooks send it), or for each of Chronobase's events: a run held, a merge, a job that failed.">
+      <PageHead title="Triggers" sub="A job for each change to a table (the row is its payload, as Supabase's database webhooks send it), or for each of Forkbase's events: a run held, a merge, a job that failed.">
         <Btn kind="primary" icon="plus" onClick={() => setMaking(true)}>New trigger</Btn>
       </PageHead>
       <Failed error={list.error} what="triggers" />
@@ -155,8 +155,8 @@ function NewTrigger({ open, onClose, onDone }: { open: boolean; onClose: () => v
         ) : (
           <label className="fl">
             <span>Event</span>
-            <input className="in mono" list="cb-events" value={event} onChange={(e) => setEvent(e.target.value)} required />
-            <datalist id="cb-events">{EVENTS.map((e) => <option key={e} value={e} />)}</datalist>
+            <input className="in mono" list="fb-events" value={event} onChange={(e) => setEvent(e.target.value)} required />
+            <datalist id="fb-events">{EVENTS.map((e) => <option key={e} value={e} />)}</datalist>
             <small>A type, a prefix such as <code className="inline">effect.*</code>, or <code className="inline">*</code>. Jobs started by job events stop three deep.</small>
           </label>
         )}

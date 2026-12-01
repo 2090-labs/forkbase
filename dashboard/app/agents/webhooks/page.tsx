@@ -11,11 +11,11 @@ import { ago } from "@/lib/format";
 
 type Hook = { id: string; url: string; events: string[]; created_at: number };
 
-const VERIFY = `// header chronobase-signature: t=<unix seconds>,v1=<hex>
+const VERIFY = `// header forkbase-signature: t=<unix seconds>,v1=<hex>
 // v1 = HMAC-SHA256(secret, \`\${t}.\${rawBody}\`)
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
-const [t, v1] = req.headers['chronobase-signature'].split(',').map((p) => p.split('=')[1])
+const [t, v1] = req.headers['forkbase-signature'].split(',').map((p) => p.split('=')[1])
 const want = createHmac('sha256', process.env.WEBHOOK_SECRET).update(\`\${t}.\${rawBody}\`).digest('hex')
 const ok = timingSafeEqual(Buffer.from(want), Buffer.from(v1)) && Math.abs(Date.now() / 1000 - Number(t)) < 300`;
 
@@ -132,7 +132,7 @@ function NewHook({ open, onClose, onDone }: { open: boolean; onClose: () => void
           <form className="form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
             <label className="fl">
               <span>URL</span>
-              <input className="in mono" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your.app/hooks/chronobase" required data-autofocus />
+              <input className="in mono" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your.app/hooks/forkbase" required data-autofocus />
             </label>
             <label className="fl">
               <span>Events</span>
