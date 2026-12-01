@@ -134,7 +134,7 @@ async fn run_sql(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, 
 async fn changes(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Out {
     let who = a.who(&h).await?;
     let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(200);
-    ok(a.changes(&who, &id, limit).await?)
+    ok(a.changes(&who, &id, limit, q.get("view").map(String::as_str)).await?)
 }
 
 async fn propose(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
@@ -197,7 +197,7 @@ async fn approval_page(State(a): State<Agents>, Path(token): Path<String>) -> Re
             return Ok(page("Nothing to decide", &format!("<p>{what}: this run is <b>{}</b>.</p>", esc(&run.status))));
         }
         let why = run.outcome.as_ref().and_then(|o| o["reasons"].as_str()).unwrap_or("its merge policy asks for a person");
-        let ch = a.changes(&Who::Service, &id, 100).await?;
+        let ch = a.changes(&Who::Service, &id, 100, None).await?;
         let mut rows = String::new();
         for c in ch["changes"].as_array().into_iter().flatten() {
             let kind = match (c["before"].is_null(), c["after"].is_null()) {

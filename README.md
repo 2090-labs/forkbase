@@ -7,9 +7,9 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M3 (storage)**. The server, both database modes, the bundled engine, health checks, sign-in for the
+> Status: **M5 (dashboard)**. The server, both database modes, the bundled engine, health checks, sign-in for the
 > app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin), the auto REST API,
-> realtime and storage work. Agents, the dashboard, runtime, MCP and the release come in M4–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> realtime, storage, agents and the dashboard work. Runtime, MCP and the release come in M6–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -80,6 +80,8 @@ agents still work in worlds and merge.
 | Route | |
 |---|---|
 | `GET /` | name, version, mode |
+| `/dashboard/` | the dashboard (below) |
+| `/platform/v1/...` | what the dashboard calls: the project, tables, SQL, the request log (service key only) |
 | `GET /health` | 200 when the database (and in chronos mode the engine) answers, 503 otherwise |
 | `GET /metrics` | Prometheus text |
 | `/auth/v1/...` | sign-in for your app's people (below) |
@@ -234,6 +236,23 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
   made later is taken by attaching again once no run is open; merges from before that can no longer be undone.
 - **Chronos mode:** agents read Chronobase's own tables (`auth`, `storage`, `agents`, ...) masked, every policy holds
   a change to them for review, and Chronobase never approves one. Merges can be undone for `agents.undo_window`.
+
+## Dashboard
+
+`/dashboard/` is built into the binary. Sign in with the `service_role` key (`chronobase keys`); it stays in that
+browser tab unless "remember" is ticked. Pages: an overview, the table editor (rows, filters, insert and edit
+through `/rest/v1`), the SQL editor (runs as the database owner, a result per statement, snippets kept in the
+browser), users, storage (upload, download, signed links), agents (the approvals inbox with each held run's rows,
+SQL and counts; runs; worlds and undo; agents, policies, webhooks), logs (API requests, auth and agent events) and
+settings (keys, signing keys). ⌘K searches pages and tables.
+
+- `/platform/v1`: `GET /project`, `GET /tables`, `POST /sql` (`{"query": "..."}`: up to 1,000 rows a statement,
+  60 s, on a connection of its own; errors keep Postgres's code and position), `GET /logs?after=&limit=` (the last
+  1,000 requests in memory, paths only). Service key only.
+- The pages hold no data, send a strict CSP, and call only this origin.
+- Build it with Node 20+: `cd dashboard && npm ci && npm run build` (through `ctest exec --` on the shared machine),
+  then build Chronobase. A binary built without it serves a page saying so. `CHRONOBASE_DASHBOARD_OUT` points the
+  build at another export folder.
 
 ## Build and test
 

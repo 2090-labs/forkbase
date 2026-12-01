@@ -4,9 +4,17 @@
 #
 # The engine comes from its signed GitHub release; its checksum is checked against the release's SHA256SUMS.
 
+FROM node:22-bookworm-slim AS dashboard
+WORKDIR /src/dashboard
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci
+COPY dashboard/ ./
+RUN npm run build
+
 FROM rust:1.90-bookworm AS build
 WORKDIR /src
 COPY . .
+COPY --from=dashboard /src/dashboard/out dashboard/out
 RUN cargo build --release --locked -p chronobase && cp target/release/chronobase /chronobase
 
 FROM debian:bookworm-slim AS engine
