@@ -316,6 +316,9 @@ function RowSheet({ table, row, onClose, onSaved, prof, path, match }: { table: 
   const isNew = row === "new";
   const [vals, setVals] = useState<Record<string, string>>({});
   const [nulls, setNulls] = useState<Record<string, boolean>>({});
+  // what the row held when the sheet opened: an edit sends only the fields that differ from it, so untouched
+  // values (numeric, jsonb, generated columns) never round-trip through the browser
+  const [orig, setOrig] = useState<{ vals: Record<string, string>; nulls: Record<string, boolean> }>({ vals: {}, nulls: {} });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -329,6 +332,7 @@ function RowSheet({ table, row, onClose, onSaved, prof, path, match }: { table: 
     }
     setVals(v);
     setNulls(n);
+    setOrig({ vals: v, nulls: n });
     setErr(null);
   }, [row, table]);
   const save = async () => {
@@ -336,12 +340,18 @@ function RowSheet({ table, row, onClose, onSaved, prof, path, match }: { table: 
     setErr(null);
     const body: Row = {};
     for (const c of table.columns) {
+      if (!isNew && vals[c.name] === orig.vals[c.name] && !!nulls[c.name] === !!orig.nulls[c.name]) continue;
       if (nulls[c.name]) body[c.name] = null;
       // a blank field on a new row is left to the database (its default, identity or NULL) when it has one, or when
       // "" can't be a value of its type at all (identity columns report no default in information_schema)
       else if (vals[c.name] === "" && (isNew ? c.has_default || c.nullable || !TEXTY.test(c.type.toLowerCase()) : false)) {
         if (!isNew) body[c.name] = c.nullable ? null : "";
       } else body[c.name] = typed(c, vals[c.name]);
+    }
+    if (!isNew && !Object.keys(body).length) {
+      setBusy(false);
+      onClose();
+      return;
     }
     try {
       if (isNew) await call(path, { method: "POST", body, headers: { ...prof, prefer: "return=minimal" } });

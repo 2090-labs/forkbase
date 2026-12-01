@@ -44,3 +44,8 @@ Findings left for later, each with where it came from.
 - Approvals: the held tab reads up to 500 held runs (`status=held`); the merged, rejected and undone counts come from
   the newest 500 runs of any status. Past that, page with a cursor (`GET /runs?before=`) and take counts from
   `/platform/v1/project`.
+- Table editor: an array or JSON value holding integers past 2^53 shows rounded (only a row's top-level values are
+  kept exact); editing that one field writes the rounded value. Fix: a lossless parse for nested values, or edit such
+  fields as raw text sent back with a cast.
+- Table editor: generated columns are left out of a write only when untouched; mark them read-only (needs
+  `is_generated` / `attgenerated` in the table metadata, checked on the engine's catalog too).

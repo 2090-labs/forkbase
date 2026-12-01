@@ -86,9 +86,14 @@ export async function api<T = any>(path: string, o: Opts = {}): Promise<T> {
   }
 }
 
-/** JSON.parse, but integers too big for a JS number (bigint keys and values) stay exact, as strings. */
+/**
+ * JSON.parse for a list of rows, where a row's own value that a JS number can't hold exactly (a bigint past 2^53, a
+ * numeric with more digits than a double keeps) stays exact, as its decimal string. Only the rows' top-level values
+ * are touched: numbers inside a json or jsonb value keep their JSON type.
+ */
 export function parseLossless(text: string): any {
   let out = "";
+  let depth = 0;
   let i = 0;
   let inStr = false;
   while (i < text.length) {
@@ -104,17 +109,14 @@ export function parseLossless(text: string): any {
       i++;
       continue;
     }
-    if (ch === '"') {
-      inStr = true;
-      out += ch;
-      i++;
-      continue;
-    }
-    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+    if (ch === '"') inStr = true;
+    else if (ch === "[" || ch === "{") depth++;
+    else if (ch === "]" || ch === "}") depth--;
+    else if (ch === "-" || (ch >= "0" && ch <= "9")) {
       let j = i + 1;
       while (j < text.length && /[0-9.eE+-]/.test(text[j])) j++;
       const lit = text.slice(i, j);
-      out += /^-?\d+$/.test(lit) && !Number.isSafeInteger(Number(lit)) ? `"${lit}"` : lit;
+      out += depth === 2 && !exact(lit) ? `"${lit}"` : lit;
       i = j;
       continue;
     }
@@ -122,6 +124,15 @@ export function parseLossless(text: string): any {
     i++;
   }
   return JSON.parse(out);
+}
+
+/** Whether a JSON number literal survives a JS number unchanged (1.50 and 1.5 count as the same value). */
+function exact(lit: string): boolean {
+  const n = Number(lit);
+  if (!Number.isFinite(n)) return false;
+  if (/^-?\d+$/.test(lit)) return Number.isSafeInteger(n);
+  const digits = lit.replace(/^-/, "").replace(/[eE].*$/, "").replace(".", "").replace(/^0+/, "").replace(/0+$/, "");
+  return digits.length <= 15;
 }
 
 // ---- shapes ----
