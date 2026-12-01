@@ -105,7 +105,7 @@ impl Auth {
     pub fn keys(&self) -> &keys::Keys {
         &self.inner.keys
     }
-    pub(crate) fn mailer(&self) -> &mail::Mailer {
+    pub fn mailer(&self) -> &mail::Mailer {
         &self.inner.mailer
     }
     pub(crate) fn http(&self) -> &reqwest::Client {

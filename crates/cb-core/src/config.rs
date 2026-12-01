@@ -334,6 +334,43 @@ impl Default for Storage {
     }
 }
 
+/// Agents (`/agents/v1`): runs in worlds of their own, merged by policy, approved by people, undone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Agents {
+    /// A folder of merge policies, one `<name>.toml` each (relative: beside chronobase.toml). Default `policies`.
+    pub policies: PathBuf,
+    /// The policy of runs whose agent names none. Made with `max_deletes = 0` if no file defines it.
+    pub default_policy: String,
+    /// How long a run may work before it is discarded, in seconds.
+    pub run_ttl_s: u64,
+    /// How long a held run waits for a person before it is discarded, in seconds.
+    pub hold_ttl_s: u64,
+    /// Postgres mode: how often the engine's copy takes Postgres's rows, in seconds.
+    pub refresh_every_s: u64,
+    /// Chronos mode: how far back merges can be undone (the engine's `history_retention`).
+    pub undo_window: String,
+    /// Where held runs are announced: a Slack incoming-webhook URL.
+    pub slack_webhook_url: Option<Secret>,
+    /// Who is emailed an approval link when a run is held.
+    pub approver_emails: Vec<String>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Agents {
+            policies: PathBuf::from("policies"),
+            default_policy: "chronobase_default".into(),
+            run_ttl_s: 3600,
+            hold_ttl_s: 7 * 86_400,
+            refresh_every_s: 60,
+            undo_window: "7 days".into(),
+            slack_webhook_url: None,
+            approver_emails: vec![],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -345,6 +382,7 @@ struct File {
     rest: Rest,
     realtime: Realtime,
     storage: Storage,
+    agents: Agents,
 }
 
 impl Default for File {
@@ -358,6 +396,7 @@ impl Default for File {
             rest: Rest::default(),
             realtime: Realtime::default(),
             storage: Storage::default(),
+            agents: Agents::default(),
         }
     }
 }
@@ -391,6 +430,8 @@ pub struct Config {
     pub realtime: Realtime,
     /// `[storage]` (`path` absolute, for the local backend).
     pub storage: Storage,
+    /// `[agents]` (`policies` absolute).
+    pub agents: Agents,
 }
 
 impl Config {
@@ -477,6 +518,19 @@ impl Config {
                 "CHRONOBASE_S3_ENDPOINT" => f.storage.s3_endpoint = Some(v),
                 "CHRONOBASE_S3_ACCESS_KEY_ID" => f.storage.s3_access_key_id = Some(v),
                 "CHRONOBASE_S3_SECRET_ACCESS_KEY" => f.storage.s3_secret_access_key = Some(Secret(v)),
+                "CHRONOBASE_POLICIES" => f.agents.policies = PathBuf::from(v),
+                "CHRONOBASE_DEFAULT_POLICY" => f.agents.default_policy = v,
+                "CHRONOBASE_RUN_TTL_S" | "CHRONOBASE_HOLD_TTL_S" | "CHRONOBASE_REFRESH_EVERY_S" => {
+                    let n = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of seconds")))?;
+                    match k.as_str() {
+                        "CHRONOBASE_RUN_TTL_S" => f.agents.run_ttl_s = n,
+                        "CHRONOBASE_HOLD_TTL_S" => f.agents.hold_ttl_s = n,
+                        _ => f.agents.refresh_every_s = n,
+                    }
+                }
+                "CHRONOBASE_UNDO_WINDOW" => f.agents.undo_window = v,
+                "CHRONOBASE_SLACK_WEBHOOK_URL" => f.agents.slack_webhook_url = Some(Secret(v)),
+                "CHRONOBASE_APPROVER_EMAILS" => f.agents.approver_emails = list(&v),
                 _ => {}
             }
         }
@@ -501,7 +555,12 @@ impl Config {
         let mut storage = f.storage;
         let path = storage.path.take().unwrap_or_else(|| PathBuf::from("storage"));
         storage.path = Some(if path.is_absolute() { path } else { data.join(path) });
+        let mut agents = f.agents;
+        if agents.policies.is_relative() {
+            agents.policies = base.join(&agents.policies);
+        }
         let cfg = Config {
+            agents,
             listen,
             mode: f.database.mode,
             database_url: f.database.url.filter(|u| !u.trim().is_empty()),
@@ -537,7 +596,7 @@ impl Config {
         if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
             return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
         }
-        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "chronobase" | "pg_catalog" | "information_schema")) {
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "chronobase" | "agents" | "pg_catalog" | "information_schema")) {
             return Err(ConfigError::Invalid("rest.schemas: Chronobase's own and the system's schemas are not served".into()));
         }
         if self.rest.max_rows == 0 {
@@ -554,6 +613,18 @@ impl Config {
         }
         if st.backend == StorageBackend::S3 && st.s3_bucket.trim().is_empty() {
             return Err(ConfigError::Invalid("storage.backend s3 needs storage.s3_bucket (or CHRONOBASE_S3_BUCKET)".into()));
+        }
+        let ag = &self.agents;
+        if !ident(&ag.default_policy) {
+            return Err(ConfigError::Invalid("agents.default_policy: a policy name (letters, digits, _)".into()));
+        }
+        if ag.run_ttl_s < 10 || ag.hold_ttl_s < 60 || ag.refresh_every_s == 0 {
+            return Err(ConfigError::Invalid(
+                "agents: run_ttl_s at least 10, hold_ttl_s at least 60, refresh_every_s at least 1".into(),
+            ));
+        }
+        if ag.slack_webhook_url.as_ref().is_some_and(|u| !u.as_str().starts_with("https://")) {
+            return Err(ConfigError::Invalid("agents.slack_webhook_url must start with https://".into()));
         }
         let a = &self.auth;
         let web = |what: &str, u: &str| -> Result<(), ConfigError> {
@@ -615,7 +686,12 @@ impl Config {
              [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\n\
              [storage]\nbackend = \"local\"   # or \"s3\" (s3_bucket, s3_region, s3_endpoint; AWS_* credentials)\n\
              # path = \"storage\"   # local backend: inside the data folder\n\
-             file_size_limit = 52428800   # bytes\n"
+             file_size_limit = 52428800   # bytes\n\n\
+             [agents]\npolicies = \"policies\"   # merge policies, one <name>.toml each\n\
+             default_policy = \"chronobase_default\"   # max_deletes = 0 unless policies/ defines it\n\
+             run_ttl_s = 3600\nhold_ttl_s = 604800\nrefresh_every_s = 60   # postgres mode\n\
+             undo_window = \"7 days\"   # chronos mode\napprover_emails = []\n\
+             # slack_webhook_url: set CHRONOBASE_SLACK_WEBHOOK_URL\n"
         )
     }
 }

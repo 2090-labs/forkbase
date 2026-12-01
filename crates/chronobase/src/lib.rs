@@ -30,6 +30,8 @@ pub struct App {
     pub rest: cb_rest::Rest,
     pub realtime: cb_realtime::Realtime,
     pub storage: cb_storage::Storage,
+    /// Agents' runs; None in postgres mode when no chronos engine is installed.
+    pub agents: Option<cb_agents::Agents>,
 }
 
 /// Where the API keys are written for the operator (`chronobase keys`).
@@ -48,6 +50,7 @@ pub struct Running {
     supervisor: Option<Supervisor>,
     pruning: tokio::task::JoinHandle<()>,
     listening: tokio::task::JoinHandle<()>,
+    workers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Running {
@@ -59,6 +62,12 @@ impl Running {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(30), &mut self.server).await;
         self.pruning.abort();
         self.listening.abort();
+        for w in &self.workers {
+            w.abort();
+        }
+        if let Some(a) = &self.app.agents {
+            a.stop().await;
+        }
         if let Some(sup) = &self.supervisor {
             sup.stop().await;
         }
@@ -80,6 +89,8 @@ fn engine_spec(cfg: &Config, secrets: &Secrets) -> Result<Spec, String> {
         admin_token: secrets.engine_admin_token.clone(),
         token: secrets.engine_token.clone(),
         open_main: true,
+        source_file: None,
+        refresh_every_s: 60,
     })
 }
 
@@ -116,8 +127,8 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
         }
     };
     match bring_up(&cfg, &secrets, engine, &url, ca.as_deref()).await {
-        Ok(Up { app, addr, keys, shutdown, server, pruning, listening }) => {
-            Ok(Running { addr, app, keys, shutdown: Some(shutdown), server, supervisor, pruning, listening })
+        Ok(Up { app, addr, keys, shutdown, server, pruning, listening, workers }) => {
+            Ok(Running { addr, app, keys, shutdown: Some(shutdown), server, supervisor, pruning, listening, workers })
         }
         Err(e) => {
             if let Some(sup) = &supervisor {
@@ -136,6 +147,7 @@ struct Up {
     server: tokio::task::JoinHandle<()>,
     pruning: tokio::task::JoinHandle<()>,
     listening: tokio::task::JoinHandle<()>,
+    workers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 async fn bring_up(
@@ -181,8 +193,11 @@ async fn bring_up(
     let storage = cb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone())
         .map_err(|e| format!("storage: {e}"))?;
     storage.prepare().await.map_err(|e| format!("storage: {e}"))?;
+    let agents = agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default()).await?;
+    let workers = agents.as_ref().map(|a| a.start()).unwrap_or_default();
     let pruning = auth.start_pruning();
-    let app = App { db, mode: cfg.mode, engine, instance, started: std::time::Instant::now(), auth, rest, realtime, storage };
+    let app =
+        App { db, mode: cfg.mode, engine, instance, started: std::time::Instant::now(), auth, rest, realtime, storage, agents };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
     let server = tokio::spawn(async move {
@@ -194,7 +209,45 @@ async fn bring_up(
         }
     });
     tracing::info!(%addr, mode = cfg.mode.as_str(), keys = %path.display(), "chronobase is serving");
-    Ok(Up { app, addr, keys, shutdown: tx, server, pruning, listening })
+    Ok(Up { app, addr, keys, shutdown: tx, server, pruning, listening, workers })
+}
+
+/// The agents service. Chronos mode: on the engine that is the database. Postgres mode: on an engine it attaches to
+/// the app's Postgres, if a chronos engine is installed (else agents are off, and said so).
+async fn agents(
+    cfg: &Config,
+    secrets: &Secrets,
+    db: &Db,
+    auth: &Auth,
+    engine: Option<Engine>,
+    external_url: &str,
+) -> Result<Option<cb_agents::Agents>, String> {
+    let mut spec = None;
+    if cfg.mode == DbMode::Postgres {
+        match engine_spec(cfg, secrets) {
+            Ok(mut s) => {
+                s.refresh_every_s = cfg.agents.refresh_every_s;
+                spec = Some(s);
+            }
+            Err(e) => {
+                tracing::warn!("agents are off: {e}");
+                return Ok(None);
+            }
+        }
+    }
+    let setup = cb_agents::Setup {
+        mode: cfg.mode,
+        cfg: cfg.agents.clone(),
+        engine,
+        secret: secrets.jwt_secret.clone(),
+        pg_host: host_port(cfg.chronos_pg_listen),
+        external_url: external_url.to_string(),
+        spec,
+        database_url: cfg.database_url.clone(),
+    };
+    let a = cb_agents::Agents::new(db.clone(), auth.clone(), setup)?;
+    a.prepare().await.map_err(|e| format!("agents: {e}"))?;
+    Ok(Some(a))
 }
 
 /// This database's instance id, made on first start. A database set up in the other mode is refused.

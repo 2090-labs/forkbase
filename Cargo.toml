@@ -18,6 +18,7 @@ cb-auth = { path = "crates/cb-auth" }
 cb-rest = { path = "crates/cb-rest" }
 cb-realtime = { path = "crates/cb-realtime" }
 cb-storage = { path = "crates/cb-storage" }
+cb-agents = { path = "crates/cb-agents" }
 
 aes-gcm = "0.10"
 anyhow = "1"
@@ -31,6 +32,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 clap = { version = "4", features = ["derive", "env"] }
 deadpool-postgres = "0.14"
 hex = "0.4"
+hmac = "0.12"
 libc = "0.2"
 object_store = { version = "0.12", default-features = false, features = ["aws", "fs"] }
 rand = "0.9"

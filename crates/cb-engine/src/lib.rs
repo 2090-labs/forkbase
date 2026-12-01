@@ -6,4 +6,4 @@ pub mod client;
 pub mod supervisor;
 
 pub use client::{Engine, EngineError, Target};
-pub use supervisor::{find_bin, Spec, Supervisor};
+pub use supervisor::{attach, find_bin, Spec, Supervisor};

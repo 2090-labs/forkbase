@@ -34,6 +34,34 @@ pub struct Spec {
     /// Turn the engine's `protect_main` off before it serves, so clients write `main` as they would a Postgres
     /// (agents still work in worlds). The engine allows that only from its own shell, so it is done here.
     pub open_main: bool,
+    /// Attach mode: a file (mode 600) holding the Postgres URL the folder is attached to (`CHRONOS_SOURCE_FILE`).
+    /// The engine writes merges into main there and refreshes main from it every `refresh_every_s`.
+    pub source_file: Option<PathBuf>,
+    pub refresh_every_s: u64,
+}
+
+/// Attaches a new `folder` to the Postgres whose URL is in `source_file` (mode 600): `tables` (schema-less names in
+/// `public`, each with a key) are copied, and merges into main are written back there. The folder must not exist.
+pub async fn attach(bin: &Path, folder: &Path, source_file: &Path, tables: &[String]) -> Result<String, String> {
+    if tables.is_empty() {
+        return Err("no tables to attach".into());
+    }
+    let mut cmd = tokio::process::Command::new(bin);
+    clean_env(&mut cmd);
+    cmd.arg("attach")
+        .arg(folder)
+        .arg("--tables")
+        .arg(tables.join(","))
+        .arg("--yes")
+        .env("CHRONOS_SOURCE_FILE", source_file)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(600), cmd.output())
+        .await
+        .map_err(|_| "attaching didn't finish within 10 minutes".to_string())?
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() { Ok(text) } else { Err(format!("chronos attach: {}", text.trim())) }
 }
 
 /// Turns `protect_main` off in `folder`, through the engine's own shell (`chronos <folder>`, a statement on stdin).
@@ -351,7 +379,11 @@ async fn run_once(spec: &Spec, engine: &Engine, shared: &Shared, ca: &Authority)
         .arg("--tls-key")
         .arg(spec.state.join("engine-tls.key"))
         .env("CHRONOS_ADMIN_TOKEN", &spec.admin_token)
-        .env("CHRONOS_TOKEN", &spec.token)
+        .env("CHRONOS_TOKEN", &spec.token);
+    if let Some(f) = &spec.source_file {
+        cmd.env("CHRONOS_SOURCE_FILE", f).arg("--refresh-every").arg(format!("{}s", spec.refresh_every_s.max(1)));
+    }
+    cmd
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
@@ -430,6 +462,8 @@ mod tests {
             admin_token: "short".into(),
             token: "x".repeat(40),
             open_main: true,
+            source_file: None,
+            refresh_every_s: 60,
         };
         let e = Supervisor::start(spec, Engine::new()).await.err().unwrap();
         assert!(e.contains("24 characters"));

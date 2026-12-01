@@ -38,7 +38,7 @@ docker compose -f deploy/docker-compose.chronos.yml up -d
 | | `postgres` | `chronos` |
 |---|---|---|
 | Holds the data | your Postgres (16 or later) | the bundled Chronos engine |
-| Agent worlds (fork, merge, undo) | through the bundled engine, attached to your Postgres (M4) | native |
+| Agent worlds (fork, merge, undo) | through the bundled engine, attached to your Postgres | native |
 | Apps connect with | your Postgres URL | `postgres://…@127.0.0.1:54329/main` |
 
 In chronos mode Chronobase turns the engine's `protect_main` off, so apps write `main` as they would a Postgres;
@@ -86,6 +86,7 @@ agents still work in worlds and merge.
 | `/rest/v1/...` | your tables, as the caller, under row-level security (below) |
 | `/realtime/v1/...` | changes and broadcasts over WebSocket (below) |
 | `/storage/v1/...` | files in buckets (below) |
+| `/agents/v1/...` | agents' runs: worlds, policies, approvals, undo (below) |
 
 ## Auth
 
@@ -192,6 +193,47 @@ anything that speaks it (`storage.backend = "s3"`).
   to for two hours; the file is the URL maker's.
 - Every upload is a new version of the bytes, so a reader never gets half of one, and replaced or deleted bytes
   are removed once no row points at them. Not yet: image transforms, resumable (TUS) uploads, byte ranges.
+
+## Agents
+
+`/agents/v1` lets agents change real data safely. Each **run** works in a world of its own (a copy-on-write branch
+kept by the Chronos engine), and its changes reach the data only by a merge its **merge policy** allows or a person
+approves. Any merged run can be undone.
+
+```bash
+# the service key makes an agent; its cba_ token starts runs
+curl -X POST $URL/agents/v1/agents -H "apikey: $SERVICE" -H "authorization: Bearer $SERVICE" -d '{"name": "fixer", "policy": "careful"}'
+# a run: its world, a cbr_ token, and a database_url any Postgres driver connects to
+curl -X POST $URL/agents/v1/runs -H "authorization: Bearer $CBA" -d '{"intent": "close stale tickets"}'
+psql "$DATABASE_URL" -c "update tickets set status = 'closed' where updated_at < now() - interval '90 days'"
+curl $URL/agents/v1/runs/$RUN/changes -H "authorization: Bearer $CBR"      # row by row
+curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
+#   200 {"status": "merged"} | 202 {"status": "held", "reasons": "..."} | 409 conflict
+```
+
+- **Who:** the service key manages everything; an agent's `cba_` token starts and sees its own runs; a run's `cbr_`
+  token acts on that run only (`sql`, `changes`, `propose`, `discard`). Only the service key, or an approval link,
+  approves, rejects and undoes.
+- **Runs:** `POST /runs` (`intent`, `ttl_seconds`, `meta`, `act_as: {"user_token": ...}` so row-level security
+  judges the writes as that person's), `GET /runs`, `GET /runs/:id`, `POST /runs/:id/sql`, `GET /runs/:id/changes`,
+  `POST /runs/:id/propose|approve|reject|undo|discard`. A run's engine agent and token expire with it
+  (`agents.run_ttl_s`); a held run waits `agents.hold_ttl_s`.
+- **Policies as code:** `policies/<name>.toml` beside `chronobase.toml`, each key one of the engine's
+  [merge-policy rules](https://github.com/2090-labs/Chronos-DB) (`max_rows`, `max_deletes`, `review_tables`,
+  `review_columns`, `rows_per_hour`, `max_age`, `check_reads`, ...). Applied at every start; a file is the whole
+  policy. Runs of agents with no policy keep to `agents.default_policy`, `max_deletes = 0` unless a file says more.
+- **Approvals:** a held run is announced as a `run.held` event, to Slack (`agents.slack_webhook_url`) and by email
+  (`agents.approver_emails`), each with a signed link to a page that shows the rows and approves or rejects them.
+  An approval merges no more than what was held.
+- **Webhooks:** `POST /webhooks` (`url`, `events`: `*`, `run.held`, `run.*`, `effect.*`) returns a `whsec_` secret;
+  every delivery is signed `chronobase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` and retried with
+  backoff. `GET /events` lists them. Side effects a merge queues (`NOTIFY ON MERGE` in the engine's outbox) arrive as
+  `effect.<channel>` events once the merge lands, never before.
+- **Postgres mode:** the engine attaches to your `public` tables that have a primary key (at the first run), writes
+  merges back to Postgres in one checked transaction, and refreshes from it every `agents.refresh_every_s`. A table
+  made later is taken by attaching again once no run is open; merges from before that can no longer be undone.
+- **Chronos mode:** agents read Chronobase's own tables (`auth`, `storage`, `agents`, ...) masked, every policy holds
+  a change to them for review, and Chronobase never approves one. Merges can be undone for `agents.undo_window`.
 
 ## Build and test
 

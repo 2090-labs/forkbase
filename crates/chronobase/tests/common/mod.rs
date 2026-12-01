@@ -105,7 +105,8 @@ pub fn config_with(mode: DbMode, data: PathBuf, url: Option<String>, toml: Optio
     if let Some(u) = url {
         env.push(("CHRONOBASE_DATABASE_URL".to_string(), u));
     }
-    if mode == DbMode::Chronos {
+    // the engine: the database in chronos mode, agents' worlds in postgres mode
+    {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         env.push(("CHRONOBASE_CHRONOS_PG_LISTEN".to_string(), format!("127.0.0.1:{port}")));
         if let Ok(bin) = std::env::var("CHRONOBASE_CHRONOS_BIN") {
@@ -123,6 +124,28 @@ pub fn engine_here() -> bool {
         Ok(_) => true,
         Err(e) => {
             skip(&e);
+            false
+        }
+    }
+}
+
+/// The engine's version as `chronos --version` gives it ("chronos 0.9.2"), as numbers.
+pub fn engine_version() -> Option<(u32, u32, u32)> {
+    let bin = std::env::var("CHRONOBASE_CHRONOS_BIN").ok().map(PathBuf::from);
+    let bin = cb_engine::find_bin(bin.as_deref()).ok()?;
+    let out = std::process::Command::new(bin).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v = text.split_whitespace().nth(1)?;
+    let mut n = v.split('.').map(|x| x.parse::<u32>().ok());
+    Some((n.next()??, n.next()??, n.next()??))
+}
+
+/// Whether the engine is at least `min` (if not: skipped, said why).
+pub fn engine_at_least(min: (u32, u32, u32)) -> bool {
+    match engine_version() {
+        Some(v) if v >= min => true,
+        v => {
+            skip(&format!("the chronos engine is {v:?}; this test needs {min:?} or later (CHRONOBASE_CHRONOS_BIN)"));
             false
         }
     }

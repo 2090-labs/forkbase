@@ -7,8 +7,8 @@ Chronobase is built in milestones, each one PR with its tests green on both data
 | M0 | Workspace, config, CLI (`init`, `start`, `migrate`, `status`), both database modes, the bundled engine (supervised, pinned TLS), Chronobase's schemas, `/health`, `/metrics`, Docker Compose for both modes | done |
 | M1 | Auth for people: sign-up and sign-in, magic link and code, Google and GitHub, JWT + JWKS, refresh rotation, user admin; anon and service keys | done |
 | M2 | Auto REST API over the schema with row-level security; realtime over WebSocket | done |
-| M3 | Storage: buckets, objects (local disk or S3), signed URLs, policies | this PR |
-| M4 | Agents: agent identities, per-run tokens, a world per run, propose/merge/undo, policies as code, approvals (web, Slack, email), webhooks, held side effects | next |
+| M3 | Storage: buckets, objects (local disk or S3), signed URLs, policies | done |
+| M4 | Agents: agent identities, per-run tokens, a world per run, propose/merge/undo, policies as code, approvals (web, Slack, email), webhooks, held side effects | this PR |
 | M5 | Dashboard: Next.js (`output: 'export'`) built into the binary at `/dashboard`: tables and SQL, auth users, storage, agents and runs, approvals, worlds and undo, logs | |
 | M6 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers (adds the dashboard's jobs pages) | |
 | M7 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | |
@@ -23,3 +23,10 @@ Chronobase is built in milestones, each one PR with its tests green on both data
 - **Chronobase's own tables** live in the database in their own schemas (`chronobase`, later `auth`, `storage`,
   `agents`, `jobs`), made by numbered migrations that run on Postgres 16 and on the engine alike: plain DDL, no
   extensions, ids made by Chronobase.
+- **Agents drive the engine directly, not chronos-gateway.** M4 calls the engine's HTTP operations (`create_agent`,
+  `fork`, `merge`, `undo_merge`, merge policies, the outbox) itself, one engine agent per run as the Gateway does.
+  Depending on the Gateway crate would pull in its process-wide state, its own store and licence; the parts
+  Chronobase needs are a few hundred lines over the engine (decided 2026-12-01).
+- **Postgres mode attaches lazily.** The engine copies the app's keyed `public` tables at the first run, not at start,
+  and attaches again into a new folder when the table set changes and no run is open (the engine can't add tables
+  to an attached folder).

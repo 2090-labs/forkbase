@@ -4,7 +4,7 @@
 pub mod config;
 pub mod secrets;
 
-pub use config::{Auth as AuthConfig, Config, ConfigError, DbMode, MailMode, Realtime as RealtimeConfig, Rest as RestConfig, Secret, Storage as StorageConfig, StorageBackend};
+pub use config::{Agents as AgentsConfig, Auth as AuthConfig, Config, ConfigError, DbMode, MailMode, Realtime as RealtimeConfig, Rest as RestConfig, Secret, Storage as StorageConfig, StorageBackend};
 pub use secrets::Secrets;
 
 /// Chronobase's version, as built.

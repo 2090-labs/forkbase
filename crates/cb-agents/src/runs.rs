@@ -1,0 +1,523 @@
+//! Runs: a world per run, worked in as an engine agent made for that run, merged by its policy or by a person.
+//!
+//! ```text
+//! open ──propose──> merged ──undo──> undone
+//!   │        └────> held ──approve──> merged
+//!   │                 └──reject───> rejected
+//!   ├──discard──> discarded
+//!   └──(run_ttl passes; held: hold_ttl)──> expired
+//! ```
+//!
+//! The run's engine agent has the rights to read, fork, write its own world and merge it into main, keeping to its
+//! merge policy; its token is good for the run's time and its world is kept while the run may be held. Once a run
+//! ends, its engine agent is dropped.
+
+use crate::{Agents, Fail, Res, Who, notify, now_ms};
+use axum::http::StatusCode;
+use cb_core::DbMode;
+use serde_json::{Value, json};
+
+/// What a run's engine agent may do.
+const CAN: [&str; 5] = ["read", "fork", "write_own", "merge_own", "write_main"];
+
+pub mod status {
+    pub const OPEN: &str = "open";
+    pub const HELD: &str = "held";
+    pub const MERGED: &str = "merged";
+    pub const REJECTED: &str = "rejected";
+    pub const DISCARDED: &str = "discarded";
+    pub const EXPIRED: &str = "expired";
+    pub const UNDONE: &str = "undone";
+}
+
+/// A run, as kept.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub id: String,
+    pub agent_id: Option<String>,
+    pub status: String,
+    pub world: String,
+    pub engine_token: String,
+    pub policy: Option<String>,
+    pub intent: Option<String>,
+    pub act_as: Option<Value>,
+    pub meta: Option<Value>,
+    pub outcome: Option<Value>,
+    pub held_version: Option<i64>,
+    pub epoch: Option<String>,
+    pub decided_by: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub expires_at: i64,
+}
+
+const COLUMNS: &str = "id, agent_id, status, world, engine_token, policy, intent, act_as, meta, outcome, held_version, \
+                       epoch, decided_by, created_at, updated_at, expires_at";
+
+fn json_of(s: Option<String>) -> Option<Value> {
+    s.and_then(|s| serde_json::from_str(&s).ok())
+}
+
+fn row(r: &tokio_postgres::Row) -> Run {
+    Run {
+        id: r.get(0),
+        agent_id: r.get(1),
+        status: r.get(2),
+        world: r.get(3),
+        engine_token: r.get(4),
+        policy: r.get(5),
+        intent: r.get(6),
+        act_as: json_of(r.get(7)),
+        meta: json_of(r.get(8)),
+        outcome: json_of(r.get(9)),
+        held_version: r.get(10),
+        epoch: r.get(11),
+        decided_by: r.get(12),
+        created_at: r.get(13),
+        updated_at: r.get(14),
+        expires_at: r.get(15),
+    }
+}
+
+impl Agents {
+    pub(crate) async fn run(&self, id: &str) -> Res<Run> {
+        let c = self.db().conn().await?;
+        let rows = c.query(&format!("select {COLUMNS} from agents.runs where id = $1"), &[&id]).await?;
+        rows.first().map(row).ok_or_else(|| Fail::not_found(format!("no run {id}")))
+    }
+
+    /// The run `id`, if `who` may see and act on it.
+    pub(crate) async fn run_for(&self, who: &Who, id: &str) -> Res<Run> {
+        let run = self.run(id).await;
+        let allowed = |r: &Run| match who {
+            Who::Service => true,
+            Who::Agent(a) => r.agent_id.as_deref() == Some(a.id.as_str()),
+            Who::Run(rid) => rid == &r.id,
+        };
+        match run {
+            Ok(r) if allowed(&r) => Ok(r),
+            // another's run is reported as missing, as one that isn't there
+            _ => Err(Fail::not_found(format!("no run {id}"))),
+        }
+    }
+
+    fn engine_token(&self, run: &Run) -> Res<String> {
+        let b = self.sealer().open(&run.engine_token).ok_or_else(|| Fail::internal("a run's engine token can't be opened"))?;
+        String::from_utf8(b).map_err(Fail::internal)
+    }
+
+    /// A run as the API shows it.
+    pub(crate) fn show(&self, r: &Run) -> Value {
+        json!({
+            "id": r.id, "agent_id": r.agent_id, "status": r.status, "world": r.world, "policy": r.policy,
+            "intent": r.intent, "act_as": r.act_as.as_ref().map(|a| a["role"].clone()), "meta": r.meta,
+            "outcome": r.outcome, "held_version": r.held_version, "decided_by": r.decided_by,
+            "created_at": r.created_at, "updated_at": r.updated_at, "expires_at": r.expires_at,
+        })
+    }
+
+    /// Moves a run from one of `from` to `to`; false if it wasn't in one of them (another request moved it first).
+    async fn set_status(&self, id: &str, from: &[&str], to: &str, outcome: Option<&Value>, by: Option<&str>) -> Res<bool> {
+        let c = self.db().conn().await?;
+        let list = from.iter().map(|s| crate::lit(s)).collect::<Vec<_>>().join(", ");
+        let outcome = outcome.map(|o| o.to_string());
+        let n = c
+            .execute(
+                &format!(
+                    "update agents.runs set status = $2, outcome = coalesce($3, outcome), \
+                     decided_by = coalesce($4, decided_by), updated_at = $5 where id = $1 and status in ({list})"
+                ),
+                &[&id, &to, &outcome, &by, &now_ms()],
+            )
+            .await?;
+        Ok(n == 1)
+    }
+
+    /// Drops a finished run's engine agent (its token stops working).
+    async fn drop_engine_agent(&self, run: &Run) {
+        if let Err(e) = self.engine().op("drop_agent", json!({ "name": run.id }), None).await {
+            tracing::debug!(run = %run.id, "dropping the run's engine agent: {}", e.message);
+        }
+    }
+
+    /// `POST /runs`.
+    pub(crate) async fn create_run(&self, who: &Who, req: &Value) -> Res<Value> {
+        let agent = match who {
+            Who::Agent(a) => Some(a.clone()),
+            Who::Service => match req["agent"].as_str() {
+                Some(name) => Some(self.agent_named(name).await?),
+                None => None,
+            },
+            Who::Run(_) => return Err(Fail::forbidden("a run can't start another run")),
+        };
+        let policy = match (who, req["policy"].as_str()) {
+            (Who::Service, Some(p)) => p.to_string(),
+            (_, Some(_)) => return Err(Fail::forbidden("only the service key chooses a run's policy")),
+            _ => agent.as_ref().and_then(|a| a.policy.clone()).unwrap_or_else(|| self.cfg().default_policy.clone()),
+        };
+        let max = self.cfg().run_ttl_s;
+        let ttl = match &req["ttl_seconds"] {
+            Value::Null => max,
+            v => v.as_u64().filter(|t| *t > 0 && *t <= max).ok_or_else(|| {
+                Fail::bad(format!("ttl_seconds must be a number from 1 to {max} (agents.run_ttl_s)"))
+            })?,
+        };
+        let act_as = self.act_as(&req["act_as"]).await?;
+        let epoch = match self.ws() {
+            Some(ws) => Some(ws.ensure(self).await?),
+            None => None,
+        };
+        let id = cb_core::id("run_");
+        // the world is named apart from the engine agent: a Postgres login whose database is its own user name
+        // gets main
+        let world = format!("world_{}", &id["run_".len()..]);
+        let mut spec = json!({
+            "name": id,
+            "can": CAN,
+            "policy": policy,
+            "valid_for": ttl * 1000,
+            "world_ttl": (ttl + self.cfg().hold_ttl_s) * 1000,
+            "max_worlds": 1,
+        });
+        if let Some(a) = &act_as {
+            spec["pg_role"] = a["role"].clone();
+            spec["pg_settings"] = a["settings"].clone();
+        }
+        let made = self.engine().op("create_agent", spec, None).await?;
+        let engine_token = made["token"].as_str().unwrap_or_default().to_string();
+        let intent = req["intent"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let fork_meta = json!({ "run": id, "intent": intent, "agent": agent.as_ref().map(|a| a.name.clone()) });
+        if let Err(e) = self.engine().op("fork", json!({ "name": world, "meta": fork_meta }), Some(&engine_token)).await {
+            let _ = self.engine().op("drop_agent", json!({ "name": id }), None).await;
+            return Err(e.into());
+        }
+        let token = cb_core::token("cbr_");
+        let now = now_ms();
+        let expires = now + (ttl as i64) * 1000;
+        let meta = req.get("meta").filter(|m| !m.is_null()).map(|m| m.to_string());
+        let sealed = self.sealer().seal(engine_token.as_bytes());
+        let c = self.db().conn().await?;
+        c.execute(
+            "insert into agents.runs (id, agent_id, status, world, engine_token, token_hash, policy, intent, act_as, \
+             meta, epoch, created_at, updated_at, expires_at) values ($1, $2, 'open', $12, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)",
+            &[
+                &id,
+                &agent.as_ref().map(|a| a.id.clone()),
+                &sealed,
+                &cb_core::sha256_hex(&token),
+                &policy,
+                &intent,
+                &act_as.as_ref().map(|a| a.to_string()),
+                &meta,
+                &epoch,
+                &now,
+                &expires,
+                &world,
+            ],
+        )
+        .await?;
+        self.emit("run.created", Some(&id), json!({ "run": id, "agent": agent.as_ref().map(|a| a.name.clone()), "intent": intent, "policy": policy }))
+            .await;
+        let run = self.run(&id).await?;
+        let mut out = self.show(&run);
+        out["token"] = token.into();
+        out["database_url"] =
+            format!("postgres://{id}:{engine_token}@{}/{world}?sslmode=require", self.pg_host()).into();
+        Ok(out)
+    }
+
+    /// Whom a run's writes reach the database as: `{"user_token": "<a person's access token>"}` (their role and
+    /// claims, so row-level security judges the agent's writes as that person's), or `{"role", "settings"}` with the
+    /// service key's say-so. None when not given.
+    async fn act_as(&self, given: &Value) -> Res<Option<Value>> {
+        let a = match given {
+            Value::Null => return Ok(None),
+            Value::Object(a) => a,
+            _ => return Err(Fail::bad("act_as is {\"user_token\": \"...\"} or {\"role\": \"...\", \"settings\": {...}}")),
+        };
+        if let Some(t) = a.get("user_token").and_then(Value::as_str) {
+            let claims = self
+                .auth()
+                .keys()
+                .verify(t)
+                .await
+                .filter(|c| c["role"] == "authenticated")
+                .ok_or_else(|| Fail::bad("act_as.user_token isn't a valid access token"))?;
+            return Ok(Some(json!({
+                "role": "authenticated",
+                "settings": { "request.jwt.claims": claims.to_string(), "request.jwt.claim.sub": claims["sub"] },
+            })));
+        }
+        let role = a.get("role").and_then(Value::as_str).filter(|r| crate::plain_name(r));
+        let role = role.ok_or_else(|| Fail::bad("act_as.role: a database role's name"))?;
+        let settings = match a.get("settings") {
+            None | Some(Value::Null) => json!({}),
+            Some(Value::Object(o)) => Value::Object(o.clone()),
+            Some(_) => return Err(Fail::bad("act_as.settings: an object of settings")),
+        };
+        Ok(Some(json!({ "role": role, "settings": settings })))
+    }
+
+    /// `GET /runs`.
+    pub(crate) async fn list_runs(&self, who: &Who, status: Option<&str>, limit: i64) -> Res<Value> {
+        let c = self.db().conn().await?;
+        let limit = limit.clamp(1, 500);
+        let rows = match who {
+            Who::Service => {
+                c.query(
+                    &format!("select {COLUMNS} from agents.runs where ($1::text is null or status = $1) order by created_at desc limit $2"),
+                    &[&status, &limit],
+                )
+                .await?
+            }
+            Who::Agent(a) => {
+                c.query(
+                    &format!("select {COLUMNS} from agents.runs where agent_id = $3 and ($1::text is null or status = $1) order by created_at desc limit $2"),
+                    &[&status, &limit, &a.id],
+                )
+                .await?
+            }
+            Who::Run(id) => c.query(&format!("select {COLUMNS} from agents.runs where id = $1"), &[id]).await?,
+        };
+        Ok(json!({ "runs": rows.iter().map(|r| self.show(&row(r))).collect::<Vec<_>>() }))
+    }
+
+    /// `POST /runs/:id/sql`: SQL in the run's world, as its engine agent.
+    pub(crate) async fn run_sql(&self, who: &Who, id: &str, req: &Value) -> Res<Value> {
+        let run = self.run_for(who, id).await?;
+        if run.status != status::OPEN {
+            return Err(Fail::conflict("not_open", format!("run {id} is {}: its world takes no more work", run.status)));
+        }
+        let sql = req["sql"].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| Fail::bad("sql is required"))?;
+        let params = req["params"].as_array().cloned().unwrap_or_default();
+        let token = self.engine_token(&run)?;
+        let v = self
+            .engine()
+            .op("sql", json!({ "sql": sql, "params": params, "branch": run.world }), Some(&token))
+            .await?;
+        Ok(v)
+    }
+
+    /// `GET /runs/:id/changes`: what the run's world changes, row by row.
+    pub(crate) async fn changes(&self, who: &Who, id: &str, limit: u64) -> Res<Value> {
+        let run = self.run_for(who, id).await?;
+        if !matches!(run.status.as_str(), status::OPEN | status::HELD) {
+            return Ok(json!({ "status": run.status, "changes": [], "outcome": run.outcome }));
+        }
+        let v = self.engine().op("diff", json!({ "branch": run.world, "limit": limit.clamp(1, 1000) }), None).await?;
+        Ok(json!({ "status": run.status, "changes": v["changes"], "version": v["version"] }))
+    }
+
+    /// `POST /runs/:id/propose`: the run's agent merges its world, as its policy allows.
+    pub(crate) async fn propose(&self, who: &Who, id: &str) -> Res<(StatusCode, Value)> {
+        let run = self.run_for(who, id).await?;
+        if run.status != status::OPEN {
+            return Err(Fail::conflict("not_open", format!("run {id} is {}", run.status)));
+        }
+        let token = self.engine_token(&run)?;
+        match self.engine().op("merge", json!({ "branch": run.world }), Some(&token)).await {
+            Ok(v) => {
+                let outcome = json!({ "merged": v["merged"], "merge": v["merge"], "by": "policy" });
+                if self.set_status(id, &[status::OPEN], status::MERGED, Some(&outcome), Some("policy")).await? {
+                    self.emit("run.merged", Some(id), json!({ "run": id, "rows": v["merged"], "by": "policy" })).await;
+                    self.drop_engine_agent(&run).await;
+                }
+                Ok((StatusCode::OK, json!({ "status": status::MERGED, "merged": v["merged"] })))
+            }
+            Err(e) if e.held() => {
+                let review = self.review_of(&run.world).await;
+                let version = review.as_ref().and_then(|r| r["version"].as_i64());
+                let reasons = review.as_ref().map(|r| r["reasons"].clone()).unwrap_or_else(|| e.message.clone().into());
+                let outcome = json!({ "reasons": reasons, "changes": review.as_ref().map(|r| r["changes"].clone()) });
+                let c = self.db().conn().await?;
+                let n = c
+                    .execute(
+                        "update agents.runs set status = 'held', held_version = $2, outcome = $3, updated_at = $4 \
+                         where id = $1 and status = 'open'",
+                        &[&id, &version, &outcome.to_string(), &now_ms()],
+                    )
+                    .await?;
+                if n == 1 {
+                    let run = self.run(id).await?;
+                    notify::held(self, &run, &outcome).await;
+                }
+                Ok((StatusCode::ACCEPTED, json!({ "status": status::HELD, "reasons": reasons, "version": version })))
+            }
+            Err(e) if e.conflict() || e.stale_reads() => {
+                let code = if e.stale_reads() { "stale_reads" } else { "conflict" };
+                self.emit("run.conflict", Some(id), json!({ "run": id, "message": e.message })).await;
+                Err(Fail::conflict(code, e.message.clone()).with(json!({ "conflicts": e.conflicts })))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The engine's review of a held world: its version, reasons and changes.
+    async fn review_of(&self, world: &str) -> Option<Value> {
+        let rows = self.engine().sql("show reviews", vec![], None).await.ok()?;
+        rows.into_iter().find(|r| r["world"] == world)
+    }
+
+    /// Chronos mode: a merge that would change Chronobase's own tables is never approved.
+    async fn refuse_system_changes(&self, run: &Run) -> Res<()> {
+        if self.mode() != DbMode::Chronos {
+            return Ok(());
+        }
+        let v = self.engine().op("merge", json!({ "branch": run.world, "dry_run": true }), None).await?;
+        let touched: Vec<String> = v["summary"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["table"].as_str())
+            .filter(|t| crate::SYSTEM_SCHEMAS.iter().any(|s| t.starts_with(&format!("{s}."))))
+            .map(String::from)
+            .collect();
+        if touched.is_empty() {
+            Ok(())
+        } else {
+            Err(Fail::forbidden(format!("agents never change Chronobase's own tables ({}): reject this run", touched.join(", "))))
+        }
+    }
+
+    /// `POST /runs/:id/approve`: a person merges the held run, no more than the version it was held at.
+    pub(crate) async fn approve(&self, id: &str, by: &str) -> Res<Value> {
+        let run = self.run(id).await?;
+        if run.status != status::HELD {
+            return Err(Fail::conflict("not_held", format!("run {id} is {}, not held for approval", run.status)));
+        }
+        self.refuse_system_changes(&run).await?;
+        let mut body = json!({ "branch": run.world });
+        if let Some(v) = run.held_version {
+            body["version"] = v.into();
+        }
+        let v = match self.engine().op("merge", body, None).await {
+            Ok(v) => v,
+            Err(e) if e.status == 409 || e.code.as_deref() == Some("55000") => {
+                return Err(Fail::conflict("changed", e.message.clone()).with(json!({ "conflicts": e.conflicts })));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut outcome = run.outcome.clone().unwrap_or_else(|| json!({}));
+        outcome["merged"] = v["merged"].clone();
+        outcome["merge"] = v["merge"].clone();
+        outcome["by"] = "person".into();
+        if !self.set_status(id, &[status::HELD], status::MERGED, Some(&outcome), Some(by)).await? {
+            return Err(Fail::conflict("not_held", format!("run {id} was decided meanwhile")));
+        }
+        self.emit("run.merged", Some(id), json!({ "run": id, "rows": v["merged"], "by": by })).await;
+        self.drop_engine_agent(&run).await;
+        Ok(json!({ "status": status::MERGED, "merged": v["merged"] }))
+    }
+
+    /// `POST /runs/:id/reject`: a person drops the held (or open) run's world.
+    pub(crate) async fn reject(&self, id: &str, by: &str, reason: Option<&str>) -> Res<Value> {
+        let run = self.run(id).await?;
+        if !matches!(run.status.as_str(), status::HELD | status::OPEN) {
+            return Err(Fail::conflict("decided", format!("run {id} is {}", run.status)));
+        }
+        let mut outcome = run.outcome.clone().unwrap_or_else(|| json!({}));
+        outcome["rejected"] = json!({ "reason": reason });
+        if !self.set_status(id, &[status::HELD, status::OPEN], status::REJECTED, Some(&outcome), Some(by)).await? {
+            return Err(Fail::conflict("decided", format!("run {id} was decided meanwhile")));
+        }
+        self.end_world(&run).await;
+        self.emit("run.rejected", Some(id), json!({ "run": id, "by": by, "reason": reason })).await;
+        Ok(json!({ "status": status::REJECTED }))
+    }
+
+    /// `POST /runs/:id/discard`: the run (or its agent, or the service) gives up its world.
+    pub(crate) async fn discard(&self, who: &Who, id: &str) -> Res<Value> {
+        let run = self.run_for(who, id).await?;
+        let by = match who {
+            Who::Service => "service",
+            _ => "agent",
+        };
+        if !self.set_status(id, &[status::OPEN, status::HELD], status::DISCARDED, None, Some(by)).await? {
+            return Err(Fail::conflict("decided", format!("run {id} is {}", run.status)));
+        }
+        self.end_world(&run).await;
+        self.emit("run.discarded", Some(id), json!({ "run": id, "by": by })).await;
+        Ok(json!({ "status": status::DISCARDED }))
+    }
+
+    async fn end_world(&self, run: &Run) {
+        if let Err(e) = self.engine().op("discard", json!({ "branch": run.world }), None).await {
+            tracing::debug!(run = %run.id, "discarding the run's world: {}", e.message);
+        }
+        self.drop_engine_agent(run).await;
+    }
+
+    /// `POST /runs/:id/undo`: puts back every row the run's merge changed (none that changed again since, unless
+    /// `skip_changed`).
+    pub(crate) async fn undo(&self, id: &str, skip_changed: bool, by: &str) -> Res<Value> {
+        let run = self.run(id).await?;
+        if run.status != status::MERGED {
+            return Err(Fail::conflict("not_merged", format!("run {id} is {}: only a merged run is undone", run.status)));
+        }
+        if let (Some(ws), Some(epoch)) = (self.ws(), &run.epoch)
+            && ws.current().await.is_some_and(|(now, _)| &now != epoch)
+        {
+            return Err(Fail::conflict(
+                "reattached",
+                "the engine was attached again since this run merged (the app's tables changed): its merge can't be undone here",
+            ));
+        }
+        let mut body = json!({ "branch": run.world });
+        if skip_changed {
+            body["skip_changed"] = true.into();
+        }
+        let v = match self.engine().op("undo_merge", body, None).await {
+            Ok(v) => v,
+            Err(e) if e.status == 409 || e.status == 400 => {
+                return Err(Fail::conflict("changed_since", e.message.clone()));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mut outcome = run.outcome.clone().unwrap_or_else(|| json!({}));
+        outcome["undo"] = json!({ "undone": v["undone"], "skipped": v["skipped"], "by": by });
+        if !self.set_status(id, &[status::MERGED], status::UNDONE, Some(&outcome), None).await? {
+            return Err(Fail::conflict("not_merged", format!("run {id} was undone meanwhile")));
+        }
+        self.emit("run.undone", Some(id), json!({ "run": id, "undone": v["undone"], "skipped": v["skipped"], "by": by }))
+            .await;
+        Ok(json!({ "status": status::UNDONE, "undone": v["undone"], "skipped": v["skipped"] }))
+    }
+
+    /// Ends runs past their time: open ones after `expires_at`, held ones `hold_ttl_s` after they were held.
+    async fn expire(&self) -> Res<usize> {
+        let c = self.db().conn().await?;
+        let now = now_ms();
+        let hold = (self.cfg().hold_ttl_s as i64) * 1000;
+        let rows = c
+            .query(
+                &format!(
+                    "select {COLUMNS} from agents.runs where (status = 'open' and expires_at < $1) \
+                     or (status = 'held' and updated_at < $2) limit 100"
+                ),
+                &[&now, &(now - hold)],
+            )
+            .await?;
+        drop(c);
+        let mut n = 0;
+        for r in rows.iter().map(row) {
+            if self.set_status(&r.id, &[status::OPEN, status::HELD], status::EXPIRED, None, Some("time")).await? {
+                self.end_world(&r).await;
+                self.emit("run.expired", Some(&r.id), json!({ "run": r.id, "was": r.status })).await;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// Expires runs every 30 s.
+pub fn start_expiry(a: Agents) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            if let Err(e) = a.expire().await {
+                tracing::warn!("expiring runs: {}", e.message);
+            }
+        }
+    })
+}

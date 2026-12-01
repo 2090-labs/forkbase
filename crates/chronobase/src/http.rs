@@ -20,6 +20,7 @@ pub fn router(app: App) -> Router {
         .merge(app.rest.router())
         .merge(app.realtime.router())
         .merge(app.storage.router())
+        .merge(app.agents.as_ref().map(|a| a.router()).unwrap_or_default())
 }
 
 async fn root(State(app): State<App>) -> Json<Value> {
@@ -32,6 +33,7 @@ async fn root(State(app): State<App>) -> Json<Value> {
         "rest": cb_rest::PREFIX,
         "realtime": cb_realtime::PREFIX,
         "storage": cb_storage::PREFIX,
+        "agents": app.agents.as_ref().map(|_| cb_agents::PREFIX),
     }))
 }
 
