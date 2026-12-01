@@ -321,6 +321,14 @@ td.wrapcell{white-space:normal}
 .panel p{color:var(--fg-lighter)}
 .panel .foot{display:flex;gap:var(--space-2);align-items:center;margin-top:auto;padding-top:var(--space-2)}
 a.panel:hover{border-color:var(--border-strong)}
+/* Connect with an AI agent (overview): the prompt in a row with its copy button. */
+.connect .sp{flex:1}
+.connect-agents{font-size:var(--text-xs);color:var(--fg-muted)}
+.connect-prompt{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-2) var(--space-2) var(--space-4);border:1px solid var(--border-control);border-radius:var(--radius-md);background:var(--bg);min-width:0}
+.connect-prompt code{flex:1;min-width:0;font:400 var(--text-xs)/1.6 var(--font-mono);color:var(--fg);overflow-wrap:anywhere}
+.connect-note{font-size:var(--text-xs)}
+.connect-note a{text-decoration:underline}
+@media (max-width:720px){.connect-prompt{flex-direction:column;align-items:stretch}.connect-agents{display:none}}
 h2.sec{font:600 var(--text-lg)/1.4 var(--font-heading);letter-spacing:-.01em}
 .sec-head{display:flex;align-items:center;gap:var(--space-3)}
 .sec-head .sp{flex:1}

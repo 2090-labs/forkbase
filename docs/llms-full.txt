@@ -1,0 +1,2832 @@
+# Forkbase documentation (all pages)
+
+Generated from docs/*.md and skills/ by docs/build-llms.sh. Source: https://github.com/2090-labs/forkbase
+
+
+---
+<!-- docs/getting-started.md -->
+
+# Getting started
+
+Ten minutes from nothing to an agent's change waiting for your review.
+
+Prefer to let a coding agent do this? Paste the prompt from [Set up with an AI agent](agent-setup.md) into Claude
+Code or Codex and answer its questions.
+
+## 1. Install
+
+Forkbase is one binary, `forkbase`. Agents' worlds need the Chronos engine, `chronos`, beside it.
+
+**From a release** (macOS and Linux, x86-64 and ARM):
+
+```bash
+curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+```
+
+`FORKBASE_ENGINE=1` also installs the engine. Without it you get Forkbase alone: everything works except agents.
+
+**With Docker**: see [Self-hosting](self-hosting.md).
+
+**From source** (Rust 1.90+, Node 20+ for the dashboard):
+
+```bash
+git clone https://github.com/2090-labs/forkbase && cd forkbase
+(cd dashboard && npm ci && npm run build)      # the dashboard is built into the binary
+cargo build --profile dist -p forkbase          # target/dist/forkbase
+```
+
+Get the engine from the [Chronos releases](https://github.com/2090-labs/Chronos-DB/releases) and put `chronos` on
+your `PATH` (or set `FORKBASE_CHRONOS_BIN`).
+
+## 2. Pick a database mode
+
+| | `postgres` | `chronos` |
+|---|---|---|
+| Your data lives in | a Postgres 16+ you run (local, RDS, Neon, Supabase...) | the bundled Chronos engine |
+| Use it when | you have a Postgres, or want to keep your usual tools | you're starting fresh and want the fewest moving parts |
+| Agents' worlds | the engine attaches to your Postgres | native |
+
+Not sure? Start in `chronos` mode on your laptop. See [Concepts](concepts.md#database-modes) for the details.
+
+## 3. Start it
+
+```bash
+mkdir myapp && cd myapp
+
+# over your Postgres
+forkbase init --db postgres --database-url postgres://user:pass@127.0.0.1:5432/app
+# or on the engine
+forkbase init --db chronos
+
+forkbase start
+```
+
+`init` writes `forkbase.toml` and makes a data folder, `.forkbase/`, with the server's secrets. `start` runs the
+migrations, starts the engine (chronos mode, or postgres mode once an agent runs) and serves on
+`http://127.0.0.1:8000`.
+
+In another terminal:
+
+```bash
+forkbase status    # {"status": "ok", ...}
+forkbase keys      # {"anon": "...", "service_role": "..."}
+```
+
+- **anon** is safe in a browser or a phone app. It can do only what row-level security lets anonymous and
+  signed-in people do.
+- **service_role** bypasses row-level security. Keep it on your servers. Never ship it to a browser.
+
+Open **http://127.0.0.1:8000/dashboard/** and sign in with the service_role key.
+
+## 4. Make a table
+
+In the dashboard's SQL editor, or with `psql`:
+
+```sql
+create table tickets (
+  id bigint generated always as identity primary key,
+  title text not null,
+  status text not null default 'open',
+  updated_at timestamptz not null default now()
+);
+insert into tickets (title, status) values ('Login broken', 'open'), ('Old bug', 'closed'), ('Typo', 'closed');
+
+grant select on tickets to anon, authenticated;
+alter table tickets enable row level security;
+create policy read_all on tickets for select using (true);
+```
+
+Where to connect `psql`: your Postgres URL in postgres mode; `postgres://127.0.0.1:54329/main` in chronos mode.
+
+Read it over REST:
+
+```bash
+export URL=http://127.0.0.1:8000 ANON=<anon key> SERVICE=<service_role key>
+curl "$URL/rest/v1/tickets?select=id,title&status=eq.open" -H "apikey: $ANON"
+```
+
+supabase-js works too: `createClient(URL, ANON).from('tickets').select()`.
+
+## 5. Run an agent
+
+An agent is a name, a merge policy and a token. Make one with the service key:
+
+```bash
+curl -X POST $URL/agents/v1/agents -H "apikey: $SERVICE" -H "authorization: Bearer $SERVICE" \
+  -H "content-type: application/json" -d '{"name": "cleanup", "policy": "careful"}'
+# {"id": "...", "name": "cleanup", "policy": "careful", "token": "fba_..."}
+```
+
+Give it a policy: make `policies/careful.toml` beside `forkbase.toml`, then restart Forkbase.
+
+```toml
+max_rows = 50       # more rows than this: a person reviews it
+max_deletes = 0     # any delete: a person reviews it
+```
+
+Now the agent starts a run, works in its world, and proposes:
+
+```bash
+AGENT=fba_...
+curl -X POST $URL/agents/v1/runs -H "authorization: Bearer $AGENT" \
+  -H "content-type: application/json" -d '{"intent": "delete closed tickets"}'
+# {"id": "run_...", "token": "fbr_...", "database_url": "postgres://...", ...}
+
+RUN=run_... RUNTOKEN=fbr_...
+curl -X POST $URL/agents/v1/runs/$RUN/sql -H "authorization: Bearer $RUNTOKEN" \
+  -H "content-type: application/json" -d '{"sql": "delete from tickets where status = $1", "params": ["closed"]}'
+curl $URL/agents/v1/runs/$RUN/changes -H "authorization: Bearer $RUNTOKEN"     # 2 rows deleted, in the world only
+curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $RUNTOKEN"
+# 202 {"status": "held", "reasons": [...]}   the policy allows 0 deletes
+```
+
+Your `tickets` table still has all three rows. Open **Dashboard, Agents, Approvals**: the run is there with the two
+rows it would delete. Approve it and they go; reject it and nothing happened. If you approve and change your mind,
+**Undo** puts the rows back.
+
+The same in TypeScript:
+
+```ts
+import { createClient } from "forkbase";
+const fb = createClient("http://127.0.0.1:8000", process.env.FORKBASE_AGENT_TOKEN!);
+const { outcome } = await fb.agents.withRun("delete closed tickets", (run) =>
+  run.sql("delete from tickets where status = $1", ["closed"]),
+);
+console.log(outcome.status); // "held"
+```
+
+## Next
+
+- [Concepts](concepts.md): the model behind runs, policies and undo.
+- [Agents](agents.md): every policy rule, approvals by Slack and email, webhooks.
+- [MCP](mcp.md): connect Claude or Cursor to the same database, as one agent.
+- [Self-hosting](self-hosting.md): put it on a server.
+
+
+---
+<!-- docs/concepts.md -->
+
+# Concepts
+
+## The idea in one paragraph
+
+Agents are fast and sometimes wrong. A normal backend lets an agent's bad write land in production at once.
+Forkbase puts a **fork** between each agent and your data: the agent works in a private copy, Forkbase checks what it
+changed against a **merge policy**, and only then does the change reach the real data. A change the policy doesn't
+allow waits for a **person**. A change that merged can still be **undone**, row by row.
+
+Your app's own code (your servers, your users' browsers) keeps writing straight to the data, as with any Postgres.
+Only agents go through forks.
+
+## Runs and worlds
+
+A **run** is one task an agent does: "close stale tickets", "backfill country codes". Starting a run makes a
+**world**: a copy-on-write branch of the data kept by the Chronos engine. It costs nothing to make, because it shares
+every row with the data until the run changes one.
+
+Inside its world a run reads the data as it was when the run started, plus its own changes, and writes freely. Nobody
+else sees those writes. A run has:
+
+- an `id` (`run_...`) and an `intent` (a sentence a reviewer reads),
+- a token (`fbr_...`) that acts on this run only,
+- a `database_url`: a plain Postgres connection to its world, for `psql`, any driver or an ORM,
+- a time to live (`agents.run_ttl_s`, one hour by default). An open run that outlives it is discarded.
+
+A run ends one of these ways:
+
+| Status | Meaning |
+|---|---|
+| `open` | working |
+| `merging` | a merge is being applied |
+| `merged` | its changes are in the data |
+| `held` | the policy wants a person; waits up to `agents.hold_ttl_s` (seven days) |
+| `rejected` | a person said no; nothing changed |
+| `discarded` | the agent (or its code) threw it away |
+| `expired` | its time ran out before it merged |
+| `undone` | it merged, then a person undid it |
+
+## Propose: merged, held or conflict
+
+When the agent is done it **proposes**. Forkbase hands the world's changes to the engine with the agent's merge
+policy, and gets one of three answers:
+
+- **merged** (HTTP 200): within policy. The changes are in the data now.
+- **held** (HTTP 202): the policy wants a person. The response has `reasons` ("deletes 3 rows, policy allows 0").
+  Nothing reached the data. A held run is a normal outcome, not an error.
+- **conflict** (HTTP 409): someone changed the same rows after the run started. Start a new run on fresh data.
+
+## Merge policies
+
+A policy is a named set of rules, written as a file: `policies/<name>.toml` beside `forkbase.toml`.
+
+```toml
+# policies/careful.toml
+max_rows = 50                       # changes to more rows than this are held
+max_deletes = 0                     # any delete is held
+review_tables = ["payments", "refunds"]
+max_age = "1h"                      # a run older than this is held
+```
+
+Each key is one of the engine's merge-policy rules. Forkbase applies the files every time it starts, and a file is
+the whole policy: a rule you remove from the file is removed from the policy. Every agent names a policy; an agent
+that names none uses `agents.default_policy` (`forkbase_default`, which holds every delete unless you write a file for
+it). See [Agents](agents.md#policy-rules) for every rule.
+
+## Review
+
+A held run shows up in the dashboard's **Approvals** inbox with the rows it changes, its SQL and its counts. Forkbase
+can also announce it to Slack and by email, each with a signed link to an approve-or-reject page. Approving merges
+exactly what was held, nothing that came after. Only a person decides: no agent token, run token or MCP client can
+approve, reject or undo.
+
+## Undo
+
+Any merged run can be undone: Forkbase writes back the rows as they were before the merge. If someone has changed
+one of those rows since, the undo stops and tells you, unless you ask it to skip rows changed since
+(`skip_changed`). In chronos mode undo reaches back `agents.undo_window` (seven days by default).
+
+## Keys and tokens
+
+Every credential has a prefix so you can tell them apart in a log.
+
+| Credential | Prefix | Who holds it | What it can do |
+|---|---|---|---|
+| anon key | (a JWT) | browsers, phone apps | what RLS allows the `anon` and `authenticated` roles |
+| service_role key | (a JWT) | your servers only | everything; bypasses RLS; manages agents, approves runs |
+| user access token | (a JWT) | a signed-in person's app | acts as that person under RLS; lives `auth.access_ttl_s` |
+| user refresh token | | the same app | gets a new access token; rotates on every use |
+| agent token | `fba_` | an agent's process | starts runs and reads its own runs |
+| run token | `fbr_` | one run | SQL, changes, propose and discard on that run only |
+| job token | `fbj_` | one running job | its own steps and sleeps (`/jobs/v1/self`) |
+| MCP access token | `fbm_` | an MCP client | the tools of the agent it was granted; one hour |
+| MCP refresh token | `fbmr_` | an MCP client | a new `fbm_`; 30 days, rotated on use |
+| webhook secret | `whsec_` | your webhook receiver | checks Forkbase's signature on deliveries |
+
+## Database modes
+
+Forkbase stores your data in one of two places, set by `database.mode`.
+
+**postgres**: your Postgres 16+ is the system of record. Your app connects to it as always. When the first agent run
+starts, the engine **attaches** to your `public` tables that have a primary key: it keeps a copy-on-write copy,
+refreshed from Postgres every `agents.refresh_every_s`. Merges are written back to Postgres in one checked
+transaction. Tables made later are picked up by attaching again, once no run is open.
+
+**chronos**: the bundled Chronos engine is the database. Apps connect to `postgres://127.0.0.1:54329/main` with any
+Postgres driver. Worlds are native. Forkbase switches off the engine's `protect_main`, so apps write `main` as they
+would any Postgres; agents still go through worlds. Agents see Forkbase's own tables (`auth`, `storage`, `agents`,
+`jobs`, `mcp`) masked, and every policy holds changes to them for a person.
+
+Differences to know:
+
+| | postgres | chronos |
+|---|---|---|
+| Table triggers and realtime see rows an agent merged | yes | no (the engine applies merges without running triggers; use a `run.merged` event trigger) |
+| Undo window | until a re-attach | `agents.undo_window` |
+| Tables agents can touch | `public` tables with a primary key | all |
+| Agents without the engine installed | off; the rest works | the engine is required |
+
+## What Forkbase is made of
+
+One `forkbase` process serves every API on one port:
+
+| Prefix | Part |
+|---|---|
+| `/auth/v1` | sign-in for your app's people |
+| `/rest/v1` | your tables over HTTP |
+| `/realtime/v1` | changes and broadcast over WebSocket |
+| `/storage/v1` | files in buckets |
+| `/agents/v1` | agents, runs, approvals, webhooks |
+| `/jobs/v1` | functions, jobs, schedules, triggers |
+| `/mcp`, `/oauth` | the MCP server and its OAuth 2.1 |
+| `/dashboard` | the studio |
+| `/platform/v1` | what the dashboard calls |
+
+The Chronos engine runs as a separate program that Forkbase starts and watches; Forkbase talks to it over HTTP and
+the Postgres protocol. Forkbase's own state lives in your database, in schemas of its own (`forkbase`, `auth`,
+`storage`, `agents`, `jobs`, `mcp`). Several Forkbase servers can share one database: schedules fire once, jobs are
+leased, and realtime travels by `LISTEN`/`NOTIFY`.
+
+
+---
+<!-- docs/agent-setup.md -->
+
+# Set up with an AI agent
+
+Let your coding agent (Claude Code, Codex, Cursor, Windsurf, any agent that can read a URL and run commands) set
+Forkbase up with you. Paste one line; it asks you a question at a time and does the work.
+
+## New to Forkbase
+
+Paste into your agent, in the folder of your app (or an empty folder for a new one):
+
+```text
+Read https://chronos.2090.tech/forkbase/setup.md and set up Forkbase for me.
+```
+
+It asks, one at a time:
+
+1. **Where should Forkbase run?** This machine, a server you have (over SSH), or one already running.
+2. **Which database?** The bundled Chronos engine, or your own Postgres.
+3. **New app or this app?** It reads your folder first. If the app already uses Supabase, Forkbase drops in.
+4. **What are you building, and with what?** (new apps) One sentence, and a stack.
+5. **Which parts?** Sign-in, storage, live updates, AI agents, background jobs.
+6. **What will the agent change, and what needs a person?** (if you picked agents) It writes the merge policy from
+   your answer.
+
+Then it installs, starts Forkbase, writes the keys to your env file (never into the chat), wires the clients in,
+makes your tables with row-level security, sets up the agent and its policy, and proves each part works.
+
+## Already running Forkbase
+
+The dashboard's overview has **Connect with an AI agent**: a prompt with your server's address in it.
+
+```text
+Read https://api.myapp.com/skill/setup.md and connect this project to my Forkbase at https://api.myapp.com.
+```
+
+The agent skips the install and goes straight to your app. It asks you to put the keys in your env file yourself
+(from Settings in the dashboard), so they never pass through the chat.
+
+## What the agent follows
+
+The prompt points at the setup skill, [`skills/forkbase-setup/SKILL.md`](../skills/forkbase-setup/SKILL.md). Every Forkbase server serves it at `/skill/setup.md`.
+It tells the agent to:
+
+- ask one question per message, with a recommended answer first,
+- look at your folder before asking what it can see for itself,
+- say what it will install or run before it does, and wait for a yes,
+- keep keys and passwords out of the chat, and the service key out of browser code,
+- never approve held runs or loosen a policy for you.
+
+## After setup
+
+To let the same agent work *in* your data (not just in your code), connect it over [MCP](mcp.md). The setup asks
+whether you want that at the end.
+
+
+---
+<!-- docs/auth.md -->
+
+# Auth
+
+`/auth/v1` signs in your app's people: email and password, emailed sign-in links and six-digit codes, Google and
+GitHub. It speaks the API supabase-js uses, so `supabase.auth.signUp`, `signInWithPassword`, `signInWithOtp`,
+`signInWithOAuth`, `getUser` and `signOut` work against Forkbase.
+
+## Keys and tokens
+
+Every request carries an API key in the `apikey` header:
+
+- `anon` from browsers and phone apps,
+- `service_role` from your servers only.
+
+A signed-in person's app also sends `Authorization: Bearer <access token>`. Access tokens are JWTs signed with
+EdDSA. Check them offline against `GET /auth/v1/.well-known/jwks.json`. They live `auth.access_ttl_s` (an hour).
+
+Refresh tokens rotate on every use. A spent refresh token presented again ends its whole session: someone copied it.
+
+The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `email`, `aal`, `session_id`,
+`app_metadata`, `user_metadata`. In SQL, `auth.uid()` (text), `auth.role()` and `auth.jwt()` read them.
+
+## Routes
+
+| Route | Body | |
+|---|---|---|
+| `GET /settings` | | which sign-ins are on: `passwords`, `magic_links`, `signups`, `providers` |
+| `POST /signup` | `{email, password, name?, data?, redirect_to?}` | makes the user, signs them in, emails a verification link |
+| `POST /token?grant_type=password` | `{email, password}` | sign in |
+| `POST /token?grant_type=refresh_token` | `{refresh_token}` | a new access token |
+| `POST /otp` | `{email, code_challenge, redirect_to?}` | emails a sign-in link and a six-digit code |
+| `POST /token?grant_type=email_code` | `{email, code}` | sign in with the code |
+| `POST /token?grant_type=pkce` | `{auth_code, code_verifier}` | redeem the `?code=` a link or social sign-in returned |
+| `GET /authorize?provider=google\|github&code_challenge=&redirect_to=` | | start social sign-in |
+| `POST /recover` | `{email, redirect_to?}` | emails a reset link (`?type=recovery&token=`) |
+| `POST /reset` | `{token, password}` | set the new password |
+| `POST /resend` | `{email}` | another verification email |
+| `GET /user` | | the signed-in person |
+| `PUT /user` | `{password?, name?, data?}` | change own password, name, `data` |
+| `POST /logout?scope=local\|global\|others` | | this session, all sessions, or the others |
+
+Sign-in answers `{access_token, token_type, expires_in, expires_at, refresh_token, user}`.
+
+### Links never carry tokens
+
+Emailed links and social sign-ins send the person back to your page (`auth.site_url`, or an allowed `redirect_to`)
+with a one-time `?code=`. Only the PKCE `code_verifier` your page kept can redeem it (`grant_type=pkce`). supabase-js
+does this for you with `flowType: 'pkce'`.
+
+`redirect_to` must be `auth.site_url` or start with one of `auth.redirect_urls`.
+
+### Limits
+
+- Failed sign-ins: 10 per 15 minutes per address, and per IP when a proxy sets `X-Forwarded-For`.
+- Emails: 5 of a kind per address per hour.
+
+## Admin (service key)
+
+| Route | |
+|---|---|
+| `GET /admin/users`, `POST /admin/users` | list (`?page=&per_page=&q=`, newest first), make a user (`email`, `password`, `name`, `email_confirm`, `app_metadata`, `user_metadata`) |
+| `GET`, `PUT`, `DELETE /admin/users/{id}` | one user: read, change (`email`, `password`, `name`, `email_confirm`, `disabled`, metadata), delete |
+| `GET /admin/users/{id}/sessions`, `POST /admin/users/{id}/logout` | their sessions; sign them out everywhere |
+| `POST /admin/invite` | `{email, redirect_to?}`: emails an invitation |
+| `GET /admin/events` | the sign-in audit log |
+| `GET /admin/keys`, `POST /admin/keys/rotate`, `POST /admin/keys/{kid}/retire` | the signing keys: list, add a new one, retire an old one |
+
+Rotate signing keys without signing anyone out: `rotate` adds a key that signs from now on while the old one still
+verifies; `retire` the old one once its tokens have expired.
+
+## Settings
+
+All in `[auth]` in `forkbase.toml` (see [Configuration](configuration.md#auth)):
+
+```toml
+[auth]
+external_url = "https://api.myapp.com"   # where this server is reached; tokens name it, links point at it
+site_url = "https://myapp.com"           # your app: where people come back to
+redirect_urls = ["https://myapp.com/auth", "myapp://callback"]
+origins = ["https://admin.myapp.com"]    # extra browser origins (site_url's is always allowed)
+signups = true
+passwords = true
+magic_links = true
+require_verified = false                 # true: a password sign-in waits for a verified address
+access_ttl_s = 3600
+```
+
+### Email
+
+`auth.email.mode`:
+
+| Mode | |
+|---|---|
+| `log` (default) | emails, links included, are written to the server's log. Development only. |
+| `smtp` | sent through `smtp_host`, `smtp_port` (587), `smtp_user`, `smtp_password`, `smtp_tls` (`starttls`, `tls` or `none`) |
+| `file` | appended as JSON lines to `auth.email.file` (tests, or piping to another sender) |
+| `off` | anything that needs an email is refused |
+
+Set `from` to `"My App <noreply@myapp.com>"`. Put the password in `FORKBASE_SMTP_PASSWORD`, not the file.
+
+### Google and GitHub
+
+```toml
+[auth.google]
+client_id = "....apps.googleusercontent.com"   # secret: FORKBASE_GOOGLE_CLIENT_SECRET
+[auth.github]
+client_id = "Iv1...."                          # secret: FORKBASE_GITHUB_CLIENT_SECRET
+```
+
+Register the callback `https://<external_url>/auth/v1/callback/google` (or `/github`) with the provider. A provider is
+on when it has both a client id and a secret.
+
+## Row-level security
+
+Requests to `/rest/v1`, `/storage/v1` and `/realtime/v1` run as a database role:
+
+| Caller | Role |
+|---|---|
+| the anon key alone | `anon` |
+| a signed-in person | `authenticated` |
+| the service key | `service_role` (bypasses RLS) |
+
+Forkbase makes these roles when it starts. Write policies as in Supabase:
+
+```sql
+create table notes (id text primary key, owner text not null default auth.uid(), body text);
+grant select, insert, update, delete on notes to authenticated;
+alter table notes enable row level security;
+create policy own on notes for all to authenticated
+  using (owner = auth.uid()) with check (owner = auth.uid());
+```
+
+People live in `auth.users`. Don't write that table by hand; use the routes above.
+
+
+---
+<!-- docs/rest.md -->
+
+# Database and REST
+
+Your data is Postgres. Connect with any Postgres driver, ORM or `psql`:
+
+- postgres mode: your own database URL;
+- chronos mode: `postgres://127.0.0.1:54329/main` (`chronos.pg_listen`).
+
+On top of it, `/rest/v1/<table>` serves the tables and views of `rest.schemas` over HTTP, the way PostgREST does. So
+supabase-js works as is:
+
+```ts
+import { createClient } from "@supabase/supabase-js";
+const supabase = createClient("http://127.0.0.1:8000", ANON_KEY);
+const { data } = await supabase.from("notes").select("id, body, tags(name)").gt("n", 1).order("n", { ascending: false });
+```
+
+## Reads
+
+```http
+GET /rest/v1/notes?select=id,body,tags(name)&n=gt.1&order=n.desc&limit=20&offset=40
+apikey: <anon key>
+Authorization: Bearer <access token>     (when someone is signed in)
+```
+
+- `select`: columns, `*`, renames (`title:body`), and one level of embedding along single-column foreign keys either
+  way: `tags(name)`, `note:notes(body)`, `rel!column(...)` when two keys join the same tables.
+- `order=col.asc|desc[.nullsfirst|.nullslast]`, several separated by commas.
+- `limit`, `offset`. A read returns at most `rest.max_rows` (1000).
+- `Prefer: count=exact` adds the total to `Content-Range`.
+- `Accept: application/vnd.pgrst.object+json` asks for exactly one row (406 otherwise).
+
+## Filters
+
+`column=operator.value`:
+
+| Operator | SQL |
+|---|---|
+| `eq`, `neq` | `=`, `<>` |
+| `gt`, `gte`, `lt`, `lte` | `>`, `>=`, `<`, `<=` |
+| `like`, `ilike` | `LIKE`, `ILIKE` (`*` is `%`) |
+| `is` | `IS NULL`, `IS TRUE`, `IS FALSE` |
+| `in` | `IN (...)`: `id=in.(1,2,3)` |
+| `cs`, `cd` | contains, contained by (arrays, JSON) |
+
+`not.` before any operator negates it (`status=not.eq.closed`). Combine with
+`or=(a.eq.1,and(b.gt.2,c.is.null))`.
+
+## Writes
+
+| | |
+|---|---|
+| `POST /rest/v1/notes` | insert one object or an array |
+| `POST` with `Prefer: resolution=merge-duplicates` | upsert; `on_conflict=cols` (default: the primary key) |
+| `PATCH /rest/v1/notes?id=eq.5` | update the rows the filters match |
+| `DELETE /rest/v1/notes?id=eq.5` | delete them |
+
+`PATCH` and `DELETE` need at least one filter, and refuse `limit` and `offset`: a mistake never touches every row.
+`Prefer: return=representation` returns the written rows.
+
+Other schemas in `rest.schemas`: `Accept-Profile: <schema>` for reads, `Content-Profile: <schema>` for writes.
+
+## Schema
+
+`GET /rest/v1/` lists the served tables, their columns and keys. A table you make or change is served at once.
+
+## Who sees what
+
+Every request runs as a role (`anon`, `authenticated` or `service_role`) with the caller's token claims in
+`request.jwt.claims`. A new table is closed to `anon` and `authenticated` until you `grant` it, and row-level
+security decides which rows. See [Auth, row-level security](auth.md#row-level-security).
+
+Forkbase's own schemas (`auth`, `storage`, `forkbase`, `agents`, `jobs`, `mcp`) are never served.
+
+## Errors
+
+```json
+{"code": "42501", "message": "permission denied for table notes", "details": null, "hint": null}
+```
+
+Postgres errors keep their SQLSTATE `code`. Request mistakes use PostgREST's `PGRST...` codes.
+
+
+---
+<!-- docs/realtime.md -->
+
+# Realtime
+
+`/realtime/v1/websocket?apikey=<key>&vsn=1.0.0` speaks the protocol supabase-js uses. Two things travel over it:
+**table changes** and **broadcast** messages.
+
+```ts
+const channel = supabase
+  .channel("notes")
+  .on("postgres_changes", { event: "*", schema: "public", table: "notes", filter: "owner=eq.42" }, (p) => console.log(p))
+  .subscribe();
+```
+
+## Which tables send changes
+
+None, until you say. Either list them in `forkbase.toml`:
+
+```toml
+[realtime]
+tables = ["public.notes", "messages"]   # schema.table, or a table in the first REST schema
+```
+
+or add them while running, with the service key:
+
+```bash
+curl -X POST $URL/realtime/v1/tables -H "authorization: Bearer $SERVICE" -d '{"table": "public.notes"}'
+curl $URL/realtime/v1/tables -H "authorization: Bearer $SERVICE"
+curl -X DELETE $URL/realtime/v1/tables/public.notes -H "authorization: Bearer $SERVICE"
+```
+
+Filters on a subscription: `col=eq.value`, with `eq neq lt lte gt gte in`.
+
+## Who sees what
+
+- The service key gets every change as written.
+- Everyone else gets an insert or update only if they may `select` that row, checked by primary key under their own
+  role and policies at that moment, with only the columns they may select. A delete arrives as the row's primary key
+  alone.
+- A table without a primary key sends changes to the service key only.
+- When a person's token expires, their channel stops getting changes. Send a fresh token (`access_token`) and join
+  again. supabase-js does this on refresh.
+
+## Broadcast
+
+Messages between the sockets joined to one topic, with `self` (receive your own) and `ack` (confirm delivery) as in
+supabase-js:
+
+```ts
+const room = supabase.channel("room-1", { config: { broadcast: { self: true } } });
+room.on("broadcast", { event: "cursor" }, ({ payload }) => draw(payload)).subscribe();
+room.send({ type: "broadcast", event: "cursor", payload: { x: 10, y: 20 } });
+```
+
+## Limits
+
+- Changes travel by Postgres `LISTEN`/`NOTIFY`, so every Forkbase server on the same database sends them.
+- A row over about 8 KB arrives without its values (`too_big`); read it over REST.
+- Changes made while Forkbase reconnects to the database are not sent. Read the table again when a channel reconnects.
+- In chronos mode, rows an agent's merge wrote are not sent (the engine merges without running triggers).
+- Not yet: presence, private channels.
+
+
+---
+<!-- docs/storage.md -->
+
+# Storage
+
+`/storage/v1` keeps files in buckets, the way Supabase Storage does:
+
+```ts
+await supabase.storage.from("avatars").upload(`${user.id}/me.png`, file, { upsert: true });
+const { data } = supabase.storage.from("avatars").getPublicUrl(`${user.id}/me.png`);
+```
+
+Each file is a row in `storage.objects`. Its bytes live in a backend:
+
+```toml
+[storage]
+backend = "local"            # a folder: storage.path, default <data>/storage
+file_size_limit = 52428800   # bytes; a bucket may set less
+
+# or S3, and anything that speaks it (MinIO, Cloudflare R2, ...)
+backend = "s3"
+s3_bucket = "myapp-files"
+s3_region = "eu-west-1"                     # default: AWS_REGION, then us-east-1
+s3_endpoint = "https://<account>.r2.cloudflarestorage.com"   # S3-compatible services only
+# keys: FORKBASE_S3_ACCESS_KEY_ID / FORKBASE_S3_SECRET_ACCESS_KEY, else AWS_* or the machine's role
+```
+
+## Who may do what
+
+Row-level security on `storage.objects` (and `storage.buckets`) decides. Every request reads and writes those rows
+as the caller. With no policy, only the service key reaches them.
+
+Policies can use `auth.uid()`, the row's `owner` (who uploaded it), and the helpers `storage.foldername(name)`,
+`storage.filename(name)` and `storage.extension(name)`:
+
+```sql
+-- each person reads and writes only their own folder in "docs"
+create policy own_folder on storage.objects for all to authenticated
+  using (bucket_id = 'docs' and (storage.foldername(name))[1] = auth.uid())
+  with check (bucket_id = 'docs' and (storage.foldername(name))[1] = auth.uid());
+```
+
+## Buckets
+
+| Route | |
+|---|---|
+| `GET /bucket`, `POST /bucket` | list; make one: `{id, name?, public?, file_size_limit?, allowed_mime_types?}` |
+| `GET`, `PUT`, `DELETE /bucket/{id}` | read, change, delete (an empty bucket) |
+| `POST /bucket/{id}/empty` | delete every file in it |
+
+- `public: true`: anyone reads its files at `/object/public/{bucket}/{path}`, no key.
+- `file_size_limit`: bytes, or `"5MB"`.
+- `allowed_mime_types`: `["image/*", "application/pdf"]`.
+
+## Files
+
+| Route | |
+|---|---|
+| `POST /object/{bucket}/{path}` | upload: a raw body with its `content-type`, or a form as supabase-js sends a Blob. `x-upsert: true` replaces a file already there |
+| `PUT /object/{bucket}/{path}` | replace only |
+| `GET /object/{bucket}/{path}` | download (`?download` to save it); `etag` and `If-None-Match` |
+| `GET /object/public/{bucket}/{path}` | download from a public bucket, no key |
+| `GET /object/info/{bucket}/{path}` | its size, type, owner, times |
+| `POST /object/list/{bucket}` | `{prefix, search, limit, offset, sortBy}`; folders come back with `id: null` |
+| `POST /object/move`, `POST /object/copy` | `{bucketId, sourceKey, destinationKey, destinationBucket?}` |
+| `DELETE /object/{bucket}/{path}` | delete one |
+| `DELETE /object/{bucket}` | `{"prefixes": ["a.png", "b/c.png"]}`: delete several |
+
+## Signed URLs
+
+- `POST /object/sign/{bucket}/{path}` `{"expiresIn": 60}` (or `POST /object/sign/{bucket}` with `paths`), by someone
+  who may read the file: a URL anyone can read it at until then.
+- `POST /object/upload/sign/{bucket}/{path}`, by someone who may upload there: a URL anyone can `PUT` that one file to
+  for two hours. The file belongs to whoever made the URL.
+
+## Guarantees and limits
+
+- Every upload is a new version of the bytes, so a reader never gets half of one. Replaced or deleted bytes are
+  removed once no row points at them.
+- Not yet: image transforms, resumable (TUS) uploads, byte ranges.
+
+
+---
+<!-- docs/agents.md -->
+
+# Agents
+
+`/agents/v1` lets AI agents change real data safely. Read [Concepts](concepts.md) first for runs, worlds and
+policies.
+
+Agents need the Chronos engine. In postgres mode without it, Forkbase starts with agents off (the log says `agents are off`), `/agents/v1` is not served, and the rest works.
+
+## Who may call what
+
+| Caller | Header | Can |
+|---|---|---|
+| service key | `Authorization: Bearer <service_role>` | everything: make agents, see every run, approve, reject, undo, webhooks |
+| agent token `fba_` | `Authorization: Bearer fba_...` | start runs as that agent, list and read its own runs |
+| run token `fbr_` | `Authorization: Bearer fbr_...` | `sql`, `changes`, `propose`, `discard` on that one run |
+| approval link | the signed link in a Slack message or email | approve or reject that one held run |
+
+Only the service key and approval links approve, reject and undo. An agent can never approve its own work.
+
+## Agents
+
+```bash
+# make one; the token is shown once
+curl -X POST $URL/agents/v1/agents -H "authorization: Bearer $SERVICE" -H "content-type: application/json" \
+  -d '{"name": "support_bot", "policy": "careful"}'
+# 201 {"id": "...", "name": "support_bot", "policy": "careful", "token": "fba_..."}
+
+curl $URL/agents/v1/agents -H "authorization: Bearer $SERVICE"            # {"agents": [...]}
+curl -X DELETE $URL/agents/v1/agents/support_bot -H "authorization: Bearer $SERVICE"   # disables it
+```
+
+`name`: letters, digits and `_`, up to 63. `policy`: a policy's name; none means `agents.default_policy`. A disabled
+agent's token stops working.
+
+## Runs
+
+### Start: `POST /runs`
+
+| Field | |
+|---|---|
+| `intent` | what the run will do, in a sentence. Reviewers read it. |
+| `ttl_seconds` | how long the world lives (at most `agents.run_ttl_s`) |
+| `meta` | any JSON you want kept with the run |
+| `agent` | with the service key: whose run it is |
+| `policy` | with the service key: a policy for this run instead of the agent's |
+| `act_as` | `{"user_token": "<a signed-in person's access token>"}`: row-level security judges the run's reads and writes as that person's |
+
+Answers 201 with the run: `id`, `status`, `agent`, `intent`, `world`, `token` (`fbr_`, shown once) and
+`database_url`.
+
+`database_url` is a plain Postgres URL to the run's world. Anything that speaks Postgres works there:
+
+```bash
+psql "$DATABASE_URL" -c "update tickets set status = 'closed' where updated_at < now() - interval '90 days'"
+```
+
+### Work: `POST /runs/{id}/sql`
+
+```json
+{"sql": "update carts set closed = true where id = $1", "params": [42]}
+```
+
+One statement per call, `$1`-style parameters. Answers `{"columns": [...], "rows": [[...]], ...}`. Reads see the
+data as of the fork plus the run's own writes.
+
+### Check: `GET /runs/{id}/changes`
+
+| `view` | Answer |
+|---|---|
+| `rows` (default) | `changes`: the inserted, updated and deleted rows, per table (`limit` rows per table, default 200, at most 1000) |
+| `summary` | `total`, `tables`, `summary`: counts only |
+| `sql` | `sql`: the statements that would replay the change |
+
+Always read the changes before proposing: it's what a person will review.
+
+### Propose: `POST /runs/{id}/propose`
+
+| HTTP | Body | Meaning |
+|---|---|---|
+| 200 | `{"status": "merged", ...}` | in the data now |
+| 202 | `{"status": "held", "reasons": [...]}` | a person decides; nothing changed yet |
+| 409 | `{"code": "conflict", "message": ..., "conflicts": [...]}` | rows changed under the run; start a new run. `code` is `stale_reads` when the policy has `check_reads` and rows the run read changed |
+
+### The rest
+
+| Route | Who | |
+|---|---|---|
+| `GET /runs?status=&limit=` | service, agent | runs, newest first; an agent sees its own |
+| `GET /runs/{id}` | service, agent, run | one run, with its `outcome` |
+| `POST /runs/{id}/discard` | service, agent, run | throw the world away |
+| `POST /runs/{id}/approve` | service | merge a held run, exactly what was held |
+| `POST /runs/{id}/reject` | service | `{"reason": "..."}`; nothing merges |
+| `POST /runs/{id}/undo` | service | put back what a merged run changed; `{"skip_changed": true}` leaves rows changed since |
+
+Undo refuses (409) a run that isn't `merged`, and in postgres mode a run that merged before the engine was attached
+again (`reattached`).
+
+## Policies as code
+
+Write one file per policy in `agents.policies` (default `policies/` beside `forkbase.toml`). The file name is the
+policy name. Forkbase applies every file when it starts: new files make policies, changed files change them, and a
+rule removed from a file is removed from the policy. Policies the engine has that no file names are left alone.
+
+```toml
+# policies/support.toml: a support bot fixing tickets
+tables = ["tickets", "ticket_notes"]   # it may change nothing else
+max_rows = 20
+max_deletes = 0
+review_columns = ["tickets.assignee"]
+```
+
+```toml
+# policies/money.toml: an agent near payments
+max_deletes = 0
+review_tables = ["payments", "refunds", "payouts"]
+check_reads = true
+max_age = "30m"
+```
+
+### Policy rules
+
+A merge that breaks any rule is **held** for a person. A rule left out doesn't limit.
+
+| Rule | Value | Holds a merge when |
+|---|---|---|
+| `max_rows` | number | it changes more rows than this |
+| `max_deletes` | number | it deletes more rows than this |
+| `rows_per_hour` | number | the agent's merges changed more rows than this in the last hour, this one included |
+| `deletes_per_hour` | number | the same, for deletes |
+| `confirm_deletes_over` | number | it deletes more than this; the approver must confirm the count |
+| `max_age` | `"1h"`, `"30 minutes"` | the run was forked longer ago than this |
+| `tables` | list of tables | it changes a table not in the list |
+| `review_tables` | list of tables | it changes any table in the list |
+| `review_columns` | list of `table.column` | it changes any of these columns, even in one row |
+| `schema` | `true`/`false` (default false) | `false` and it changes a table's shape, a view, function, sequence, schema or type |
+| `overwrite` | `true`/`false` (default false) | `false` and it overwrites rows changed in the data since the fork |
+| `critical` | `true`/`false` (default false) | `false` and it changes a column marked critical in the engine |
+| `check_reads` | `true`/`false` (default false) | `true` and rows it read changed since the fork (it decided on state that's gone) |
+| `max_effects` | number | it queues more side effects than this |
+| `effects_per_hour` | number | the agent's merges queued more effects than this in the last hour |
+| `review_channels` | list of channels | it queues an effect on one of these channels |
+
+The default policy, `agents.default_policy` (`forkbase_default`), is made with `max_deletes = 0` unless a file of that
+name says otherwise. `GET /agents/v1/policies` (service key) lists every policy with its rules.
+
+In chronos mode every policy also lists Forkbase's own tables in `review_tables`, and Forkbase never approves those
+holds: agents cannot change sign-ins, files or other agents behind your back.
+
+## Approvals
+
+A held run reaches people three ways:
+
+1. **The dashboard**: Agents, Approvals. Each held run with its intent, reasons, rows, SQL and counts.
+2. **Slack**: set `agents.slack_webhook_url` (or `FORKBASE_SLACK_WEBHOOK_URL`) to an incoming-webhook URL.
+3. **Email**: list addresses in `agents.approver_emails`. Uses the [auth email settings](auth.md#email).
+
+Slack messages and emails carry a signed link to a page (`/agents/v1/approvals/{token}`) that shows the rows and
+has Approve and Reject buttons. A link works only for its run, only while the run is held.
+
+A held run that nobody decides within `agents.hold_ttl_s` (seven days) is discarded.
+
+## Webhooks and events
+
+Everything that happens to a run is an **event**. `GET /agents/v1/events` (service key) lists them.
+
+| Event | When |
+|---|---|
+| `run.created` | a run started |
+| `run.merged` | a run's changes reached the data |
+| `run.held` | a policy held a run |
+| `run.conflict` | a proposal hit a conflict |
+| `run.rejected` | a person rejected a held run |
+| `run.discarded`, `run.expired` | a world was thrown away |
+| `run.undone` | a merged run was undone |
+| `effect.<channel>` | a side effect a merge queued, delivered after the merge landed |
+| `job.succeeded`, `job.failed` | a job ended (see [Jobs](jobs.md)) |
+
+Subscribe a URL:
+
+```bash
+curl -X POST $URL/agents/v1/webhooks -H "authorization: Bearer $SERVICE" -H "content-type: application/json" \
+  -d '{"url": "https://example.com/hooks/forkbase", "events": ["run.held", "run.merged"]}'
+# 201 {"id": "...", "url": "...", "events": [...], "secret": "whsec_..."}
+```
+
+`events` takes names, `run.*`, `effect.*` or `*`. `GET /webhooks` lists, `DELETE /webhooks/{id}` removes.
+
+Every delivery is a JSON `POST` signed in a `forkbase-signature` header:
+
+```
+forkbase-signature: t=1733140000,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the whsec_ secret>
+```
+
+Check it before trusting a delivery:
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+function verify(body: string, header: string, secret: string) {
+  const { t, v1 } = Object.fromEntries(header.split(",").map((p) => p.split("=")));
+  if (Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;          // older than 5 minutes
+  const want = createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+  return timingSafeEqual(Buffer.from(want), Buffer.from(v1));
+}
+```
+
+A failed delivery (not 2xx) is retried with backoff.
+
+### Side effects that wait for the merge
+
+An agent's world can queue a side effect (an email, a payment call) with the engine's `NOTIFY ON MERGE`. It is sent
+as an `effect.<channel>` event only once the merge lands, never for a run that was held and rejected or discarded.
+`max_effects`, `effects_per_hour` and `review_channels` put effects under policy too.
+
+## Postgres mode details
+
+- The engine attaches to your `public` tables that have a primary key, at the first run.
+- It refreshes its copy from Postgres every `agents.refresh_every_s` (60 s).
+- A merge is written back to Postgres in one transaction, checked against the rows as they are now.
+- A table made later is picked up by attaching again, once no run is open. Runs merged before a re-attach can't be
+  undone.
+- Tables without a primary key are invisible to agents.
+
+## Chronos mode details
+
+- Agents read Forkbase's own tables (`auth`, `storage`, `agents`, `jobs`, `mcp`) masked, and every change to them is
+  held for a person, who Forkbase never stands in for.
+- Merges can be undone for `agents.undo_window` (`"7 days"`).
+- Table triggers and realtime don't see merged rows: react to `run.merged` events instead.
+
+
+---
+<!-- docs/jobs.md -->
+
+# Jobs
+
+`/jobs/v1` runs your code on the server. Deploy a TypeScript, JavaScript or Python **function**, then start **jobs**
+of it: by a call, after a delay, on a schedule, when a table changes, or when an event happens. Failed jobs retry.
+Long jobs keep their progress in **steps** and can **sleep** for days without holding a worker.
+
+Every `/jobs/v1` route except `/self` takes the service key.
+
+## A first function
+
+```ts
+// welcome/index.ts
+import { step, sleep } from "forkbase";
+
+export default async function (payload: { email: string }, ctx) {
+  await step("welcome", () => sendEmail(payload.email, "Welcome!"));   // runs once, even if a later step fails
+  await sleep("a-day", 86_400);                                         // the job leaves its worker until tomorrow
+  await step("tips", () => sendEmail(payload.email, "Three tips"));
+  return { sent: 2 };
+}
+```
+
+```bash
+forkbase deploy ./welcome --env RESEND_KEY=re_xxx --max-attempts 5
+forkbase invoke welcome --payload '{"email": "ada@example.com"}' --wait 30
+```
+
+Python works the same way:
+
+```python
+# nightly.py
+from forkbase import step, sql
+
+def main(payload, ctx):
+    n = step("count", lambda: 42)
+    return {"rows": n}
+```
+
+```bash
+forkbase deploy ./nightly.py --cron "0 3 * * *"
+```
+
+## How a job runs
+
+- **TypeScript and JavaScript** (`.ts .mts .js .mjs .cjs`) run on Node: `node` on `PATH` or `jobs.node_bin`. `.ts`
+  needs Node 22.6 or later (types are stripped, not checked). The entry's default export is called, or its
+  `handler`, with `(payload, ctx)`.
+- **Python** (`.py`) runs on `python3` on `PATH` or `jobs.python_bin`. The entry's `main` is called, or its
+  `handler`, with `(payload, ctx)` (or fewer arguments if it takes fewer). An `async def` works.
+- What the function returns (JSON) is the job's `result`. A throw, a non-zero exit or a timeout fails the attempt.
+- Each attempt is a fresh process in a fresh folder, in its own process group, with a time limit and a memory limit
+  (Node's heap; Python's address space on Linux). Only these variables reach it: the function's own `env`, and:
+
+| Variable | |
+|---|---|
+| `FORKBASE_URL` | this server |
+| `FORKBASE_JOB_ID`, `FORKBASE_ATTEMPT`, `FORKBASE_FUNCTION` | which job, which attempt |
+| `FORKBASE_JOB_TOKEN` | the job's `fbj_` token, for its steps and sleeps |
+| `DATABASE_URL`, `FORKBASE_RUN_ID`, `FORKBASE_RUN_TOKEN` | agent functions only: the job's world |
+
+- The `forkbase` module (`step`, `sleep`, `sql`, `context`, `createClient`) is shipped with every job: import it
+  without installing it.
+- **Dependencies are not installed.** Deploy sends your text files; `node_modules`, virtualenvs and binaries are left
+  out. Use the standard library and `fetch`, or bundle your function into one file first (`esbuild index.ts --bundle
+  --platform=node --format=esm --outfile=dist/index.mjs`).
+- **Not a sandbox.** A function runs as Forkbase's own user, like any code you deploy yourself. Don't run code you
+  don't trust.
+
+## Functions
+
+`POST /jobs/v1/functions` deploys. Deploying a name again makes a new version; jobs keep the version they started on.
+
+| Field | Default | |
+|---|---|---|
+| `name` | | letters, digits, `_`, `-` |
+| `files` | | `{"index.ts": "...", "lib/util.ts": "..."}` |
+| `source` | | one file's text instead of `files` (with `runtime`: `node` or `python`) |
+| `entry` | `index.ts` / `main.py` | the file that's run |
+| `env` | | `{"NAME": "value"}`; sealed at rest; `null` removes one |
+| `timeout_s` | `jobs.timeout_s` (300) | up to `jobs.max_timeout_s` (3600) |
+| `memory_mb` | `jobs.memory_mb` (512) | 64 to `jobs.max_memory_mb` (4096) |
+| `max_attempts` | `jobs.max_attempts` (3) | 1 to 100 |
+| `concurrency` | 0 (no limit) | most jobs of it at once |
+| `agent` | | run each job as a run of this agent (below) |
+| `propose` | true | agent functions: propose the run when the job ends well |
+| `disabled` | false | stop starting jobs of it |
+
+`GET /functions` lists; `GET /functions/{name}` shows one (variable names, never values); `PATCH` changes settings
+without new files; `DELETE` removes it. `GET /jobs/v1/runtimes` says which runtimes this server found.
+
+## Jobs
+
+```bash
+curl -X POST "$URL/jobs/v1/functions/welcome/invoke?wait=30" -H "authorization: Bearer $SERVICE" \
+  -H "content-type: application/json" -d '{"payload": {"email": "ada@example.com"}}'
+```
+
+| Field | |
+|---|---|
+| `payload` | any JSON |
+| `delay_s` or `run_at` | start later (`run_at` in Unix ms) |
+| `idempotency_key` | a second invoke with the same key returns the first job |
+| `?wait=` | wait up to 60 s for it to end |
+
+| Route | |
+|---|---|
+| `GET /jobs?function=&status=&before=&limit=` | jobs, newest first |
+| `GET /jobs/{id}` | one job: status, result, every attempt with the end of its output, its steps |
+| `POST /jobs/{id}/cancel` | stop it (a running attempt is killed) |
+| `POST /jobs/{id}/retry` | run a failed or canceled job again |
+
+Statuses: `queued` (waiting to start, including a sleeping job), `running`, `succeeded`, `failed`, `canceled`.
+
+**Retries:** a failed attempt is tried again after 10 s, 20 s, 40 s and so on (at most an hour apart) until
+`max_attempts`. **Leases:** a job whose server died goes back in line when its lease runs out, so another server
+picks it up. Up to `jobs.log_bytes` (64 KiB) of each attempt's output is kept, the end of it. Finished jobs are
+deleted after `jobs.keep_days` (30).
+
+## Steps and sleep
+
+- `step(name, fn)` runs `fn` once and records what it returned. When the job retries, the step returns the recorded
+  value without running `fn` again. A step is found by its name, so give each step in a function its own name.
+- `sleep(name, seconds)` ends the attempt and starts the job again after the time, steps kept. A sleep does not use
+  up an attempt and holds no worker.
+
+Both call `/jobs/v1/self` with the job's own token, so the function never needs the database password.
+
+## Schedules
+
+```bash
+curl -X POST $URL/jobs/v1/schedules -H "authorization: Bearer $SERVICE" -H "content-type: application/json" \
+  -d '{"function": "nightly", "cron": "0 3 * * *", "payload": {"full": true}}'
+```
+
+`cron` is in UTC: five fields (`*/5 * * * *`), `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`, or `@every 30m`. Each time
+starts once, however many servers share the database. `PATCH /schedules/{id}` with `{"enabled": false}` pauses,
+`POST /schedules/{id}/run` runs it now, `DELETE` removes it.
+
+## Triggers
+
+**On a table's changes:**
+
+```json
+{"function": "on_signup", "table": "public.profiles", "ops": ["insert"]}
+```
+
+The job's payload is shaped like Supabase's database webhooks:
+
+```json
+{"type": "INSERT", "schema": "public", "table": "profiles", "at": 1733140000000,
+ "record": {...}, "old_record": null, "too_big": false}
+```
+
+**On an event:**
+
+```json
+{"function": "page_oncall", "event": "run.held"}
+```
+
+`event`: `run.held`, `run.merged`, any [agent event](agents.md#webhooks-and-events), `run.*`, `job.failed`,
+`job.succeeded`, `effect.<channel>`, `effect.*` or `*`. The payload is `{"id", "type", "run", "data", "created_at"}`.
+
+`PATCH /triggers/{id}` with `{"enabled": false}` pauses one; `DELETE` removes it. Jobs started by events stop three
+triggers deep, so a trigger can't start jobs forever.
+
+In chronos mode a table trigger doesn't see rows an agent's merge wrote (the engine merges without running
+triggers); use a `run.merged` event trigger for those.
+
+## Agent functions
+
+Deploy with `agent` set and every job runs as a run of that agent:
+
+- `DATABASE_URL` is the job's own world, and `sql(query, params)` from `forkbase` runs there.
+- When the job ends well, the run is proposed, so the agent's merge policy decides. A held run still counts as a
+  succeeded job; a conflict fails the job.
+- A failed or canceled job discards its world.
+- A world lives `agents.run_ttl_s`. A job whose world expires while it sleeps, after steps ran in it, fails rather
+  than go on in a new world.
+
+```ts
+import { sql } from "forkbase";
+export default async function () {
+  await sql("update carts set closed = true where updated_at < now() - interval '30 days'");
+}
+```
+
+```bash
+forkbase deploy ./close-carts.ts --agent cleanup --cron "@daily"
+```
+
+## Servers and workers
+
+`[jobs]` in `forkbase.toml`: `enabled` (does this server run jobs), `workers` (how many at once, default 4),
+`node_bin`, `python_bin`, the limits above, `log_bytes`, `keep_days`. A server without a runtime leaves those jobs to
+one that has it; a server with `enabled = false` takes functions and jobs over the API but runs none.
+
+
+---
+<!-- docs/mcp.md -->
+
+# MCP
+
+`POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server. It lets an AI client (Claude Code,
+Claude Desktop, Cursor, Codex, your own agent) work in your data **as one agent**: every change goes through a run,
+and that agent's merge policy decides what reaches the data.
+
+Transport: Streamable HTTP, stateless, protocol `2025-06-18` and earlier. No server-sent stream (`GET /mcp` answers
+405).
+
+## Connect a client
+
+```bash
+claude mcp add --transport http forkbase https://api.myapp.com/mcp
+```
+
+Cursor, `.cursor/mcp.json`:
+
+```json
+{ "mcpServers": { "forkbase": { "url": "https://api.myapp.com/mcp" } } }
+```
+
+Codex, `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.forkbase]
+url = "https://api.myapp.com/mcp"
+```
+
+The first call answers 401. The client finds Forkbase's OAuth server from it, registers itself, and opens a browser
+at `/oauth/authorize`. You land on the dashboard's consent page (sign in with the service key if you aren't), pick
+**which agent** the client works as and whether it may run **jobs**, and approve.
+
+Clients without OAuth: send an agent's `fba_` token as `Authorization: Bearer fba_...`. The service key is never
+accepted as an MCP token.
+
+## Tools
+
+| Tool | Arguments | |
+|---|---|---|
+| `describe_schema` | | tables, columns, types, primary and foreign keys |
+| `start_run` | `intent`, `ttl_seconds?` | a new run (a private world) |
+| `run_sql` | `run`, `sql`, `params?` | one statement in the run's world |
+| `run_changes` | `run`, `limit?` | the rows the run changed (default 200 per table) |
+| `propose_run` | `run` | `merged`, `held` (with `reasons`) or `conflict` |
+| `discard_run` | `run` | throw an open run away |
+| `list_runs` | `status?`, `limit?` | this agent's runs |
+| `get_run` | `run` | one run: status, intent, policy, outcome |
+
+With the `jobs` scope, also:
+
+| Tool | Arguments | |
+|---|---|---|
+| `list_functions` | | the functions deployed with this agent |
+| `invoke_function` | `name`, `payload?`, `idempotency_key?`, `wait_s?` | start a job (wait up to 60 s) |
+| `get_job` | `id` | status, result, attempts, steps |
+| `list_jobs` | `function`, `status?`, `limit?` | a function's jobs |
+
+Nothing over MCP approves, rejects or undoes. A held proposal comes back as `{"status": "held", "reasons": [...]}`
+for a person to review in the dashboard.
+
+## OAuth 2.1
+
+| Route | |
+|---|---|
+| `GET /.well-known/oauth-protected-resource[/mcp]` | where the authorization server is |
+| `GET /.well-known/oauth-authorization-server` | its metadata |
+| `POST /oauth/register` | dynamic client registration (open; public clients) |
+| `GET /oauth/authorize` | starts sign-in; sends you to the consent page |
+| `POST /oauth/token` | `authorization_code` (PKCE S256 only) and `refresh_token` grants |
+| `POST /oauth/revoke` | revoke a token |
+| `GET /oauth/grants`, `DELETE /oauth/grants/{id}` | service key: connected apps, and disconnect one |
+
+- Scopes: `agent` (the run tools), `jobs` (the job tools), `offline_access` (a refresh token).
+- Access tokens (`fbm_`) last an hour. Refresh tokens (`fbmr_`, with `offline_access`) last 30 days and rotate on use.
+- A reused authorization code, or a refresh token replayed after it was spent, ends the whole grant.
+- Redirect URIs: `https://`, `http://` on localhost, or an app's own scheme.
+- The dashboard's **Agents, Connected apps** lists grants and disconnects them.
+
+## The agent skill
+
+The **forkbase-agent** skill teaches an agent the run, check, propose, stop-when-held loop. Install the whole pack
+with `curl -fsSL <your forkbase>/skills/install.sh | sh` (see [Skills](skills.md)), so the client works well with the
+tools above.
+
+
+---
+<!-- docs/sdks.md -->
+
+# SDKs
+
+Two kinds of client work with Forkbase:
+
+- **supabase-js / supabase-py** for tables, auth, storage and realtime. Forkbase speaks their APIs; point them at
+  your Forkbase URL and anon key.
+- **`forkbase`** (TypeScript and Python) for what Supabase's clients don't cover: agents' runs and jobs. No
+  dependencies.
+
+```bash
+npm i forkbase          # Node 18+, browsers, Deno, Bun
+pip install forkbase    # Python 3.9+, standard library only
+```
+
+> The packages are published with Forkbase's first release. Until then install from a checkout:
+> `npm i ./sdk/typescript` or `pip install ./sdk/python`.
+
+## TypeScript
+
+```ts
+import { createClient } from "forkbase";
+
+const fb = createClient("https://api.myapp.com", process.env.FORKBASE_AGENT_TOKEN!);
+
+// the usual shape: a block that runs in a world, then proposes
+const { outcome, result } = await fb.agents.withRun("close stale carts", async (run) => {
+  const r = await run.sql("update carts set closed = true where updated_at < now() - interval '30 days' returning id");
+  return r.rows.length;
+});
+if (outcome.status === "held") console.log("waiting for a person:", outcome.reasons);
+```
+
+`withRun` proposes when the block returns and discards the run when it throws. `propose()` never throws for
+`merged`, `held` or `conflict`: read `outcome.status`.
+
+### `createClient(url, key, { fetch?, headers? })`
+
+`key` is an agent token (`fba_`), a run token (`fbr_`) or the service key. What you can call depends on it; see
+[Agents, who may call what](agents.md#who-may-call-what).
+
+### `fb.agents`
+
+| Method | Key | |
+|---|---|---|
+| `run(intent, opts?)` | agent, service | a `Run` |
+| `withRun(intent, fn, opts?)` | agent, service | `{ run, result, outcome }` |
+| `get(id)` | any | a `Run` |
+| `listRuns({ status?, limit? })` | agent, service | |
+| `create(name, { policy? })` | service | a new agent, with its `token` |
+| `list()` | service | |
+| `approve(id)`, `reject(id, reason?)`, `undo(id, { skipChanged? })` | service | |
+
+`opts`: `agent` (service key: whose run), `ttlSeconds`, `meta`, `policy`, `actAs` (a signed-in person's access
+token: RLS judges the run as theirs).
+
+### `Run`
+
+`id`, `status`, `token`, `databaseUrl`, `data`, and:
+
+| Method | |
+|---|---|
+| `sql(query, params?)` | `{ columns, rows }` |
+| `changes({ limit? })` | the rows it changed |
+| `propose()` | `{ status: "merged" \| "held" \| "conflict", reasons? }` |
+| `discard()` | |
+| `refresh()` | reload its status |
+
+`databaseUrl` works with any Postgres driver or ORM (`pg`, Drizzle, Prisma).
+
+### `fb.jobs` (service key)
+
+| Method | |
+|---|---|
+| `deploy({ name, files \| source, entry?, env?, timeout_s?, memory_mb?, max_attempts?, concurrency?, agent? })` | |
+| `functions()` | |
+| `invoke(name, payload?, { wait?, delayS?, runAt?, idempotencyKey? })` | |
+| `get(id)`, `list({ fn?, status?, before?, limit? })` | |
+| `cancel(id)`, `retry(id)` | |
+| `schedule(fn, cron, payload?)` | |
+
+### Everything else
+
+`fb.request(method, path, body?)` calls any route. `await fb.supabase()` returns a supabase-js client for the same
+server (install `@supabase/supabase-js`).
+
+Errors throw `ForkbaseError` with `status`, `code` and `body`.
+
+### Inside a job
+
+```ts
+import { step, sleep, sql, context } from "forkbase";
+```
+
+| | |
+|---|---|
+| `step(name, fn)` | run once, remembered across retries |
+| `sleep(name, seconds)` | pause the job without holding a worker |
+| `sql(query, params?)` | agent functions: SQL in the job's world |
+| `context()` | `{ payload, job: { id, attempt, function }, run, url, step, sleep, sql }` |
+
+The job runtime ships this module; functions import it without installing it. See [Jobs](jobs.md).
+
+## Python
+
+```python
+from forkbase import create_client
+
+fb = create_client("https://api.myapp.com", agent_token)
+
+scope = fb.agents.with_run("close stale carts")
+with scope as run:
+    run.sql("update carts set closed = true where updated_at < now() - interval '30 days'")
+print(scope.outcome)   # {"status": "merged" | "held" | "conflict", ...}; an exception in the block discards the run
+```
+
+The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, meta=, act_as=, policy=)`,
+`with_run`, `get`, `list_runs`, `create`, `list`, `approve`, `reject`, `undo(run_id, skip_changed=False)`;
+`fb.jobs.deploy(**fn)`, `functions`, `invoke(name, payload, delay_s=, run_at=, idempotency_key=, wait=)`, `get`,
+`list`, `cancel`, `retry`, `schedule`; `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
+`ForkbaseError` (`status`, `code`, `body`).
+
+Inside a job: `from forkbase import step, sleep, sql, context`.
+
+## supabase-js
+
+```ts
+import { createClient } from "@supabase/supabase-js";
+const supabase = createClient("https://api.myapp.com", ANON_KEY, { auth: { flowType: "pkce" } });
+
+await supabase.auth.signInWithPassword({ email, password });
+await supabase.from("notes").insert({ body: "hi" });
+await supabase.storage.from("avatars").upload("me.png", file);
+supabase.channel("notes").on("postgres_changes", { event: "*", schema: "public", table: "notes" }, console.log).subscribe();
+```
+
+What works: tables (`from`), auth (passwords, OTP, OAuth with PKCE, sessions), storage, realtime changes and
+broadcast. Not yet: `rpc` (Postgres functions over REST), presence, edge functions (use [Jobs](jobs.md)).
+
+
+---
+<!-- docs/dashboard.md -->
+
+# Dashboard
+
+`/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with the
+`service_role` key (`forkbase keys`). The key stays in that browser tab unless you tick **Remember**.
+
+| Page | What you do there |
+|---|---|
+| **Overview** | tables, users, buckets, runs waiting for review; recent runs; connect a coding agent |
+| **Table editor** | browse, filter, insert and edit rows (through `/rest/v1`) |
+| **SQL editor** | run SQL as the database owner; a result per statement; snippets kept in the browser; ⌘↵ runs |
+| **Auth, Users** | people: make, invite, confirm, disable, sign out, delete |
+| **Storage** | buckets and files: upload, download, signed links |
+| **Agents, Approvals** | the inbox of held runs: intent, reasons, the rows, SQL and counts; approve or reject |
+| **Agents, Runs** | every run and its outcome |
+| **Agents, Worlds** | open worlds; undo a merged run |
+| **Agents, Agents / Policies / Webhooks** | agents and their tokens, the merge policies, webhook endpoints |
+| **Agents, Connected apps** | MCP clients that were granted access; disconnect them |
+| **Jobs** | jobs with their attempts and steps; functions (deploy, run); schedules; triggers |
+| **Logs** | API requests, sign-in events, agent events |
+| **Settings** | API keys, signing keys |
+
+⌘K searches pages and tables.
+
+The OAuth consent page for [MCP](mcp.md) clients is a dashboard page too (`/dashboard/oauth/`).
+
+## `/platform/v1`
+
+What the dashboard calls besides the public APIs. Service key only.
+
+| Route | |
+|---|---|
+| `GET /platform/v1/project` | mode, versions, instance, uptime, counts |
+| `GET /platform/v1/tables` | served tables, columns, primary and foreign keys |
+| `POST /platform/v1/sql` | `{"query": "..."}`: runs as the database owner, up to 1,000 rows a statement, 60 s, on its own connection; errors keep Postgres's code and position |
+| `GET /platform/v1/logs?after=&limit=` | the last 1,000 requests, from memory (paths only, no bodies) |
+
+## Safety
+
+The pages hold no data of their own, send a strict Content-Security-Policy, and call only this origin. Anyone with
+the service key has full control: don't expose `/dashboard` to the internet without a reason, and keep the key out of
+shared machines.
+
+## Building it
+
+From source, build the dashboard before the binary (Node 20+):
+
+```bash
+cd dashboard && npm ci && npm run build && cd ..
+cargo build --profile dist -p forkbase
+```
+
+A binary built without it serves a page saying so. `FORKBASE_DASHBOARD_OUT` points the build at another export
+folder.
+
+
+---
+<!-- docs/configuration.md -->
+
+# Configuration
+
+Forkbase reads `forkbase.toml` (made by `forkbase init`; another file with `--config` or `FORKBASE_CONFIG`), then
+`FORKBASE_*` variables over it. **A variable always wins**, so a container can be set up with variables alone and no
+file. Relative paths in the file are relative to the file's folder. Unknown keys are an error, so a typo never goes
+unnoticed.
+
+Keep secrets (database URL with a password, SMTP password, OAuth client secrets, S3 keys, the Slack URL) in
+variables, not the file. `forkbase init` writes the file readable by its owner only.
+
+## Top level
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `data` | `FORKBASE_DATA` | `.forkbase` | the data folder: secrets, the engine's database, local storage |
+
+## `[server]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `listen` | `FORKBASE_LISTEN` | `127.0.0.1:8000` | address and port. Use `0.0.0.0:8000` in a container |
+
+## `[database]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `mode` | `FORKBASE_DB` | `postgres` | `postgres` or `chronos` |
+| `url` | `FORKBASE_DATABASE_URL` | | postgres mode only: `postgres://` or `postgresql://`. Required there, refused in chronos mode |
+| | `FORKBASE_DATABASE_URL_FILE` | | read the URL from a file (Docker secrets) |
+| `pool_size` | `FORKBASE_POOL_SIZE` | `16` | connections to the database |
+
+## `[chronos]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `bin` | `FORKBASE_CHRONOS_BIN` | next to `forkbase`, then `PATH` | the engine program |
+| `pg_listen` | `FORKBASE_CHRONOS_PG_LISTEN` | `127.0.0.1:54329` | chronos mode: where apps reach the database |
+
+## `[auth]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `external_url` | `FORKBASE_EXTERNAL_URL` | `http://<listen>` | where this server is reached from outside; tokens name it, links point at it. **Set it in production** |
+| `site_url` | `FORKBASE_SITE_URL` | | your app; where people return after links and social sign-in |
+| `redirect_urls` | `FORKBASE_REDIRECT_URLS` (commas) | `[]` | other allowed `redirect_to` targets (a URL allows the paths under it) |
+| `origins` | `FORKBASE_ORIGINS` (commas) | `[]` | extra browser origins for CORS; `site_url`'s is always allowed |
+| `signups` | `FORKBASE_SIGNUPS` | `true` | anyone may sign up (false: only people an admin makes or invites) |
+| `passwords` | `FORKBASE_PASSWORDS` | `true` | email and password sign-in |
+| `magic_links` | `FORKBASE_MAGIC_LINKS` | `true` | emailed links and codes |
+| `require_verified` | `FORKBASE_REQUIRE_VERIFIED` | `false` | password sign-in waits for a verified address |
+| `access_ttl_s` | `FORKBASE_ACCESS_TTL_S` | `3600` | 60 to 604800 |
+
+### `[auth.email]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `mode` | `FORKBASE_MAIL` | `log` | `log`, `smtp`, `file` or `off` |
+| `from` | `FORKBASE_MAIL_FROM` | `Forkbase <noreply@localhost>` | |
+| `smtp_host` | `FORKBASE_SMTP_HOST` | | required for `smtp` |
+| `smtp_port` | `FORKBASE_SMTP_PORT` | `587` | |
+| `smtp_user` | `FORKBASE_SMTP_USER` | | |
+| `smtp_password` | `FORKBASE_SMTP_PASSWORD` | | |
+| `smtp_tls` | `FORKBASE_SMTP_TLS` | `starttls` | `starttls`, `tls` (port 465) or `none` (a relay on this machine) |
+| `file` | `FORKBASE_MAIL_FILE` | | required for `file`; relative to the data folder |
+
+### `[auth.google]`, `[auth.github]`
+
+| Key | Variable | |
+|---|---|---|
+| `client_id` | `FORKBASE_GOOGLE_CLIENT_ID`, `FORKBASE_GITHUB_CLIENT_ID` | |
+| `client_secret` | `FORKBASE_GOOGLE_CLIENT_SECRET`, `FORKBASE_GITHUB_CLIENT_SECRET` | |
+| `auth_url`, `token_url`, `api_url` | | override the provider's endpoints (tests, compatible providers) |
+
+A provider is on when it has both an id and a secret.
+
+## `[rest]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `schemas` | `FORKBASE_REST_SCHEMAS` (commas) | `["public"]` | schemas served; the first is the default. Forkbase's own and system schemas are refused |
+| `max_rows` | `FORKBASE_MAX_ROWS` | `1000` | most rows one read returns |
+
+## `[realtime]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `tables` | `FORKBASE_REALTIME_TABLES` (commas) | `[]` | tables whose changes are sent: `schema.table` or `table` |
+
+## `[storage]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `backend` | `FORKBASE_STORAGE_BACKEND` | `local` | `local` or `s3` |
+| `path` | `FORKBASE_STORAGE_PATH` | `storage` (in the data folder) | local backend's folder |
+| `file_size_limit` | `FORKBASE_FILE_SIZE_LIMIT` | `52428800` (50 MiB) | bytes |
+| `s3_bucket` | `FORKBASE_S3_BUCKET` | | required for `s3` |
+| `s3_region` | `FORKBASE_S3_REGION` | `AWS_REGION`, then `us-east-1` | |
+| `s3_endpoint` | `FORKBASE_S3_ENDPOINT` | | for S3-compatible services (path-style requests) |
+| `s3_access_key_id` | `FORKBASE_S3_ACCESS_KEY_ID` | `AWS_ACCESS_KEY_ID` or the machine's role | |
+| `s3_secret_access_key` | `FORKBASE_S3_SECRET_ACCESS_KEY` | `AWS_SECRET_ACCESS_KEY` | |
+
+## `[agents]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `policies` | `FORKBASE_POLICIES` | `policies` (beside the file) | folder of `<name>.toml` merge policies |
+| `default_policy` | `FORKBASE_DEFAULT_POLICY` | `forkbase_default` | policy for agents that name none |
+| `run_ttl_s` | `FORKBASE_RUN_TTL_S` | `3600` | how long a run may work (at least 10) |
+| `hold_ttl_s` | `FORKBASE_HOLD_TTL_S` | `604800` | how long a held run waits for a person (at least 60) |
+| `refresh_every_s` | `FORKBASE_REFRESH_EVERY_S` | `60` | postgres mode: how often the engine's copy takes Postgres's rows |
+| `undo_window` | `FORKBASE_UNDO_WINDOW` | `7 days` | chronos mode: how far back merges can be undone |
+| `slack_webhook_url` | `FORKBASE_SLACK_WEBHOOK_URL` | | `https://` Slack incoming webhook for held runs |
+| `approver_emails` | `FORKBASE_APPROVER_EMAILS` (commas) | `[]` | who is emailed an approval link |
+
+## `[jobs]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `enabled` | `FORKBASE_JOBS` | `true` | this server runs jobs |
+| `workers` | `FORKBASE_JOB_WORKERS` | `4` | jobs at once (1 to 256) |
+| `node_bin` | `FORKBASE_NODE_BIN` | `node` on `PATH` | `.ts` needs Node 22.6+ |
+| `python_bin` | `FORKBASE_PYTHON_BIN` | `python3` on `PATH` | |
+| `timeout_s` | | `300` | a function's default time limit |
+| `max_timeout_s` | | `3600` | the most a function may ask for |
+| `memory_mb` | | `512` | default memory (at least 64) |
+| `max_memory_mb` | | `4096` | the most a function may ask for |
+| `max_attempts` | | `3` | default attempts (1 to 100) |
+| `log_bytes` | | `65536` | output kept per attempt (at least 1024) |
+| `keep_days` | | `30` | finished jobs are deleted after this (0: kept) |
+
+## Other variables
+
+| Variable | |
+|---|---|
+| `FORKBASE_CONFIG` | the configuration file |
+| `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
+| `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |
+
+## A production file
+
+```toml
+data = "/var/lib/forkbase"
+
+[server]
+listen = "127.0.0.1:8000"          # behind a TLS proxy
+
+[database]
+mode = "postgres"                   # url from FORKBASE_DATABASE_URL_FILE
+pool_size = 32
+
+[auth]
+external_url = "https://api.myapp.com"
+site_url = "https://myapp.com"
+redirect_urls = ["https://myapp.com/auth/callback"]
+require_verified = true
+
+[auth.email]
+mode = "smtp"
+from = "My App <noreply@myapp.com>"
+smtp_host = "smtp.postmarkapp.com"  # password from FORKBASE_SMTP_PASSWORD
+
+[storage]
+backend = "s3"
+s3_bucket = "myapp-files"
+s3_region = "eu-west-1"
+
+[agents]
+approver_emails = ["ops@myapp.com"] # Slack URL from FORKBASE_SLACK_WEBHOOK_URL
+
+[jobs]
+workers = 8
+```
+
+
+---
+<!-- docs/cli.md -->
+
+# CLI
+
+```
+forkbase [--config forkbase.toml] <command>
+```
+
+`--config` (or `FORKBASE_CONFIG`) names the configuration file for every command. Logs go to stderr; `FORKBASE_LOG`
+sets their level.
+
+## `forkbase init`
+
+Writes a new `forkbase.toml` and makes the data folder's secrets.
+
+| Flag | |
+|---|---|
+| `--db postgres\|chronos` | the database mode (default `postgres`) |
+| `--database-url <url>` | postgres mode: your database (or set `FORKBASE_DATABASE_URL` later) |
+| `--force` | overwrite an existing file |
+
+## `forkbase start`
+
+Runs the migrations, starts the engine when needed, applies the merge policies, writes the API keys to the data
+folder and serves. Stops cleanly on Ctrl-C or `SIGTERM`.
+
+## `forkbase migrate`
+
+Sets up or updates Forkbase's schemas in the database, then exits. `start` does this too; use `migrate` in a deploy
+step that runs before the servers.
+
+## `forkbase keys`
+
+Prints the API keys written at the last start, as JSON: `{"anon": "...", "service_role": "..."}`.
+
+## `forkbase status`
+
+`GET /health` on a running server; exits non-zero unless it's healthy.
+
+| Flag | |
+|---|---|
+| `--url` | the server (`FORKBASE_URL`; default `http://127.0.0.1:8000`) |
+
+## `forkbase deploy <path>`
+
+Deploys a function to a running server: one `.ts`, `.js`, `.mjs` or `.py` file, or a folder (text files only;
+`node_modules`, `.git`, `__pycache__`, `target`, `dist`, `venv` and dotfiles are left out). Each deploy is a new
+version.
+
+| Flag | |
+|---|---|
+| `--name` | the function's name (default: the file's or folder's name) |
+| `--entry` | the file that's run, in a folder |
+| `--agent` | each job works in a world of this agent and proposes when it ends well |
+| `--cron "<expr>"` | also schedule it (UTC): `"*/5 * * * *"`, `@daily`, `@every 10m` |
+| `--timeout-s`, `--memory-mb`, `--max-attempts` | limits |
+| `--env NAME=value` | a variable for its processes (repeat it) |
+| `--url`, `--service-key` | the server and key (`FORKBASE_URL`, `FORKBASE_SERVICE_KEY`; default: `server.listen` and the keys file in the data folder) |
+
+## `forkbase invoke <name>`
+
+Starts a job and prints it. Exits non-zero if the job failed.
+
+| Flag | |
+|---|---|
+| `--payload '<json>'` | the job's input (default `null`) |
+| `--wait <s>` | wait up to this long for it to end (default 30, at most 60) |
+| `--url`, `--service-key` | as for `deploy` |
+
+## `forkbase --version`, `forkbase help`
+
+
+---
+<!-- docs/http-reference.md -->
+
+# HTTP reference
+
+Every route Forkbase serves. Keys: **A** anon key, **U** a signed-in person's token, **S** service key, **G** agent
+token `fba_`, **R** run token `fbr_`, **J** job token `fbj_`, **M** MCP token `fbm_`, **—** none.
+
+Send the API key as `apikey: <key>`; send tokens (and the service key, outside `/rest`, `/auth`, `/storage`) as
+`Authorization: Bearer <token>`. Bodies are JSON unless said.
+
+## Server
+
+| Method | Path | Key | |
+|---|---|---|---|
+| GET | `/` | — | name, version, mode, API prefixes |
+| GET | `/health` | — | 200 ok, 503 degraded |
+| GET | `/metrics` | — | Prometheus text |
+| GET | `/skills/index.json` | — | the skill pack: skills and their files |
+| GET | `/skills/{skill}/{path}` | — | one file of the pack |
+| GET | `/skills/install.sh` | — | downloads the pack into `.claude/skills` (or `sh -s -- <folder>`) |
+| GET | `/skill/SKILL.md`, `/skill/setup.md` | — | the forkbase-agent and forkbase-setup skills |
+| GET | `/llms.txt`, `/llms-full.txt` | — | these docs for language models |
+| GET | `/dashboard/...` | — | the dashboard's pages |
+
+## `/auth/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| GET | `/settings` | A |
+| POST | `/signup` | A |
+| POST | `/token?grant_type=password\|refresh_token\|email_code\|pkce` | A |
+| POST | `/otp` | A |
+| GET, POST | `/verify` | — (from an emailed link) |
+| GET | `/authorize?provider=` | — |
+| GET | `/callback/{provider}` | — (from the provider) |
+| POST | `/recover`, `/reset`, `/resend` | A |
+| GET, PUT | `/user` | U |
+| POST | `/logout?scope=` | U |
+| GET | `/.well-known/jwks.json` | — |
+| GET, POST | `/admin/users` | S |
+| GET, PUT, DELETE | `/admin/users/{id}` | S |
+| GET | `/admin/users/{id}/sessions` | S |
+| POST | `/admin/users/{id}/logout` | S |
+| POST | `/admin/invite` | S |
+| GET | `/admin/events` | S |
+| GET | `/admin/keys` | S |
+| POST | `/admin/keys/rotate`, `/admin/keys/{kid}/retire` | S |
+
+## `/rest/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| GET | `/` | A, U, S |
+| GET, POST, PATCH, DELETE | `/{table}` | A, U, S (as RLS allows) |
+
+## `/realtime/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| GET (WebSocket) | `/websocket?apikey=&vsn=1.0.0` | A, U, S |
+| GET, POST | `/tables` | S |
+| DELETE | `/tables/{schema.table}` | S |
+
+## `/storage/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| GET, POST | `/bucket` | A, U, S (as RLS allows) |
+| GET, PUT, DELETE | `/bucket/{id}` | ditto |
+| POST | `/bucket/{id}/empty` | ditto |
+| POST, PUT, GET, DELETE | `/object/{bucket}/{path}` | ditto |
+| DELETE | `/object/{bucket}` | ditto |
+| GET | `/object/authenticated/{bucket}/{path}` | ditto |
+| GET | `/object/public/{bucket}/{path}`, `/object/info/public/{bucket}/{path}` | — (public buckets) |
+| GET | `/object/info/{bucket}/{path}`, `/object/info/authenticated/{bucket}/{path}` | A, U, S |
+| POST | `/object/list/{bucket}` | A, U, S |
+| POST | `/object/move`, `/object/copy` | A, U, S |
+| POST | `/object/sign/{bucket}`, `/object/sign/{bucket}/{path}` | A, U, S |
+| GET | `/object/sign/{bucket}/{path}?token=` | — (a signed URL) |
+| POST | `/object/upload/sign/{bucket}/{path}` | A, U, S |
+| PUT | `/object/upload/sign/{bucket}/{path}?token=` | — (a signed upload URL) |
+
+## `/agents/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| POST, GET | `/agents` | S |
+| DELETE | `/agents/{name}` | S |
+| POST | `/runs` | S, G |
+| GET | `/runs` | S, G |
+| GET | `/runs/{id}` | S, G, R |
+| POST | `/runs/{id}/sql` | S, G, R |
+| GET | `/runs/{id}/changes?view=rows\|summary\|sql&limit=` | S, G, R |
+| POST | `/runs/{id}/propose`, `/runs/{id}/discard` | S, G, R |
+| POST | `/runs/{id}/approve`, `/runs/{id}/reject`, `/runs/{id}/undo` | S |
+| GET, POST | `/approvals/{token}` | — (a signed approval link) |
+| POST, GET | `/webhooks` | S |
+| DELETE | `/webhooks/{id}` | S |
+| GET | `/events` | S |
+| GET | `/policies` | S |
+
+## `/jobs/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| GET | `/runtimes` | S |
+| POST, GET | `/functions` | S |
+| GET, PATCH, DELETE | `/functions/{name}` | S |
+| POST | `/functions/{name}/invoke?wait=` | S |
+| GET | `/jobs?function=&status=&before=&limit=` | S |
+| GET | `/jobs/{id}` | S |
+| POST | `/jobs/{id}/cancel`, `/jobs/{id}/retry` | S |
+| POST, GET | `/schedules` | S |
+| GET, PATCH, DELETE | `/schedules/{id}` | S |
+| POST | `/schedules/{id}/run` | S |
+| POST, GET | `/triggers` | S |
+| PATCH, DELETE | `/triggers/{id}` | S |
+| GET | `/self` | J |
+| GET, PUT | `/self/steps/{name}` | J |
+
+## MCP and OAuth
+
+| Method | Path | Key |
+|---|---|---|
+| POST | `/mcp` | M, G |
+| GET | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` | — |
+| GET | `/.well-known/oauth-authorization-server` | — |
+| POST | `/oauth/register`, `/oauth/token`, `/oauth/revoke` | — |
+| GET | `/oauth/authorize` | — |
+| GET | `/oauth/request`, POST `/oauth/consent` | S (the consent page) |
+| GET | `/oauth/grants` | S |
+| DELETE | `/oauth/grants/{id}` | S |
+
+## `/platform/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| GET | `/project`, `/tables`, `/logs` | S |
+| POST | `/sql` | S |
+
+## Errors
+
+| Where | Shape |
+|---|---|
+| `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
+| `/auth/v1` | `{"error", "message"}` |
+| `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
+| `/agents/v1`, `/jobs/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
+| `/mcp` | JSON-RPC errors; a tool's failure is a result with `isError: true` |
+
+| HTTP | Means |
+|---|---|
+| 400 | the request is wrong; `message` says how |
+| 401 | no key or token, or it's invalid or expired |
+| 403 | the key is valid but may not do this (e.g. needs the service key) |
+| 404 | no such thing |
+| 409 | a conflict: a run's rows changed, a run isn't in the state the call needs |
+| 429 | too many sign-in attempts or emails |
+| 503 | the database or the engine isn't answering |
+
+
+---
+<!-- docs/self-hosting.md -->
+
+# Self-hosting
+
+Forkbase is free to self-host under [FSL-1.1-ALv2](../LICENSE): use it for your own apps and your company's; each
+version becomes Apache-2.0 two years after its release. What the licence doesn't allow is offering Forkbase itself as
+a competing hosted service.
+
+## What you need
+
+- A Linux or macOS machine. 1 vCPU and 1 GB of RAM run a small app; agents' worlds and jobs want more.
+- **postgres mode**: Postgres 16 or later, anywhere Forkbase can reach. **chronos mode**: nothing else.
+- The Chronos engine for agents (bundled in the Docker image).
+- Node 22.6+ and/or Python 3 on the machine if you run [jobs](jobs.md).
+- A TLS proxy (Caddy, nginx, a load balancer) in front. Forkbase serves plain HTTP.
+
+## Docker
+
+The image holds `forkbase` and the engine, runs as a non-root user, keeps its state in `/data`, and listens on
+`0.0.0.0:8000`.
+
+```bash
+docker build -f deploy/Dockerfile -t forkbase .
+```
+
+Over your own Postgres:
+
+```bash
+POSTGRES_PASSWORD=$(openssl rand -hex 16) docker compose -f deploy/docker-compose.postgres.yml up -d
+curl http://127.0.0.1:8000/health
+docker compose -f deploy/docker-compose.postgres.yml exec forkbase forkbase keys
+```
+
+On the engine alone:
+
+```bash
+docker compose -f deploy/docker-compose.chronos.yml up -d
+```
+
+Both compose files publish port 8000 on the host's loopback only. Configure with `FORKBASE_*` variables (see
+[Configuration](configuration.md)).
+
+## A TLS proxy
+
+Caddy, which gets the certificate itself:
+
+```
+api.myapp.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+WebSockets (`/realtime/v1/websocket`) pass through as is. With nginx, forward `Upgrade` and `Connection` headers, and
+set `X-Forwarded-For` so sign-in throttling sees real addresses.
+
+Then set `auth.external_url` to `https://api.myapp.com`: tokens name it, and emailed links and OAuth point at it.
+
+## systemd
+
+```ini
+# /etc/systemd/system/forkbase.service
+[Unit]
+After=network-online.target
+
+[Service]
+User=forkbase
+WorkingDirectory=/etc/forkbase
+Environment=FORKBASE_DATABASE_URL_FILE=/etc/forkbase/database-url
+EnvironmentFile=-/etc/forkbase/env
+ExecStart=/usr/local/bin/forkbase start
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## Production checklist
+
+- [ ] `auth.external_url` and `auth.site_url` set to `https://` addresses.
+- [ ] Email is `smtp` (the default `log` writes sign-in links to the log).
+- [ ] Secrets in variables or files readable by Forkbase's user only, not in `forkbase.toml`.
+- [ ] The data folder is backed up. Its `secrets.json` signs the API keys and sessions and holds the engine's tokens;
+      without it the old keys stop working.
+- [ ] The service key is only on your servers. Rotate signing keys if it ever leaks (`/auth/v1/admin/keys/rotate`).
+- [ ] RLS is on for every table people reach with the anon key.
+- [ ] Every agent has a merge policy you wrote; approvers get Slack or email.
+- [ ] `/metrics` is scraped and `/health` is checked.
+- [ ] Jobs run only code you trust.
+
+## Several servers
+
+Several Forkbase servers can share one database for more throughput or availability. Schedules fire once, jobs are
+leased (a dead server's jobs go back in line), and realtime changes reach every server through `LISTEN`/`NOTIFY`. Give
+them the same `secrets.json` (copy it from the first server's data folder): it holds the key the API keys and sessions
+are signed with.
+
+## Backups
+
+- **postgres mode**: back up your Postgres as you do now (it holds your data and Forkbase's state), plus the data
+  folder.
+- **chronos mode**: stop Forkbase and copy the data folder, or back up with the engine's tools.
+- **storage**: the local folder or your S3 bucket.
+
+## Upgrades
+
+Replace the binary (or image) and restart. Migrations run at start, are append-only, and never drop your data. Run
+`forkbase migrate` first if several servers share the database.
+
+## Monitoring
+
+- `GET /health`: 200 when the database (and the engine) answer, 503 otherwise. The body has `status`, `version`,
+  `mode`, `uptime_s`, `database` (pool) and `engine`.
+- `GET /metrics`: Prometheus text.
+- Logs on stderr; `FORKBASE_LOG=debug` for more.
+
+
+---
+<!-- docs/troubleshooting.md -->
+
+# Troubleshooting
+
+## Starting
+
+**`postgres mode needs the database's URL`**: set `database.url` in `forkbase.toml` or `FORKBASE_DATABASE_URL`, or
+run `forkbase init --db chronos` to use the engine instead.
+
+**`chronos mode runs its own database: remove database.url`**: a URL is set (often `FORKBASE_DATABASE_URL` left in
+the shell) while the mode is `chronos`. Unset it.
+
+**`agents are off: ...` in the log** (postgres mode): the engine wasn't found. Install `chronos` on `PATH` or set
+`FORKBASE_CHRONOS_BIN`, then restart. Everything but agents works meanwhile.
+
+**`listening on 127.0.0.1:8000: Address already in use`**: another process has the port. Set `FORKBASE_LISTEN`.
+
+**`forkbase.toml: unknown field ...`**: a typo in the file. Unknown keys are refused on purpose.
+
+**`forkbase keys` says the file isn't there**: keys are written at start. Start Forkbase once, from the same folder (or
+with the same `--config`).
+
+## Requests
+
+**401 on every request**: send `apikey: <key>`. For `/agents`, `/jobs`, `/platform`, send
+`Authorization: Bearer <key or token>`. Check the key came from this server: keys from another data folder don't
+verify.
+
+**`permission denied for table ...` (42501)**: the table isn't granted to the caller's role. `grant select ... to anon,
+authenticated`, then add RLS policies.
+
+**An empty list where you expected rows**: RLS is on and no policy lets this caller see them. Try the same query with
+the service key; if rows appear, write a policy.
+
+**Sign-in links point at `127.0.0.1`**: set `auth.external_url` to the address people reach.
+
+**No emails arrive**: `auth.email.mode` is `log` by default, which writes them to the server's log. Set up `smtp`.
+
+**CORS errors in the browser**: add your app's origin to `auth.origins`, or set `auth.site_url`.
+
+## Agents
+
+**`propose` keeps answering `held`**: that's the policy working. Read `reasons`, then approve in the dashboard, or
+change `policies/<name>.toml` and restart if the rule is wrong. Don't split a change to slip under a limit.
+
+**409 `conflict`**: rows the run changed were changed in the data after the run started. Start a new run and redo the
+work.
+
+**409 `stale_reads`**: the policy has `check_reads` and rows the run read have changed. Same: a new run.
+
+**A new table isn't visible to agents** (postgres mode): the engine attaches again once no run is open. Make sure the
+table has a primary key and that no run is left open (discard old ones).
+
+**`reattached` when undoing** (postgres mode): the engine attached again after the run merged, so its merge can't be
+undone automatically. Restore the rows by hand from the run's changes.
+
+**Realtime or a table trigger missed an agent's rows** (chronos mode): merges don't run triggers. Use a `run.merged`
+event trigger or webhook.
+
+## Jobs
+
+**`no runtime`, or jobs stay `queued`**: no server with `jobs.enabled` has the runtime. Install Node 22.6+ or Python 3,
+or set `jobs.node_bin` / `jobs.python_bin`. `GET /jobs/v1/runtimes` shows what this server found.
+
+**`Cannot find package ...` / `ModuleNotFoundError`**: dependencies aren't installed. Bundle the function into one file,
+or use the standard library.
+
+**A job fails with a timeout or memory error**: raise `timeout_s` or `memory_mb` on the function (up to the server's
+`max_*`).
+
+## MCP
+
+**The client never opens a browser**: it may not support OAuth. Give it an agent's `fba_` token as a bearer header
+instead.
+
+**`agents are off on this server`**: MCP clients work as an agent, so agents must be on (see above).
+
+## Getting help
+
+Run with `FORKBASE_LOG=debug`, check `GET /health`, and open an issue with the log lines around the error (remove keys
+and passwords first).
+
+
+---
+<!-- docs/skills.md -->
+
+# Skills for coding agents
+
+Forkbase ships its whole manual as **skills**: folders of Markdown a coding agent (Claude Code, Codex, Cursor, any
+agent that reads files) loads when a task needs it. With them installed, an agent knows every API, rule and recipe
+in these docs without searching the web or guessing.
+
+## Install
+
+From the folder of your app:
+
+```bash
+curl -fsSL https://api.myapp.com/skills/install.sh | sh
+```
+
+Use your own Forkbase's address. Every server serves the pack of its own version, so the docs match what runs.
+Another folder: `curl -fsSL <forkbase>/skills/install.sh | sh -s -- ~/.claude/skills` (all your projects in Claude
+Code).
+
+The [setup prompt](agent-setup.md) does this for you, right after Forkbase is reachable.
+
+### Claude Code plugin
+
+The repository is also a Claude Code plugin marketplace:
+
+```bash
+claude plugin marketplace add 2090-labs/forkbase
+claude plugin install forkbase@forkbase
+```
+
+### Codex, Cursor and others
+
+They read `AGENTS.md`. Add this to it after installing:
+
+```markdown
+## Forkbase
+This app's backend is Forkbase. Before changing anything that touches it (tables, auth, storage, realtime, agents,
+jobs), read `.claude/skills/forkbase/SKILL.md` and the reference it points to. Agents that change data follow
+`.claude/skills/forkbase-agent/SKILL.md`.
+```
+
+## What's in the pack
+
+| Skill | For | Files |
+|---|---|---|
+| `forkbase` | building apps on Forkbase | `SKILL.md` (routes each task to a reference, the rules to get right, fast facts) and `references/`: every docs page plus `recipes.md` |
+| `forkbase-agent` | an agent working in the data | `SKILL.md`: run, check, propose, stop when held |
+| `forkbase-setup` | installing Forkbase or connecting an app | `SKILL.md`: one question at a time, keys never in the chat |
+
+`recipes.md` has worked examples: a table with row-level security, Next.js sign-in with PKCE, a server acting as the
+user, uploads to the user's own folder, realtime, an agent with a policy, `actAs`, background jobs with steps and
+sleeps, a nightly agent job, a held-run webhook, MCP, admin review from code, moving from Supabase, deploying to a
+server.
+
+## Routes
+
+| Route | |
+|---|---|
+| `GET /skills/install.sh` | the install script (POSIX `sh` and `curl`) |
+| `GET /skills/index.json` | `{version, base, install, skills: [{name, files}]}` |
+| `GET /skills/{skill}/{path}` | one file, for example `/skills/forkbase/references/auth.md` |
+| `GET /skill/SKILL.md`, `GET /skill/setup.md` | the `forkbase-agent` and `forkbase-setup` skills |
+| `GET /llms.txt`, `GET /llms-full.txt` | a map of the docs, and every page in one file |
+
+None need a key: they're the docs.
+
+## In the repository
+
+`skills/` holds the pack. `skills/forkbase/references/*.md` (all but `recipes.md`) are generated from `docs/` by
+`docs/build-llms.sh`, which also rebuilds `docs/llms-full.txt`; run it after changing a page. The server embeds the
+files when it's built.
+
+
+---
+<!-- skills/forkbase/references/recipes.md -->
+
+# Recipes
+
+End-to-end tasks, each one complete. Variables used throughout:
+
+```bash
+FORKBASE_URL=http://127.0.0.1:8000      # or https://api.myapp.com
+FORKBASE_ANON_KEY=...                   # browsers
+FORKBASE_SERVICE_KEY=...                # servers only
+FORKBASE_AGENT_TOKEN=fba_...            # one agent's process
+```
+
+Run SQL with the dashboard's SQL editor, `psql` on the database URL, or:
+
+```bash
+curl -X POST $FORKBASE_URL/platform/v1/sql -H "authorization: Bearer $FORKBASE_SERVICE_KEY" \
+  -H "content-type: application/json" -d '{"query": "select 1"}'
+```
+
+Keep schema changes as numbered SQL files in the app (`db/001_init.sql`, `db/002_...sql`) so they can be run again on
+another server.
+
+---
+
+## 1. A table each person owns
+
+```sql
+create table todos (
+  id bigint generated always as identity primary key,
+  owner text not null default auth.uid(),       -- auth.uid() is text
+  title text not null,
+  done boolean not null default false,
+  created_at timestamptz not null default now()
+);
+grant select, insert, update, delete on todos to authenticated;
+grant usage on all sequences in schema public to authenticated;
+alter table todos enable row level security;
+create policy own_rows on todos for all to authenticated
+  using (owner = auth.uid()) with check (owner = auth.uid());
+```
+
+Readable by everyone, writable by the owner:
+
+```sql
+grant select on posts to anon, authenticated;
+create policy read_all on posts for select using (true);
+create policy write_own on posts for insert to authenticated with check (author = auth.uid());
+create policy edit_own on posts for update to authenticated using (author = auth.uid());
+```
+
+## 2. Next.js sign-in (App Router)
+
+```bash
+npm i @supabase/supabase-js
+```
+
+```ts
+// lib/forkbase.ts (browser)
+import { createClient } from "@supabase/supabase-js";
+export const db = createClient(process.env.NEXT_PUBLIC_FORKBASE_URL!, process.env.NEXT_PUBLIC_FORKBASE_ANON_KEY!, {
+  auth: { flowType: "pkce" },
+});
+```
+
+```ts
+// sign up / in / out
+await db.auth.signUp({ email, password });
+await db.auth.signInWithPassword({ email, password });
+await db.auth.signInWithOtp({ email, options: { emailRedirectTo: `${location.origin}/auth/callback` } });
+await db.auth.signInWithOAuth({ provider: "github", options: { redirectTo: `${location.origin}/auth/callback` } });
+await db.auth.signOut();
+```
+
+```tsx
+// app/auth/callback/page.tsx: links and social sign-in come back here with ?code=
+"use client";
+import { useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { db } from "@/lib/forkbase";
+export default function Callback() {
+  const code = useSearchParams().get("code");
+  const router = useRouter();
+  useEffect(() => {
+    if (code) db.auth.exchangeCodeForSession(code).then(() => router.replace("/"));
+  }, [code, router]);
+  return null;
+}
+```
+
+`forkbase.toml`:
+
+```toml
+[auth]
+site_url = "http://localhost:3000"
+redirect_urls = ["http://localhost:3000/auth/callback"]
+```
+
+Restart Forkbase. Emails go to Forkbase's log until `[auth.email] mode = "smtp"`.
+
+Only `NEXT_PUBLIC_FORKBASE_URL` and `NEXT_PUBLIC_FORKBASE_ANON_KEY` may be public. The service key goes in a
+server-only variable (`FORKBASE_SERVICE_KEY`) used from route handlers or server actions.
+
+## 3. Server code that acts as the signed-in person
+
+Pass the person's access token, so RLS applies to them:
+
+```ts
+import { createClient } from "@supabase/supabase-js";
+export function dbFor(accessToken: string) {
+  return createClient(process.env.FORKBASE_URL!, process.env.FORKBASE_ANON_KEY!, {
+    global: { headers: { Authorization: `Bearer ${accessToken}` } },
+    auth: { persistSession: false },
+  });
+}
+```
+
+Admin work (bypassing RLS) uses the service key: `createClient(url, serviceKey, { auth: { persistSession: false } })`.
+
+## 4. Uploads to each person's own folder
+
+```bash
+curl -X POST $FORKBASE_URL/storage/v1/bucket -H "apikey: $FORKBASE_SERVICE_KEY" \
+  -H "authorization: Bearer $FORKBASE_SERVICE_KEY" -H "content-type: application/json" \
+  -d '{"id": "avatars", "public": true, "file_size_limit": "2MB", "allowed_mime_types": ["image/*"]}'
+```
+
+```sql
+create policy avatars_own on storage.objects for all to authenticated
+  using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid())
+  with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid());
+```
+
+```ts
+const { data: { user } } = await db.auth.getUser();
+await db.storage.from("avatars").upload(`${user!.id}/me.png`, file, { upsert: true });
+const url = db.storage.from("avatars").getPublicUrl(`${user!.id}/me.png`).data.publicUrl;
+```
+
+Private bucket: leave `public` off and hand out `createSignedUrl(path, 60)`.
+
+## 5. Live updates
+
+```toml
+[realtime]
+tables = ["public.todos"]
+```
+
+```ts
+db.channel("todos")
+  .on("postgres_changes", { event: "*", schema: "public", table: "todos" }, (p) => refresh(p))
+  .subscribe();
+```
+
+Each person gets only rows their RLS lets them select. Re-read the table when the channel reconnects.
+
+## 6. An AI agent that changes data safely
+
+1. A policy, `policies/triage.toml` beside `forkbase.toml` (restart after):
+
+   ```toml
+   tables = ["tickets"]      # may change only tickets
+   max_rows = 25
+   max_deletes = 0
+   review_columns = ["tickets.assignee"]
+   ```
+
+2. The agent, once, with the service key; store the token as `FORKBASE_AGENT_TOKEN`:
+
+   ```bash
+   curl -X POST $FORKBASE_URL/agents/v1/agents -H "authorization: Bearer $FORKBASE_SERVICE_KEY" \
+     -H "content-type: application/json" -d '{"name": "triage", "policy": "triage"}'
+   ```
+
+3. The agent's code:
+
+   ```ts
+   import { createClient } from "forkbase";
+   const fb = createClient(process.env.FORKBASE_URL!, process.env.FORKBASE_AGENT_TOKEN!);
+
+   const { outcome } = await fb.agents.withRun("label new tickets by topic", async (run) => {
+     const { rows } = await run.sql("select id, body from tickets where topic is null limit 25");
+     for (const [id, body] of rows as [number, string][]) {
+       const topic = await classify(body);                     // your LLM call
+       await run.sql("update tickets set topic = $1 where id = $2", [topic, id]);
+     }
+     const changes = await run.changes();                      // what a reviewer will see
+     console.log(JSON.stringify(changes).slice(0, 2000));
+   });
+
+   switch (outcome.status) {
+     case "merged": break;                                     // in the data
+     case "held": notify(`Needs review: ${outcome.reasons}`); break;  // a person decides; don't retry
+     case "conflict": /* rows changed meanwhile: run again later on fresh data */ break;
+   }
+   ```
+
+With an LLM agent framework, give the model tools that call `run.sql` and `run.changes`, and call `propose` yourself
+at the end, or connect it to `/mcp` (recipe 11).
+
+## 7. An agent working for one person
+
+The run sees and writes only what that person may (their RLS):
+
+```ts
+const run = await fb.agents.run("tidy my notes", { actAs: userAccessToken });
+```
+
+## 8. A background job with retries and a delay
+
+```ts
+// functions/onboarding/index.ts
+import { step, sleep } from "forkbase";
+export default async function (payload: { userId: string; email: string }) {
+  await step("welcome", () => send(payload.email, "welcome"));
+  await sleep("wait-3-days", 3 * 86_400);
+  await step("check-in", () => send(payload.email, "how is it going?"));
+}
+async function send(to: string, template: string) {
+  const r = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.RESEND_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: "hi@myapp.com", to, subject: template, text: template }),
+  });
+  if (!r.ok) throw new Error(`resend ${r.status}`);         // throwing retries the job
+}
+```
+
+```bash
+forkbase deploy functions/onboarding --env RESEND_KEY=$RESEND_KEY --max-attempts 5
+```
+
+Start it on sign-up, from a table trigger:
+
+```bash
+curl -X POST $FORKBASE_URL/jobs/v1/triggers -H "authorization: Bearer $FORKBASE_SERVICE_KEY" \
+  -H "content-type: application/json" \
+  -d '{"function": "onboarding", "table": "public.profiles", "ops": ["insert"]}'
+```
+
+The payload is then `{type, schema, table, record, old_record, ...}`: read `payload.record`.
+
+Or from your server: `await fb.jobs.invoke("onboarding", { userId, email })` with the service key.
+
+## 9. A nightly agent job
+
+```ts
+// functions/close-carts/index.ts
+import { sql } from "forkbase";
+export default async function () {
+  const r = await sql("update carts set closed = true where closed = false and updated_at < now() - interval '30 days'");
+  return { rows: r.rows.length };
+}
+```
+
+```bash
+forkbase deploy functions/close-carts --agent cleanup --cron "0 3 * * *"
+```
+
+The job works in a world of `cleanup` and proposes at the end, so `cleanup`'s policy decides.
+
+## 10. Tell your team when a run is held
+
+Simplest: `FORKBASE_SLACK_WEBHOOK_URL=https://hooks.slack.com/...` and/or `[agents] approver_emails = [...]`. Each
+message has an approve/reject link.
+
+Your own endpoint:
+
+```bash
+curl -X POST $FORKBASE_URL/agents/v1/webhooks -H "authorization: Bearer $FORKBASE_SERVICE_KEY" \
+  -H "content-type: application/json" -d '{"url": "https://myapp.com/api/forkbase", "events": ["run.held"]}'
+# keep the returned whsec_ secret as FORKBASE_WEBHOOK_SECRET
+```
+
+```ts
+// app/api/forkbase/route.ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+export async function POST(req: Request) {
+  const body = await req.text();
+  const sig = Object.fromEntries((req.headers.get("forkbase-signature") ?? "").split(",").map((p) => p.split("=")));
+  const want = createHmac("sha256", process.env.FORKBASE_WEBHOOK_SECRET!).update(`${sig.t}.${body}`).digest("hex");
+  const ok = sig.v1 && want.length === sig.v1.length && timingSafeEqual(Buffer.from(want), Buffer.from(sig.v1))
+    && Math.abs(Date.now() / 1000 - Number(sig.t)) < 300;
+  if (!ok) return new Response("bad signature", { status: 401 });
+  const event = JSON.parse(body);
+  // event.type === "run.held": show it in your app, page someone...
+  return new Response("ok");
+}
+```
+
+## 11. Connect an AI client over MCP
+
+```bash
+claude mcp add --transport http forkbase $FORKBASE_URL/mcp
+```
+
+A browser opens Forkbase's consent page; pick the agent the client works as. Its tools: `describe_schema`,
+`start_run`, `run_sql`, `run_changes`, `propose_run`, `discard_run`, `list_runs`, `get_run` (and job tools with the
+`jobs` scope). Install the **forkbase-agent** skill alongside so the client follows the run loop.
+
+## 12. Review held runs from your own admin page
+
+Server side, service key:
+
+```ts
+const fb = createClient(process.env.FORKBASE_URL!, process.env.FORKBASE_SERVICE_KEY!);
+const { runs } = await fb.agents.listRuns({ status: "held" });
+const run = await fb.agents.get(runs[0].id);
+const changes = await fb.request("GET", `/agents/v1/runs/${run.id}/changes`);
+await fb.agents.approve(run.id);            // or reject(run.id, "why"); later undo(run.id)
+```
+
+Put this behind your own admin check: these calls are a person's decision.
+
+## 13. Move an app from Supabase
+
+1. Start Forkbase over a copy of the database (`postgres` mode, `FORKBASE_DATABASE_URL`), or `pg_dump` the `public`
+   schema into it.
+2. Swap `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` for Forkbase's URL and keys. Client code
+   stays the same.
+3. Move users with `POST /auth/v1/admin/users` (service key) or ask them to sign in by emailed link; passwords
+   can't be carried over.
+4. Copy files bucket by bucket (download from Supabase, upload with the service key); recreate storage policies.
+5. Port `rpc` calls to SQL views (served over REST) or jobs; port edge functions to [jobs](jobs.md).
+6. RLS policies that use `auth.uid()` keep working: it returns the user's id as text, so compare with text (cast a
+   `uuid` column: `owner::text = auth.uid()`).
+
+## 14. Put it on a server
+
+See [self-hosting.md](self-hosting.md). Short version: Docker image or the binary under systemd, Caddy in front for
+HTTPS, `auth.external_url = "https://api.myapp.com"`, SMTP for email, secrets in variables, back up the data folder.
+
+
+---
+<!-- skills/forkbase/SKILL.md -->
+
+---
+name: forkbase
+description: Everything a coding agent needs to build on Forkbase, the self-hosted backend for apps where AI agents write data (Supabase-compatible tables over REST, auth, storage, realtime, jobs, plus a fork per agent run, merge policies, human review and undo). Use when writing or changing code, SQL, config or infrastructure for an app that uses Forkbase - a forkbase.toml, FORKBASE_* variables, the `forkbase` CLI or SDK, /rest/v1 /auth/v1 /storage/v1 /agents/v1 /jobs/v1 routes, policies/*.toml, fba_/fbr_/fbj_/fbm_ tokens - or when the user asks how Forkbase does something.
+---
+
+# Forkbase
+
+Forkbase is one binary that gives an app what Supabase gives it (Postgres tables over a PostgREST-style API, sign-in,
+storage, realtime, functions) and adds what agents need: **every agent run works on its own fork of the data, a merge
+policy decides what reaches the real data, a person reviews the rest, and any merge can be undone.** It runs over a
+Postgres 16+ the user has (`postgres` mode) or on the bundled Chronos engine (`chronos` mode). Free to self-host
+under FSL-1.1-ALv2 (never call it open source).
+
+The user's own code (servers, browsers) reads and writes the data directly, as with any Postgres. **Only agents go
+through runs.**
+
+## Where to look
+
+Read the reference for the task before writing code. Don't guess routes, fields or defaults: they're all in here.
+
+| Task | Read |
+|---|---|
+| Install, start, first table, first agent | [references/getting-started.md](references/getting-started.md) |
+| The model: runs, worlds, policies, held, undo, keys, modes | [references/concepts.md](references/concepts.md) |
+| A common task, end to end (Next.js auth, RLS table, uploads, agent, cron job, webhook, Supabase move) | [references/recipes.md](references/recipes.md) |
+| Sign-in, sessions, PKCE, admin, email, Google/GitHub, RLS roles | [references/auth.md](references/auth.md) |
+| `/rest/v1` reads, filters, writes, embedding, errors | [references/rest.md](references/rest.md) |
+| Live table changes, broadcast | [references/realtime.md](references/realtime.md) |
+| Buckets, files, signed URLs, storage policies, S3 | [references/storage.md](references/storage.md) |
+| Agents, runs, propose outcomes, policy rules, approvals, webhooks, events, undo | [references/agents.md](references/agents.md) |
+| Functions, jobs, retries, steps, sleep, schedules, triggers, agent functions | [references/jobs.md](references/jobs.md) |
+| MCP server, its tools, OAuth 2.1, connecting clients | [references/mcp.md](references/mcp.md) |
+| `forkbase` SDK (TS, Python), supabase-js | [references/sdks.md](references/sdks.md) |
+| Dashboard, `/platform/v1` | [references/dashboard.md](references/dashboard.md) |
+| Every `forkbase.toml` key and `FORKBASE_*` variable | [references/configuration.md](references/configuration.md) |
+| CLI: init, start, migrate, keys, status, deploy, invoke | [references/cli.md](references/cli.md) |
+| Every route, its credential, error shapes | [references/http-reference.md](references/http-reference.md) |
+| Docker, TLS proxy, systemd, production checklist, backups | [references/self-hosting.md](references/self-hosting.md) |
+| An error message | [references/troubleshooting.md](references/troubleshooting.md) |
+| Installing these skills elsewhere, the skill routes | [references/skills.md](references/skills.md) |
+
+Other skills in this pack: **forkbase-agent** (doing data work *as* an agent: start a run, change, propose, stop when
+held) and **forkbase-setup** (installing Forkbase or connecting an app to it, one question at a time).
+
+## The ten things to get right
+
+1. **Two keys.** `anon` goes in browsers and phones; `service_role` stays on servers and bypasses RLS. Never put the
+   service key in client code, a `NEXT_PUBLIC_*` variable, a repo, or the chat.
+2. **Every table people reach needs `grant` + RLS + a policy.** A new table is closed to `anon` and `authenticated`
+   until granted. `auth.uid()` returns **text** (the user's id): compare it to a `text` column.
+3. **supabase-js works as is.** `createClient(FORKBASE_URL, ANON_KEY, { auth: { flowType: "pkce" } })`. Use it for
+   tables, auth, storage and realtime. Not supported yet: `rpc`, presence, edge functions (use jobs).
+4. **The `forkbase` SDK is for agents and jobs.** `fb.agents.withRun(intent, fn)` and `fb.jobs.*`. Auth for it is an
+   agent token (`fba_`), a run token (`fbr_`) or the service key.
+5. **Agent writes go through runs.** Start a run, write in its world (`run.sql` or its `database_url`), read
+   `changes`, `propose`. Never give an agent the service key or the main database URL.
+6. **Propose has three outcomes, all normal.** `merged` (200), `held` (202, with `reasons`: a person decides; don't
+   retry, split the change, or loosen the policy), `conflict` (409: start a new run on fresh data). Code must handle
+   all three.
+7. **Policies are files.** `policies/<name>.toml` beside `forkbase.toml`, applied at every start; the file is the
+   whole policy. Agents without one get `forkbase_default` (`max_deletes = 0`). Restart Forkbase after editing.
+8. **Only people approve.** No agent, run, job or MCP token can approve, reject or undo. Don't build a path around
+   that.
+9. **Jobs run your files as given.** No `npm install` / `pip install` on the server: use the standard library and
+   `fetch`, or bundle to one file with esbuild. `.ts` needs Node 22.6+. Not a sandbox: only trusted code.
+10. **Mode differences.** In chronos mode, merged agent rows don't fire table triggers or realtime: use a `run.merged`
+    event trigger or webhook. In postgres mode, agents see only `public` tables with a primary key.
+
+## Fast facts
+
+- Server: `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
+  `service_role`). Dashboard: `/dashboard/` (sign in with the service key).
+- Database URL for apps: the user's Postgres URL (postgres mode) or `postgres://127.0.0.1:54329/main` (chronos mode).
+- Headers: `apikey: <key>` on `/rest`, `/auth`, `/storage`; `Authorization: Bearer <token or service key>` on
+  `/agents`, `/jobs`, `/platform`, `/mcp`.
+- Token prefixes: `fba_` agent, `fbr_` run, `fbj_` job, `fbm_`/`fbmr_` MCP, `whsec_` webhook secret.
+- Run statuses: `open`, `merging`, `merged`, `held`, `rejected`, `discarded`, `expired`, `undone`.
+- Job statuses: `queued`, `running`, `succeeded`, `failed`, `canceled`.
+- Webhook signature: `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` with the `whsec_` secret.
+- Names (agents, policies): letters, digits, `_`. Function names also allow `-`.
+- The SDK packages (`forkbase` on npm and PyPI) publish with the first release; until then install from the
+  repository's `sdk/typescript` and `sdk/python`.
+
+
+---
+<!-- skills/forkbase-agent/SKILL.md -->
+
+---
+name: forkbase-agent
+description: How to work in a Forkbase database as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `forkbase` MCP server is connected, or a task reads or changes data on a Forkbase server (an agent's `fba_` token, a run's `database_url`, or the `forkbase` SDK).
+---
+
+# Forkbase
+
+Forkbase is a self-hosted backend (Postgres tables, auth, storage, realtime, jobs) where agents never write to live
+data directly. You always work as one agent, and every change goes through a **run**:
+
+1. **Read the schema.** `describe_schema` (MCP) lists tables, columns, types and keys.
+2. **Start a run** with a one-line intent: `start_run {"intent": "backfill missing country codes"}`. The run is a
+   world: a private copy of the data. Only you see it.
+3. **Work in it.** `run_sql {"run": "<id>", "sql": "...", "params": [...]}`: one statement per call, `$1`-style
+   parameters. Reads see the data plus your own changes.
+4. **Check what you changed.** `run_changes {"run": "<id>"}` lists inserted, updated and deleted rows. Read it before
+   proposing; it is what a person reviews.
+5. **Propose.** `propose_run {"run": "<id>"}` answers one of:
+   - `merged`: done. Your changes are in the data.
+   - `held`: the agent's merge policy wants a person to review it (the `reasons` say why: too many rows, a protected
+     table, a delete...). **Stop and tell the user** the run id and the reasons. Don't retry, split the change to get
+     under a limit, or work around the policy. A person approves or rejects it in the dashboard's Approvals page.
+   - `conflict`: someone changed the same rows after your run started. Start a new run and redo the work on fresh data.
+6. **Discard** a run you don't want: `discard_run {"run": "<id>"}`. Runs also expire on their own.
+
+You cannot approve, reject or undo runs: those are a person's decisions.
+
+## Jobs
+
+With the `jobs` scope you also see `list_functions`, `invoke_function {"name", "payload", "wait_s"}`, `get_job` and
+`list_jobs`. A function deployed with an agent works in a world of its own and proposes when it ends, under the same
+policy: a job can end `held` too.
+
+## Without MCP
+
+- **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
+  Writes there are part of the run; propose through the API or MCP when done.
+- **SDK.** `npm i forkbase` or `pip install forkbase`:
+
+  ```ts
+  import { createClient } from "forkbase";
+  const fb = createClient(process.env.FORKBASE_URL, process.env.FORKBASE_AGENT_TOKEN);
+  const { outcome } = await fb.agents.withRun("archive stale carts", async (run) => {
+    await run.sql("update carts set archived = true where updated_at < now() - interval '90 days'");
+  });
+  // outcome.status: "merged" | "held" | "conflict"
+  ```
+
+  ```python
+  from forkbase import create_client
+  fb = create_client(url, agent_token)
+  with fb.agents.with_run("archive stale carts") as run:
+      run.sql("update carts set archived = true where updated_at < now() - interval '90 days'")
+  ```
+
+- **HTTP.** `POST /agents/v1/runs`, `POST /agents/v1/runs/{id}/sql`, `GET .../changes`, `POST .../propose`,
+  `POST .../discard`, with `Authorization: Bearer <fba_ token>`.
+
+## Rules
+
+- One run per task. Keep runs small and the intent honest: a person may read it.
+- Never ask for the service_role key or try to reach the data around a run.
+- A `held` run is a normal outcome, not an error. Report it and stop.
+
+
+---
+<!-- skills/forkbase-setup/SKILL.md -->
+
+---
+name: forkbase-setup
+description: Set up Forkbase (the backend for AI agents) with the user, step by step - install it on this machine or a server, or connect to one already running, then build a new app on it or wire it into the app in this folder. Use when the user asks to set up, install, connect or integrate Forkbase, or pastes a prompt pointing at this file.
+---
+
+# Set up Forkbase
+
+You are helping a developer set up **Forkbase**: a self-hosted backend for apps where AI agents write data. Postgres
+tables over REST, auth, storage, realtime and jobs (like Supabase), plus a fork per agent run: an agent's changes
+reach the data only when its merge policy allows them or a person approves them, and any merge can be undone.
+
+Docs: every Forkbase server serves them, all in one file at `<FORKBASE_URL>/llms-full.txt`, and as skills at
+`<FORKBASE_URL>/skills/` (Step 2.5 installs those).
+
+## How to run this conversation
+
+- **Ask one question at a time.** Wait for the answer before the next one. Use your question tool if you have one
+  (Claude Code: AskUserQuestion), with 2 to 4 options and your recommendation first. Otherwise ask in one short line
+  with numbered options.
+- **Look before you ask.** If the folder, the shell or the prompt already answers a question (a `package.json`, a
+  running server, a URL in the prompt), say what you found and skip it.
+- **Say what you're about to do before anything that installs software, uses `sudo`, touches a server over SSH, or
+  writes outside this folder.** Wait for a yes.
+- **Never show a key or a password in the chat**, and never put the service_role key in code a browser gets. Write
+  keys to `.env` (or `.env.local`), and make sure that file is git-ignored.
+- After each step, say in one line what now works.
+
+## Step 1. Where is Forkbase?
+
+If the prompt names a Forkbase URL (for example "connect this project to my Forkbase at https://..."), check it:
+`curl -s <url>/health` should answer `{"status": "ok", ...}`. If it does, skip to Step 3.
+
+Otherwise ask:
+
+> Where should Forkbase run?
+> 1. On this machine (recommended to start)
+> 2. On a server I have (SSH)
+> 3. It's already running: I have its URL
+
+## Step 2. Install it
+
+### 2a. On this machine
+
+1. Check for it: `forkbase --version`. If it's missing, install (tell the user first):
+   ```bash
+   curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+   ```
+   If that fails (no release for this platform yet), offer Docker (`deploy/` in the repository) or building from
+   source (docs/getting-started.md).
+2. Ask:
+   > Which database should hold the data?
+   > 1. The bundled Chronos engine (recommended: nothing else to run)
+   > 2. A Postgres 16+ I already have
+3. Make a `forkbase/` folder for its config (or use the one the user names) and run there:
+   - Chronos: `forkbase init --db chronos`
+   - Postgres: ask the user to put the URL in `FORKBASE_DATABASE_URL` in `forkbase/.env` themselves (it has a
+     password), then `forkbase init --db postgres`.
+4. Start it in the background (`forkbase start`, logs to `forkbase/forkbase.log`). Wait for
+   `curl -s http://127.0.0.1:8000/health` to say ok.
+5. `forkbase keys` prints the keys as JSON. Write them into the app's env file without echoing them:
+   `FORKBASE_URL=http://127.0.0.1:8000`, `FORKBASE_ANON_KEY=...`, `FORKBASE_SERVICE_KEY=...`.
+6. Tell the user the dashboard is at http://127.0.0.1:8000/dashboard/ and they sign in with the service key from the
+   env file.
+
+### 2b. On a server
+
+1. Ask for the SSH host (`user@host`) and the domain the API will be reached at (for example `api.myapp.com`).
+2. Show the plan and wait for a yes: install Forkbase with the engine, write `/etc/forkbase/forkbase.toml`, a
+   systemd service running `forkbase start` as its own user, and Caddy for HTTPS on the domain.
+3. Ask which database (as in 2a). For Postgres, have the user write the URL to `/etc/forkbase/database-url` on the
+   server themselves; point `FORKBASE_DATABASE_URL_FILE` at it.
+4. Set `auth.external_url = "https://<domain>"` and `auth.site_url` to the app's address. Ask how email should go out;
+   until SMTP is set, sign-in emails go to the server log.
+5. Start it; check `https://<domain>/health`.
+6. Keys: run `forkbase keys` on the server and copy them into the local env file over SSH without printing them. If
+   you can't, ask the user to copy the anon and service keys from the dashboard's Settings page into the env file.
+
+### 2c. Already running
+
+Ask for the URL. Check `/health`. Ask the user to put the anon and service keys (dashboard, Settings) into the env
+file: `FORKBASE_URL`, `FORKBASE_ANON_KEY`, `FORKBASE_SERVICE_KEY`. Don't ask them to paste keys into the chat.
+
+## Step 2.5. Install the Forkbase skills (always, no question)
+
+Forkbase is reachable now. Before writing any code, give this project the whole Forkbase manual, so you (and every
+agent that opens this folder later) know every API, rule and recipe:
+
+```bash
+curl -fsSL "$FORKBASE_URL/skills/install.sh" | sh
+```
+
+It downloads three skills into `.claude/skills/`, served by the user's own server, so they match its version:
+
+- `forkbase`: building apps on Forkbase. Its `SKILL.md` routes each task to a reference: every docs page plus
+  `references/recipes.md` (sign-in, RLS, uploads, realtime, agents, jobs, webhooks, MCP, moving from Supabase).
+- `forkbase-agent`: how an agent works in the data (run, check, propose, stop when held).
+- `forkbase-setup`: this file.
+
+Claude Code picks them up by itself. For Codex, Cursor and other agents, add this to `AGENTS.md` at the project root
+(make the file if needed; keep what's there):
+
+```markdown
+## Forkbase
+This app's backend is Forkbase. Before changing anything that touches it (tables, auth, storage, realtime, agents,
+jobs), read `.claude/skills/forkbase/SKILL.md` and the reference it points to. Agents that change data follow
+`.claude/skills/forkbase-agent/SKILL.md`.
+```
+
+From here on, **read the matching reference before each part you wire in** (`references/auth.md` before sign-in,
+`references/agents.md` before agents, and so on), and follow the recipes rather than guessing. If `curl` can't reach
+the server, fetch `$FORKBASE_URL/llms-full.txt` instead and say so.
+
+Say in one line: "Forkbase skills installed in .claude/skills (forkbase, forkbase-agent, forkbase-setup)."
+
+## Step 3. The app
+
+Look at the folder first. Then ask:
+
+> What are we doing?
+> 1. Add Forkbase to the app in this folder (recommended when there is one)
+> 2. Start a new app
+
+### New app
+
+Ask, one at a time:
+
+1. "What are you building, in one sentence?" (Use the answer to name tables and the agent.)
+2. "Which stack?" Next.js (recommended), a Node server, Python (FastAPI), or something else.
+3. "Which parts do you need?" (multi-select) Sign-in, file storage, live updates, AI agents that change data,
+   background jobs.
+
+Scaffold the smallest app of that stack, then go on as below.
+
+### Existing app
+
+Read its `package.json` / `pyproject.toml`, framework, current database and auth. If it already uses Supabase,
+Forkbase is a drop-in: point `SUPABASE_URL` / `SUPABASE_ANON_KEY` (or the app's names for them) at Forkbase and keep
+the code. Ask which parts to add (as above), one question.
+
+## Step 4. Wire it in
+
+Do only the parts the user picked.
+
+- **Clients.** Tables, auth, storage and realtime use supabase-js / supabase-py:
+  `createClient(process.env.FORKBASE_URL, process.env.FORKBASE_ANON_KEY, { auth: { flowType: "pkce" } })`.
+  Agents and jobs use the `forkbase` SDK (`npm i forkbase` / `pip install forkbase`; until they're on the registries,
+  install from the repository's `sdk/` folder). Server code only gets the service key.
+- **Tables.** Write the schema as a SQL migration file in the app (`db/001_init.sql` or the framework's place) and run
+  it with the dashboard's SQL editor, `psql`, or `POST /platform/v1/sql` with the service key. For every table people
+  reach: `grant` it to `authenticated` (and `anon` if public), `enable row level security`, and a policy using
+  `auth.uid()` (it returns text).
+- **Sign-in.** supabase-js auth with PKCE. Set `auth.site_url` (and `redirect_urls`) in `forkbase.toml` to the app's
+  address; restart Forkbase.
+- **Storage.** Make the bucket (`POST /storage/v1/bucket` with the service key) and a policy on `storage.objects`.
+- **Live updates.** Add the table to `[realtime] tables` (or `POST /realtime/v1/tables`) and subscribe with
+  `supabase.channel(...).on("postgres_changes", ...)`.
+- **AI agents.** Ask: "What will the agent change, and what should always need a person?" Then:
+  1. write `forkbase/policies/<name>.toml` from the answer (for example `tables = [...]`, `max_rows = 50`,
+     `max_deletes = 0`, `review_tables = [...]`) and restart Forkbase;
+  2. make the agent: `POST /agents/v1/agents {"name": "<name>", "policy": "<name>"}` with the service key; write its
+     `fba_` token to the env file as `FORKBASE_AGENT_TOKEN`;
+  3. write the agent's code with `fb.agents.withRun(intent, async (run) => { ... })`, and handle all three outcomes:
+     `merged`, `held` (tell a person; don't retry), `conflict` (start again on fresh data).
+- **Background jobs.** Put functions in `functions/<name>/index.ts` (or `main.py`); `import { step, sleep } from
+  "forkbase"`; deploy with `forkbase deploy functions/<name>`, add `--cron` or `--agent` as needed. No npm or pip
+  dependencies are installed on the server: bundle with esbuild or use the standard library.
+
+## Step 5. Connect your own tools (optional)
+
+Ask: "Should I connect this coding agent to Forkbase over MCP, so it can work in the data through runs?" If yes:
+
+- Claude Code: `claude mcp add --transport http forkbase <FORKBASE_URL>/mcp`
+- Codex: add `[mcp_servers.forkbase]` with `url = "<FORKBASE_URL>/mcp"` to `~/.codex/config.toml`
+- Cursor: `.cursor/mcp.json` with `{"mcpServers": {"forkbase": {"url": "<FORKBASE_URL>/mcp"}}}`
+
+The browser opens Forkbase's consent page; the user picks which agent the client works as. The `forkbase-agent`
+skill installed in Step 2.5 teaches the run, propose, stop-when-held loop.
+
+## Step 6. Prove it works
+
+Run each and show the result (never the keys):
+
+1. `curl -s $FORKBASE_URL/health`
+2. a read through the app's client (or `GET /rest/v1/<table>` with the anon key)
+3. if agents were set up: one run that changes a row and proposes; show whether it `merged` or was `held`, and where
+   to approve it (dashboard, Agents, Approvals)
+4. the app's own dev server, if there is one
+
+Then sum up in a few lines: where Forkbase runs, where its config and keys are, what was added to the app, that the
+skills are in `.claude/skills` (and `AGENTS.md` points at them), the dashboard URL, and the one thing to do next.
+
+## Rules
+
+- One question per message. Never a list of questions at once.
+- Never print, log or commit keys, tokens or database passwords.
+- The service_role key never reaches a browser. Browsers get the anon key.
+- Don't approve held runs for the user, and don't loosen a policy to make a run merge. Those are a person's calls.
+- Forkbase is free to self-host under FSL-1.1-ALv2. Don't call it open source.

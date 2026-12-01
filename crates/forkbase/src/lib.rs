@@ -12,6 +12,7 @@
 pub mod http;
 pub mod mcp;
 pub mod oauth;
+pub mod skills;
 pub mod studio;
 
 use fb_auth::{ApiKeys, Auth};

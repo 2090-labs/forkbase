@@ -7,10 +7,18 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M6 (jobs)**. The server, both database modes, the bundled engine, health checks, sign-in for the
-> app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin), the auto REST API,
-> realtime, storage, agents, the dashboard and jobs (TypeScript and Python functions, retries, steps, schedules,
-> triggers) work. MCP and the release come in M7–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> Status: **M7**. Everything below works: both database modes, auth, REST, realtime, storage, agents, the dashboard,
+> jobs, MCP with OAuth and the SDKs. The release comes in M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+
+**Docs:** [docs/](docs/README.md), starting with [Getting started](docs/getting-started.md). For language models:
+[llms.txt](llms.txt) and [docs/llms-full.txt](docs/llms-full.txt) (also served by every server at `/llms.txt` and
+`/llms-full.txt`).
+
+**Set up with a coding agent:** paste this into Claude Code, Codex or Cursor. It asks one question at a time.
+
+```text
+Read https://chronos.2090.tech/forkbase/setup.md and set up Forkbase for me.
+```
 
 ## Run it
 
@@ -93,7 +101,10 @@ agents still work in worlds and merge.
 | `/jobs/v1/...` | functions, jobs, schedules, triggers (below) |
 | `POST /mcp` | the MCP server for AI clients (below) |
 | `/oauth/...`, `/.well-known/oauth-*` | OAuth 2.1 for MCP clients (below) |
-| `GET /skill/SKILL.md` | the agent skill: how to work here |
+| `GET /skills/install.sh` | installs the skill pack (every doc, recipes, agent and setup skills) into `.claude/skills` |
+| `GET /skills/index.json`, `/skills/{skill}/{path}` | the pack's list and its files |
+| `GET /skill/SKILL.md`, `/skill/setup.md` | the agent skill and the setup skill |
+| `GET /llms.txt`, `/llms-full.txt` | the docs for language models |
 
 ## Auth
 
@@ -315,8 +326,9 @@ claude mcp add --transport http forkbase https://api.example.com/mcp
   replayed refresh token ends the grant. Redirects: https, http on localhost, or an app's own scheme.
 - **Connected apps** (dashboard, Agents) lists grants and disconnects them; `GET /oauth/grants`,
   `DELETE /oauth/grants/{id}` with the service key.
-- **The skill:** `/skill/SKILL.md` (also `skill/` in this repo) teaches an agent the run, propose, held flow. Drop it in
-  your agent's skills folder.
+- **The skills:** `curl -fsSL <forkbase>/skills/install.sh | sh` puts the whole manual into `.claude/skills` as three
+  skills (`skills/` in this repo): `forkbase` (every doc and recipe), `forkbase-agent` (the run, propose, held flow)
+  and `forkbase-setup`. See [docs/skills.md](docs/skills.md).
 
 ## SDKs
 
