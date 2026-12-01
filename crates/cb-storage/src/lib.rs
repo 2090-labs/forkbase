@@ -165,35 +165,6 @@ impl Storage {
         Ok(agg(ran))
     }
 
-    /// `rows`, kept only if `check` passes on them (else rolled back).
-    async fn rows_checked(
-        &self,
-        who: &Caller,
-        sql: &str,
-        params: &[String],
-        check: impl FnOnce(&[Value]) -> Result<(), StorageError>,
-    ) -> Res<Vec<Value>> {
-        let wrapped = format!("with r as ({sql}) select cast(json_agg(r) as text) from r");
-        let mut refused = None;
-        let ran = self
-            .inner
-            .rest
-            .run_checked(who, &wrapped, params, true, |ran| {
-                let rows = agg_ref(ran);
-                check(&rows).map_err(|e| {
-                    let r = cb_rest::error::RestError::new(e.status, "storage", e.message.clone());
-                    refused = Some(e);
-                    r
-                })
-            })
-            .await;
-        match ran {
-            Ok(ran) => Ok(agg(ran)),
-            Err(RunError::Refused(_)) => Err(refused.unwrap_or_else(|| StorageError::internal("refused"))),
-            Err(e) => Err(StorageError::from_run(e, who.role)),
-        }
-    }
-
     /// `sql` run as Chronobase itself (no role, no policies): for what the server decides, never what a caller
     /// reads.
     async fn admin_rows(&self, sql: &str, params: &[String]) -> Res<Vec<Value>> {

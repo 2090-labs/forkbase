@@ -595,8 +595,7 @@ async fn signed(
 }
 
 /// A URL anyone can upload this one file to for two hours, made by someone who may upload it (`x-upsert: true`
-/// lets it replace a file there). The upload runs as its maker: their policies judge the real file then, and this
-/// check (a dummy row, rolled back) only refuses early a URL that could never be used.
+/// lets it replace a file there). The upload runs as its maker, so their policies judge the real file then.
 async fn upload_url(State(st): State<Storage>, Path((bucket, name)): Path<(String, String)>, h: HeaderMap) -> Res<Json<Value>> {
     let who = st.caller(&h).await?;
     check_bucket_id(&bucket)?;
@@ -604,24 +603,6 @@ async fn upload_url(State(st): State<Storage>, Path((bucket, name)): Path<(Strin
     st.bucket(&bucket).await?;
     let up = upsert(&h);
     let owner = who.user_id().unwrap_or("").to_string();
-    // the upload as the caller, rolled back: their policies decide now, not when the URL is used
-    let on = if up { " on conflict (bucket_id, name) do update set updated_at = excluded.updated_at" } else { "" };
-    let probe = st
-        .rows_checked(
-            &who,
-            &format!(
-                "insert into storage.objects (id, bucket_id, name, owner, version, size, mime_type, etag, created_at, updated_at) \
-                 values ($1::text, $2::text, $3::text, nullif($4::text, ''), 'probe', 0, 'application/octet-stream', '', 0, 0){on} returning id"
-            ),
-            &[cb_core::id("obj_"), bucket.clone(), name.clone(), owner.clone()],
-            |_| Err(StorageError::new(StatusCode::OK, "probe", "")),
-        )
-        .await;
-    match probe {
-        Err(e) if e.error == "probe" => {}
-        Err(e) => return Err(e),
-        Ok(_) => return Err(StorageError::internal("the upload check was kept")),
-    }
     let t = st
         .sign_token(json!({
             "storage": "upload",

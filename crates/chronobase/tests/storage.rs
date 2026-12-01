@@ -244,7 +244,10 @@ async fn flow(r: &chronobase::Running, data: &std::path::Path) {
     let res = t.call(M::PUT, &big, None, None, &[("content-type", "text/plain")], Some(vec![b'x'; 100])).await;
     assert_eq!(res.status, 403, "Ann's own uploads may not be over 64 bytes, so neither may her URL's: {}", res.json());
     let res = t.call(M::POST, &format!("/object/upload/sign/{mine}/bobs.txt"), Some(&anon), Some(&bob), &[], None).await;
-    assert_eq!(res.status, 403, "Bob may not upload there, so gets no URL: {}", res.json());
+    assert_eq!(res.status, 200, "{}", res.json());
+    let bobs = res.json()["url"].as_str().unwrap().to_string();
+    let res = t.call(M::PUT, &bobs, None, None, &[("content-type", "text/plain")], Some(b"bob".to_vec())).await;
+    assert_eq!(res.status, 403, "Bob's URL uploads as Bob, who may not write there: {}", res.json());
 
     // ---- move and copy ----
     let res = t.json(M::POST, "/object/move", &anon, Some(&ann), json!({"bucketId": "docs", "sourceKey": format!("{ann_id}/notes.txt"), "destinationKey": format!("{ann_id}/moved.txt")})).await;
