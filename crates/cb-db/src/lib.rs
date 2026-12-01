@@ -208,6 +208,24 @@ impl Db {
         Ok(Listening { rx, _client: client, task })
     }
 
+    /// A connection of its own, outside the pool, closed when dropped: for SQL whose session state (`begin`,
+    /// `set role`, `set search_path`) must never reach a pooled connection, such as the dashboard's SQL editor.
+    pub async fn own(&self) -> Result<tokio_postgres::Client, DbError> {
+        let (client, conn) =
+            self.cfg.connect(self.tls.clone()).await.map_err(|e| DbError::Connect(sql_words(&e)))?;
+        tokio::spawn(async move {
+            if let Err(e) = conn.await {
+                tracing::debug!("own connection: {}", sql_words(&e));
+            }
+        });
+        Ok(client)
+    }
+
+    /// Cancels what a connection is running now (the server stops the statement and rolls it back).
+    pub async fn cancel(&self, token: &tokio_postgres::CancelToken) -> Result<(), DbError> {
+        token.cancel_query(self.tls.clone()).await.map_err(|e| DbError::Connect(sql_words(&e)))
+    }
+
     /// The pool's size now and how many connections are free.
     pub fn pool_status(&self) -> (usize, usize) {
         let s = self.pool.status();

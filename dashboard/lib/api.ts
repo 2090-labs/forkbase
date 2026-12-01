@@ -1,0 +1,233 @@
+// Calls to the Chronobase server with the service key the operator signed in with. The key lives in sessionStorage
+// (gone when the tab closes) unless "remember" was ticked; it never leaves this origin.
+
+const KEY = "cb.key";
+const API = "cb.api";
+
+export class ApiError extends Error {
+  status: number;
+  body: any;
+  constructor(status: number, message: string, body: any) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export function apiBase(): string {
+  if (typeof window === "undefined") return "";
+  return localStorage.getItem(API) || window.location.origin;
+}
+
+export function setApiBase(url: string | null) {
+  if (url) localStorage.setItem(API, url.replace(/\/+$/, ""));
+  else localStorage.removeItem(API);
+}
+
+export function getKey(): string | null {
+  if (typeof window === "undefined") return null;
+  return sessionStorage.getItem(KEY) || localStorage.getItem(KEY);
+}
+
+export function setKey(key: string | null, remember = false) {
+  sessionStorage.removeItem(KEY);
+  localStorage.removeItem(KEY);
+  if (key) (remember ? localStorage : sessionStorage).setItem(KEY, key);
+}
+
+export type Opts = {
+  method?: string;
+  body?: any;
+  headers?: Record<string, string>;
+  key?: string;
+  /** send the body as is (a File, a Blob), not as JSON */
+  raw?: boolean;
+};
+
+/** The response itself, for headers (Content-Range) and blobs. */
+export async function call(path: string, o: Opts = {}): Promise<Response> {
+  const key = o.key ?? getKey() ?? "";
+  const headers: Record<string, string> = { apikey: key, authorization: `Bearer ${key}`, ...(o.headers || {}) };
+  let body: BodyInit | undefined;
+  if (o.body !== undefined) {
+    if (o.raw) body = o.body;
+    else {
+      body = JSON.stringify(o.body);
+      headers["content-type"] = "application/json";
+    }
+  }
+  let res: Response;
+  try {
+    res = await fetch(apiBase() + path, { method: o.method || "GET", headers, body });
+  } catch (e) {
+    throw new ApiError(0, `Can't reach the server at ${apiBase()}. Is chronobase running?`, null);
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let b: any = text;
+    try {
+      b = JSON.parse(text);
+    } catch {}
+    const msg = (b && (b.message || b.msg || b.error_description || b.error)) || text || res.statusText;
+    throw new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg), b);
+  }
+  return res;
+}
+
+export async function api<T = any>(path: string, o: Opts = {}): Promise<T> {
+  const res = await call(path, o);
+  if (res.status === 204) return undefined as T;
+  const t = await res.text();
+  if (!t) return undefined as T;
+  try {
+    return JSON.parse(t) as T;
+  } catch {
+    return t as unknown as T;
+  }
+}
+
+/**
+ * JSON.parse for a list of rows, where a row's own value that a JS number can't hold exactly (a bigint past 2^53, a
+ * numeric with more digits than a double keeps) stays exact, as its decimal string. Only the rows' top-level values
+ * are touched: numbers inside a json or jsonb value keep their JSON type.
+ */
+export function parseLossless(text: string): any {
+  let out = "";
+  let depth = 0;
+  let i = 0;
+  let inStr = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inStr) {
+      out += ch;
+      if (ch === "\\") {
+        out += text[i + 1] ?? "";
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "[" || ch === "{") depth++;
+    else if (ch === "]" || ch === "}") depth--;
+    else if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      let j = i + 1;
+      while (j < text.length && /[0-9.eE+-]/.test(text[j])) j++;
+      const lit = text.slice(i, j);
+      out += depth === 2 && !exact(lit) ? `"${lit}"` : lit;
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return JSON.parse(out);
+}
+
+/** Whether a JSON number literal survives a JS number unchanged (1.50 and 1.5 count as the same value). */
+function exact(lit: string): boolean {
+  const n = Number(lit);
+  if (!Number.isFinite(n)) return false;
+  if (/^-?\d+$/.test(lit)) return Number.isSafeInteger(n);
+  const digits = lit.replace(/^-/, "").replace(/[eE].*$/, "").replace(".", "").replace(/^0+/, "").replace(/0+$/, "");
+  return digits.length <= 15;
+}
+
+// ---- shapes ----
+
+export type Project = {
+  name: string;
+  version: string;
+  mode: "postgres" | "chronos";
+  instance: string;
+  uptime_s: number;
+  keys: { anon: string; service_role: string };
+  database: { kind: string; version: string; ok: boolean };
+  engine: { version: string | null; ok: boolean } | null;
+  agents: boolean;
+  schemas: string[];
+  counts: { tables: number; users: number | null; buckets: number | null; agents: number | null; held: number | null };
+};
+
+export type Column = { name: string; type: string; nullable: boolean; has_default: boolean; pk: boolean };
+export type Table = {
+  schema: string;
+  name: string;
+  view: boolean;
+  pk: string[];
+  fks: { column: string; schema: string; table: string; ref_column: string }[];
+  columns: Column[];
+};
+
+export type SqlResult = {
+  columns: string[];
+  rows: (string | null)[][];
+  row_count: number;
+  truncated: boolean;
+  count: number | null;
+};
+
+export type User = {
+  id: string;
+  email: string | null;
+  name: string | null;
+  email_verified: boolean;
+  email_verified_at: string | null;
+  disabled: boolean;
+  has_password: boolean;
+  created_at: string;
+  updated_at: string;
+  last_sign_in_at: string | null;
+  app_metadata: any;
+  user_metadata: any;
+  identities?: { provider: string; email: string | null; created_at: string; last_use_at: string }[];
+};
+
+export type Bucket = {
+  id: string;
+  name: string;
+  public: boolean;
+  file_size_limit: number | null;
+  allowed_mime_types: string[] | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StorageItem = {
+  name: string;
+  id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  metadata: { size?: number; mimetype?: string } | null;
+};
+
+export type Run = {
+  id: string;
+  agent_id: string | null;
+  status: string;
+  world: string;
+  policy: string | null;
+  intent: string | null;
+  act_as: string | null;
+  meta: any;
+  outcome: any;
+  held_version: number | null;
+  decided_by: string | null;
+  created_at: number;
+  updated_at: number;
+  expires_at: number;
+};
+
+export type Agent = { id: string; name: string; policy: string | null; disabled: boolean; created_at: number };
+export type Change = { key: string; before: Record<string, any> | null; after: Record<string, any> | null; columns?: string[] | null };
+export type AgentEvent = { id: string; type: string; run: string | null; data: any; created_at: number };
+export type AuthEvent = { id: string; at: string; kind: string; user_id: string | null; email: string | null; ip: string | null; user_agent: string | null; detail: any };
+export type Req = { seq: number; at: number; method: string; path: string; status: number; ms: number };
+
+/** `"schema"."name"` for SQL. */
+export function qname(t: { schema: string; name: string }) {
+  const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
+  return `${q(t.schema)}.${q(t.name)}`;
+}

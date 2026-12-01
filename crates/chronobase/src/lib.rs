@@ -10,6 +10,7 @@
 //! `Running::stop` takes it down in the other order.
 
 pub mod http;
+pub mod studio;
 
 use cb_auth::{ApiKeys, Auth};
 use cb_core::{Config, DbMode, Secrets};
@@ -32,6 +33,8 @@ pub struct App {
     pub storage: cb_storage::Storage,
     /// Agents' runs; None in postgres mode when no chronos engine is installed.
     pub agents: Option<cb_agents::Agents>,
+    /// The last requests answered, for the dashboard's logs.
+    pub requests: std::sync::Arc<studio::Requests>,
 }
 
 /// Where the API keys are written for the operator (`chronobase keys`).
@@ -196,8 +199,19 @@ async fn bring_up(
     let agents = agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default()).await?;
     let workers = agents.as_ref().map(|a| a.start()).unwrap_or_default();
     let pruning = auth.start_pruning();
-    let app =
-        App { db, mode: cfg.mode, engine, instance, started: std::time::Instant::now(), auth, rest, realtime, storage, agents };
+    let app = App {
+        db,
+        mode: cfg.mode,
+        engine,
+        instance,
+        started: std::time::Instant::now(),
+        auth,
+        rest,
+        realtime,
+        storage,
+        agents,
+        requests: Default::default(),
+    };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
     let server = tokio::spawn(async move {

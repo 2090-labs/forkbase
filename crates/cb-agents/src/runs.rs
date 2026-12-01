@@ -303,14 +303,30 @@ impl Agents {
         Ok(v)
     }
 
-    /// `GET /runs/:id/changes`: what the run's world changes, row by row.
-    pub(crate) async fn changes(&self, who: &Who, id: &str, limit: u64) -> Res<Value> {
+    /// `GET /runs/:id/changes`: what the run's world changes, row by row (`key`, `before`, `after`, `columns`);
+    /// `?view=sql`: the SQL its merge applies; `?view=summary`: counts per table (deleted, updated, inserted) and
+    /// the side effects its merge sends.
+    pub(crate) async fn changes(&self, who: &Who, id: &str, limit: u64, view: Option<&str>) -> Res<Value> {
         let run = self.run_for(who, id).await?;
         if !matches!(run.status.as_str(), status::OPEN | status::HELD) {
             return Ok(json!({ "status": run.status, "changes": [], "outcome": run.outcome }));
         }
-        let v = self.engine().op("diff", json!({ "branch": run.world, "limit": limit.clamp(1, 1000) }), None).await?;
-        Ok(json!({ "status": run.status, "changes": v["changes"], "version": v["version"] }))
+        match view {
+            Some("sql") => {
+                let v = self.engine().op("diff", json!({ "branch": run.world, "sql": true }), None).await?;
+                Ok(json!({ "status": run.status, "sql": v["sql"], "version": v["version"] }))
+            }
+            Some("summary") => {
+                let v = self.engine().op("diff", json!({ "branch": run.world, "count": true }), None).await?;
+                Ok(json!({ "status": run.status, "total": v["total"], "tables": v["tables"], "summary": v["summary"],
+                           "effects": v["effects"], "version": v["version"] }))
+            }
+            None | Some("rows") => {
+                let v = self.engine().op("diff", json!({ "branch": run.world, "limit": limit.clamp(1, 1000) }), None).await?;
+                Ok(json!({ "status": run.status, "changes": v["changes"], "version": v["version"] }))
+            }
+            Some(v) => Err(Fail::bad(format!("view is rows, sql or summary, not {v}"))),
+        }
     }
 
     /// `POST /runs/:id/propose`: the run's agent merges its world, as its policy allows.
