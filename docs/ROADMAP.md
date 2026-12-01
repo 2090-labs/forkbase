@@ -9,8 +9,8 @@ Chronobase is built in milestones, each one PR with its tests green on both data
 | M2 | Auto REST API over the schema with row-level security; realtime over WebSocket | done |
 | M3 | Storage: buckets, objects (local disk or S3), signed URLs, policies | done |
 | M4 | Agents: agent identities, per-run tokens, a world per run, propose/merge/undo, policies as code, approvals (web, Slack, email), webhooks, held side effects | done |
-| M5 | Dashboard: Next.js (`output: 'export'`) built into the binary at `/dashboard`: tables and SQL, auth users, storage, agents and runs, approvals, worlds and undo, logs | this PR |
-| M6 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers (adds the dashboard's jobs pages) | |
+| M5 | Dashboard: Next.js (`output: 'export'`) built into the binary at `/dashboard`: tables and SQL, auth users, storage, agents and runs, approvals, worlds and undo, logs | done |
+| M6 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers (adds the dashboard's jobs pages) | this PR |
 | M7 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | |
 | M8 | Observability (run ledger, OpenTelemetry), docs, signed releases (`--profile dist`) and image, example app | |
 
@@ -30,3 +30,10 @@ Chronobase is built in milestones, each one PR with its tests green on both data
 - **Postgres mode attaches lazily.** The engine copies the app's keyed `public` tables at the first run, not at start,
   and attaches again into a new folder when the table set changes and no run is open (the engine can't add tables
   to an attached folder).
+- **Jobs are processes, not a sandbox.** M6 runs each attempt as a child process (its own process group, a clean
+  environment, CPU and memory limits, killed on timeout or cancel), as a self-hosted server runs code its owner
+  deployed. A V8 isolate or a microVM would cost a runtime per language and still not run the npm and pip code
+  agents need; isolation of untrusted code is left to the operator (decided 2026-12-01).
+- **The step journal is HTTP.** A function's `step` and `sleep` call `/jobs/v1/self` with the job's token instead of
+  holding a database connection, so the same SDK works from any runtime and a job never sees Chronobase's database
+  password. Event triggers read `agents.events`, the table webhooks already deliver from.

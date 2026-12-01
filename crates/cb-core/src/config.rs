@@ -371,6 +371,49 @@ impl Default for Agents {
     }
 }
 
+/// Jobs (`/jobs/v1`): deployed TypeScript, JavaScript and Python functions run as jobs, by API, on a schedule, after a
+/// delay or on a trigger, with retries and a step journal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Jobs {
+    /// Run jobs on this server. Off: the API still takes functions and jobs, another Chronobase runs them.
+    pub enabled: bool,
+    /// How many jobs run at once on this server.
+    pub workers: usize,
+    /// The Node.js that runs `.js`, `.mjs` and `.ts` functions (default: `node` on PATH; `.ts` needs 22.6 or later).
+    pub node_bin: Option<PathBuf>,
+    /// The Python that runs `.py` functions (default: `python3` on PATH).
+    pub python_bin: Option<PathBuf>,
+    /// A function's limits when its deploy names none, and the most it may ask for.
+    pub timeout_s: u64,
+    pub max_timeout_s: u64,
+    pub memory_mb: u64,
+    pub max_memory_mb: u64,
+    pub max_attempts: u32,
+    /// How much of a job's output (stdout and stderr) is kept per attempt, in bytes: the end of it.
+    pub log_bytes: usize,
+    /// Finished jobs are deleted after this many days (0: kept).
+    pub keep_days: u64,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Jobs {
+            enabled: true,
+            workers: 4,
+            node_bin: None,
+            python_bin: None,
+            timeout_s: 300,
+            max_timeout_s: 3600,
+            memory_mb: 512,
+            max_memory_mb: 4096,
+            max_attempts: 3,
+            log_bytes: 65_536,
+            keep_days: 30,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -383,6 +426,7 @@ struct File {
     realtime: Realtime,
     storage: Storage,
     agents: Agents,
+    jobs: Jobs,
 }
 
 impl Default for File {
@@ -397,6 +441,7 @@ impl Default for File {
             realtime: Realtime::default(),
             storage: Storage::default(),
             agents: Agents::default(),
+            jobs: Jobs::default(),
         }
     }
 }
@@ -432,6 +477,7 @@ pub struct Config {
     pub storage: Storage,
     /// `[agents]` (`policies` absolute).
     pub agents: Agents,
+    pub jobs: Jobs,
 }
 
 impl Config {
@@ -531,6 +577,12 @@ impl Config {
                 "CHRONOBASE_UNDO_WINDOW" => f.agents.undo_window = v,
                 "CHRONOBASE_SLACK_WEBHOOK_URL" => f.agents.slack_webhook_url = Some(Secret(v)),
                 "CHRONOBASE_APPROVER_EMAILS" => f.agents.approver_emails = list(&v),
+                "CHRONOBASE_JOBS" => f.jobs.enabled = flag(&k, &v)?,
+                "CHRONOBASE_JOB_WORKERS" => {
+                    f.jobs.workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
+                }
+                "CHRONOBASE_NODE_BIN" => f.jobs.node_bin = Some(PathBuf::from(v)),
+                "CHRONOBASE_PYTHON_BIN" => f.jobs.python_bin = Some(PathBuf::from(v)),
                 _ => {}
             }
         }
@@ -561,6 +613,7 @@ impl Config {
         }
         let cfg = Config {
             agents,
+            jobs: f.jobs,
             listen,
             mode: f.database.mode,
             database_url: f.database.url.filter(|u| !u.trim().is_empty()),
@@ -596,7 +649,7 @@ impl Config {
         if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
             return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
         }
-        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "chronobase" | "agents" | "pg_catalog" | "information_schema")) {
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "chronobase" | "agents" | "jobs" | "pg_catalog" | "information_schema")) {
             return Err(ConfigError::Invalid("rest.schemas: Chronobase's own and the system's schemas are not served".into()));
         }
         if self.rest.max_rows == 0 {
@@ -625,6 +678,18 @@ impl Config {
         }
         if ag.slack_webhook_url.as_ref().is_some_and(|u| !u.as_str().starts_with("https://")) {
             return Err(ConfigError::Invalid("agents.slack_webhook_url must start with https://".into()));
+        }
+        let j = &self.jobs;
+        if j.workers == 0 || j.workers > 256 {
+            return Err(ConfigError::Invalid("jobs.workers: 1 to 256".into()));
+        }
+        if j.timeout_s == 0 || j.timeout_s > j.max_timeout_s || j.memory_mb < 64 || j.memory_mb > j.max_memory_mb {
+            return Err(ConfigError::Invalid(
+                "jobs: timeout_s from 1 to max_timeout_s, memory_mb from 64 to max_memory_mb".into(),
+            ));
+        }
+        if j.max_attempts == 0 || j.max_attempts > 100 || j.log_bytes < 1024 {
+            return Err(ConfigError::Invalid("jobs: max_attempts 1 to 100, log_bytes at least 1024".into()));
         }
         let a = &self.auth;
         let web = |what: &str, u: &str| -> Result<(), ConfigError> {
@@ -691,7 +756,10 @@ impl Config {
              default_policy = \"chronobase_default\"   # max_deletes = 0 unless policies/ defines it\n\
              run_ttl_s = 3600\nhold_ttl_s = 604800\nrefresh_every_s = 60   # postgres mode\n\
              undo_window = \"7 days\"   # chronos mode\napprover_emails = []\n\
-             # slack_webhook_url: set CHRONOBASE_SLACK_WEBHOOK_URL\n"
+             # slack_webhook_url: set CHRONOBASE_SLACK_WEBHOOK_URL\n\n\
+             [jobs]\nenabled = true\nworkers = 4\n# node_bin = \"/usr/local/bin/node\"   # default: node on PATH\n\
+             # python_bin = \"/usr/bin/python3\"   # default: python3 on PATH\n\
+             timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n"
         )
     }
 }

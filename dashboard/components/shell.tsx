@@ -132,7 +132,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 }
 
 // ---- frame ----
-type Section = "home" | "tables" | "sql" | "auth" | "storage" | "agents" | "logs" | "settings";
+type Section = "home" | "tables" | "sql" | "auth" | "storage" | "agents" | "jobs" | "logs" | "settings";
 const RAIL: { s: Section; href: string; icon: string; label: string; split?: boolean }[] = [
   { s: "home", href: "/", icon: "home", label: "Project overview" },
   { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
@@ -140,6 +140,7 @@ const RAIL: { s: Section; href: string; icon: string; label: string; split?: boo
   { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
   { s: "storage", href: "/storage/", icon: "folder", label: "Storage" },
   { s: "agents", href: "/agents/approvals/", icon: "bot", label: "Agents" },
+  { s: "jobs", href: "/jobs/", icon: "zap", label: "Jobs" },
   { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
 ];
 
@@ -353,6 +354,11 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Agents and tokens", href: "/agents/agents/", g: "Agents" },
   { label: "Merge policies", href: "/agents/policies/", g: "Agents" },
   { label: "Webhooks", href: "/agents/webhooks/", g: "Agents" },
+  { label: "Jobs", href: "/jobs/", g: "Jobs" },
+  { label: "Functions", href: "/jobs/functions/", g: "Jobs" },
+  { label: "Deploy a function", href: "/jobs/functions/?new=1", g: "Jobs" },
+  { label: "Schedules", href: "/jobs/schedules/", g: "Jobs" },
+  { label: "Triggers", href: "/jobs/triggers/", g: "Jobs" },
   { label: "API logs", href: "/logs/", g: "Logs" },
   { label: "Agent events", href: "/logs/?src=agents", g: "Logs" },
   { label: "API keys", href: "/settings/?tab=keys", g: "Settings" },

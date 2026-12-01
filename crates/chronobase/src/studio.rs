@@ -117,6 +117,7 @@ async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
             "buckets": count(&app, "select count(*) from storage.buckets").await,
             "agents": if app.agents.is_some() { count(&app, "select count(*) from agents.agents").await } else { Value::Null },
             "held": held,
+            "functions": app.jobs.function_count().await,
         },
     })))
 }

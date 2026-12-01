@@ -7,9 +7,10 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M5 (dashboard)**. The server, both database modes, the bundled engine, health checks, sign-in for the
+> Status: **M6 (jobs)**. The server, both database modes, the bundled engine, health checks, sign-in for the
 > app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin), the auto REST API,
-> realtime, storage, agents and the dashboard work. Runtime, MCP and the release come in M6–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> realtime, storage, agents, the dashboard and jobs (TypeScript and Python functions, retries, steps, schedules,
+> triggers) work. MCP and the release come in M7–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -89,6 +90,7 @@ agents still work in worlds and merge.
 | `/realtime/v1/...` | changes and broadcasts over WebSocket (below) |
 | `/storage/v1/...` | files in buckets (below) |
 | `/agents/v1/...` | agents' runs: worlds, policies, approvals, undo (below) |
+| `/jobs/v1/...` | functions, jobs, schedules, triggers (below) |
 
 ## Auth
 
@@ -237,13 +239,64 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
 - **Chronos mode:** agents read Chronobase's own tables (`auth`, `storage`, `agents`, ...) masked, every policy holds
   a change to them for review, and Chronobase never approves one. Merges can be undone for `agents.undo_window`.
 
+## Jobs
+
+`/jobs/v1` runs code: deploy a TypeScript or Python **function**, then start **jobs** of it by a call, a delay, a
+schedule, a table's changes or an event. Each attempt is a process of its own on the server (Node 22.6+ for
+TypeScript, Python 3), with a time limit, a memory limit, a clean environment and the function's own variables.
+
+```bash
+# deploy: a folder or one file; the entry's extension picks the runtime
+chronobase deploy ./welcome --name welcome --entry index.ts --env RESEND_KEY=... --max-attempts 5
+chronobase deploy ./nightly.py --cron "0 3 * * *"
+chronobase invoke welcome --payload '{"email": "ada@example.com"}' --wait 30
+```
+
+```ts
+// index.ts: the default export (or `handler`) gets the payload and a context
+import { step, sleep } from "chronobase";
+export default async function (payload: { email: string }) {
+  await step("welcome", () => send(payload.email, "welcome"));  // done once, even when a later step fails and the job retries
+  await sleep("a-day", 86_400);                                  // the job leaves its worker and comes back tomorrow
+  await step("tips", () => send(payload.email, "tips"));
+  return { sent: 2 };
+}
+```
+
+- **Functions:** `POST /functions` (`name`, `files` or `source`, `entry`, `env`, `timeout_s`, `memory_mb`,
+  `max_attempts`, `concurrency`, `agent`), `GET /functions`, `GET|PATCH|DELETE /functions/:name`. Every deploy is a new
+  version; jobs keep the version they started on. Variables are sealed at rest; `null` removes one.
+- **Jobs:** `POST /functions/:name/invoke` (`payload`, `delay_s` or `run_at`, `idempotency_key`; `?wait=` up to 60 s),
+  `GET /jobs?function=&status=&before=`, `GET /jobs/:id` (each attempt with its output, the steps),
+  `POST /jobs/:id/cancel|retry`. A failed attempt is retried after 10 s, 20 s, 40 s ... (up to an hour) until
+  `max_attempts`. A job whose server stopped goes back in line when its lease runs out.
+- **Steps:** `step(name, fn)` keeps what `fn` returned, so a retry skips it; `sleep(name, seconds)` frees the worker
+  and resumes the job later without using an attempt. Both go through `/jobs/v1/self` with the job's own `cbj_` token.
+- **Schedules:** `POST /schedules` (`function`, `cron` in UTC: five fields, `@daily`, `@every 30m`, `payload`),
+  `PATCH` to pause, `POST /schedules/:id/run`. Each time is started once, however many servers share the database.
+- **Triggers:** `POST /triggers` with `table` and `ops` (the row comes as the payload, shaped like Supabase's database
+  webhooks) or `event` (`run.held`, `run.*`, `job.failed`, `effect.*`, `*`). In chronos mode a table trigger, like
+  realtime, doesn't see rows an agent's merge writes (the engine applies merges without running triggers); a
+  `run.merged` event trigger does. Jobs started by job events stop three
+  deep. Jobs emit `job.succeeded` and `job.failed` events, which webhooks receive too.
+- **Agent functions:** deploy with `agent` set and each job runs as a run of that agent: `DATABASE_URL` is its own
+  world, and when the job ends well the run is proposed, so the agent's merge policy decides what reaches the data
+  (a held run still counts as succeeded; a conflict fails the job). A failed or canceled job discards its world.
+  `sql(query, params)` from `chronobase` runs in that world.
+- **Config:** `[jobs]` in `chronobase.toml`: `enabled` (this server runs jobs), `workers`, `node_bin`, `python_bin`,
+  default and maximum time and memory, `max_attempts`, `log_bytes`, `keep_days`. A server without a runtime leaves
+  those jobs to one that has it.
+- **Not a sandbox:** a function runs as Chronobase's own user, like code you deploy yourself. Run untrusted code
+  elsewhere.
+
 ## Dashboard
 
 `/dashboard/` is built into the binary. Sign in with the `service_role` key (`chronobase keys`); it stays in that
 browser tab unless "remember" is ticked. Pages: an overview, the table editor (rows, filters, insert and edit
 through `/rest/v1`), the SQL editor (runs as the database owner, a result per statement, snippets kept in the
 browser), users, storage (upload, download, signed links), agents (the approvals inbox with each held run's rows,
-SQL and counts; runs; worlds and undo; agents, policies, webhooks), logs (API requests, auth and agent events) and
+SQL and counts; runs; worlds and undo; agents, policies, webhooks), jobs (jobs with their attempts and steps,
+functions with deploy and run, schedules, triggers), logs (API requests, auth and agent events) and
 settings (keys, signing keys). ⌘K searches pages and tables.
 
 - `/platform/v1`: `GET /project`, `GET /tables`, `POST /sql` (`{"query": "..."}`: up to 1,000 rows a statement,

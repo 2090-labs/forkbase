@@ -99,6 +99,11 @@ impl Realtime {
         }
     }
 
+    /// Every table change this server hears (the tables with the trigger), for other services: jobs' table triggers.
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Change>> {
+        self.inner.changes.subscribe()
+    }
+
     pub(crate) fn rest(&self) -> &Rest {
         &self.inner.rest
     }

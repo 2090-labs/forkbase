@@ -33,6 +33,7 @@ pub struct App {
     pub storage: cb_storage::Storage,
     /// Agents' runs; None in postgres mode when no chronos engine is installed.
     pub agents: Option<cb_agents::Agents>,
+    pub jobs: cb_jobs::Jobs,
     /// The last requests answered, for the dashboard's logs.
     pub requests: std::sync::Arc<studio::Requests>,
 }
@@ -197,7 +198,20 @@ async fn bring_up(
         .map_err(|e| format!("storage: {e}"))?;
     storage.prepare().await.map_err(|e| format!("storage: {e}"))?;
     let agents = agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default()).await?;
-    let workers = agents.as_ref().map(|a| a.start()).unwrap_or_default();
+    let mut workers = agents.as_ref().map(|a| a.start()).unwrap_or_default();
+    let jobs = cb_jobs::Jobs::new(
+        db.clone(),
+        auth.clone(),
+        agents.clone(),
+        realtime.clone(),
+        cb_jobs::Setup {
+            cfg: cfg.jobs.clone(),
+            secret: secrets.jwt_secret.clone(),
+            data: cfg.data.clone(),
+            base_url: format!("http://{}", host_port(addr)),
+        },
+    );
+    workers.extend(jobs.start().await);
     let pruning = auth.start_pruning();
     let app = App {
         db,
@@ -210,6 +224,7 @@ async fn bring_up(
         realtime,
         storage,
         agents,
+        jobs,
         requests: Default::default(),
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();

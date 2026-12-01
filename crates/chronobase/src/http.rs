@@ -1,6 +1,6 @@
 //! The HTTP API's routes. M0 serves what an operator needs: `/` (what this is), `/health` (200 when the database,
 //! and in chronos mode the engine, answer; 503 otherwise) and `/metrics` (Prometheus text). Each later service mounts
-//! under its own prefix (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/mcp`), and the
+//! under its own prefix (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/jobs/v1`, `/mcp`), and the
 //! dashboard at `/dashboard` with its API at `/platform/v1`.
 
 use crate::App;
@@ -22,6 +22,7 @@ pub fn router(app: App) -> Router {
         .merge(app.realtime.router())
         .merge(app.storage.router())
         .merge(app.agents.as_ref().map(|a| a.router()).unwrap_or_default())
+        .merge(app.jobs.router())
         .merge(crate::studio::router(app.clone()))
         .layer(axum::middleware::from_fn_with_state(app, crate::studio::record))
 }
@@ -37,6 +38,7 @@ async fn root(State(app): State<App>) -> Json<Value> {
         "realtime": cb_realtime::PREFIX,
         "storage": cb_storage::PREFIX,
         "agents": app.agents.as_ref().map(|_| cb_agents::PREFIX),
+        "jobs": cb_jobs::PREFIX,
         "dashboard": crate::studio::PAGES,
     }))
 }

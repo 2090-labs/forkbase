@@ -126,6 +126,7 @@ export default function Home() {
             <dt>Auth</dt><dd><span className="mono">/auth/v1</span></dd>
             <dt>Storage</dt><dd><span className="mono">/storage/v1</span></dd>
             <dt>Agents</dt><dd><span className="mono">{project.agents ? "/agents/v1" : "off"}</span></dd>
+            <dt>Jobs</dt><dd><span className="mono">/jobs/v1</span> · <Link href="/jobs/functions/" style={{ textDecoration: "underline" }}>{num(c.functions ?? 0)} {c.functions === 1 ? "function" : "functions"}</Link></dd>
           </dl>
         </div>
       </div>

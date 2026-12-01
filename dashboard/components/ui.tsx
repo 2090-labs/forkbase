@@ -46,6 +46,9 @@ const P: Record<string, ReactNode> = {
   eye: (<><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>),
   hook: <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2M6 17l3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06M12 6l3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />,
   key2: <path d="M7 17 3 21M14 4l6 6-7 7-6-6z" />,
+  zap: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
+  clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>),
+  code: <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />,
 };
 
 export function Icon({ name, size, className = "", style }: { name: keyof typeof P | string; size?: number; className?: string; style?: React.CSSProperties }) {
@@ -83,6 +86,13 @@ const STATUS: Record<string, string> = {
   discarded: "",
   expired: "",
   undone: "info-p",
+  queued: "",
+  running: "info-p",
+  succeeded: "ok-p",
+  failed: "bad-p",
+  canceled: "",
+  timed_out: "bad-p",
+  slept: "info-p",
 };
 export function Pill({ children, tone = "" }: { children: ReactNode; tone?: string }) {
   return <span className={`pill ${tone}`}>{children}</span>;
