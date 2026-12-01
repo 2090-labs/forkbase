@@ -7,6 +7,7 @@ import { api, apiBase, Bucket, call, StorageItem } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, bytes } from "@/lib/format";
 
+const PAGE = 1000;
 const enc = (p: string) => p.split("/").map(encodeURIComponent).join("/");
 
 export default function Storage() {
@@ -87,19 +88,42 @@ function BucketView({ bucket, prefix, go, onGone, onChanged }: { bucket: Bucket;
   const [over, setOver] = useState(false);
   const [editing, setEditing] = useState(false);
   const file = useRef<HTMLInputElement>(null);
-  const load = async () => {
+  // pages of PAGE entries; "Load more" fetches the next until a page comes back short
+  const [more, setMore] = useState(false);
+  const [loaded, setLoaded] = useState(0);
+  const page = async (offset: number) =>
+    api<StorageItem[]>(`/storage/v1/object/list/${bucket.id}`, { method: "POST", body: { prefix, limit: PAGE, offset, sortBy: { column: "name", order: "asc" } } });
+  // a reload keeps as many pages as were open; a new folder starts at one
+  const load = async (want = Math.max(PAGE, loaded)) => {
     setErr(null);
     try {
-      const r = await api<StorageItem[]>(`/storage/v1/object/list/${bucket.id}`, { method: "POST", body: { prefix, limit: 1000, offset: 0, sortBy: { column: "name", order: "asc" } } });
-      setItems(r.filter((x) => x.name !== ".emptyFolderPlaceholder"));
+      let all: StorageItem[] = [];
+      for (let off = 0; off < want; off += PAGE) {
+        const r = await page(off);
+        all = all.concat(r);
+        if (r.length < PAGE) break;
+      }
+      setLoaded(all.length);
+      setMore(all.length >= want && all.length % PAGE === 0 && all.length > 0);
+      setItems(all.filter((x) => x.name !== ".emptyFolderPlaceholder"));
     } catch (e: any) {
       setErr(e.message);
       setItems([]);
     }
   };
+  const loadMore = async () => {
+    try {
+      const r = await page(loaded);
+      setLoaded(loaded + r.length);
+      setMore(r.length === PAGE);
+      setItems((x) => [...(x ?? []), ...r.filter((y) => y.name !== ".emptyFolderPlaceholder")]);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
   useEffect(() => {
     setItems(null);
-    void load();
+    void load(PAGE);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefix]);
   const full = (name: string) => (prefix ? `${prefix.replace(/\/$/, "")}/${name}` : name);
@@ -246,7 +270,8 @@ function BucketView({ bucket, prefix, go, onGone, onChanged }: { bucket: Bucket;
           )}
         </div>
         <div className="tfoot">
-          <span>{items ? `${items.length} ${items.length === 1 ? "item" : "items"}` : "…"}</span>
+          <span>{items ? `${items.length}${more ? "+" : ""} ${items.length === 1 ? "item" : "items"}` : "…"}</span>
+          {more && <Btn small onClick={() => void loadMore()}>Load more</Btn>}
           <span className="sp" />
           <span className="hide-sm">Drop files anywhere on this list to upload</span>
         </div>

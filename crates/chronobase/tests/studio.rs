@@ -89,6 +89,18 @@ async fn flow(mode: DbMode) {
     let (s, rest) = t.call(M::GET, "/rest/v1/claims?select=id", Some(&t.service.clone()), None).await;
     assert_eq!((s, rest.as_array().map(|a| a.len())), (200, Some(3)), "the new table is served: {rest}");
 
+    // the table editor quotes key values in filters: a key with spaces or quotes matches only itself
+    t.sql(r#"insert into public.claims (id, amount) values (' c1', 1), ('"c1"', 2), ('a\b"', 3)"#).await;
+    for (key, want) in [(" c1", "1"), ("\"c1\"", "2"), ("c1", "10"), ("a\\b\"", "3")] {
+        let q = format!("\"{}\"", key.replace('\\', "\\\\").replace('"', "\\\""));
+        let url = format!("/rest/v1/claims?select=amount&id=eq.{}", url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>());
+        let (s, got) = t.call(M::GET, &url, Some(&t.service.clone()), None).await;
+        assert_eq!(s, 200, "{key:?}: {got}");
+        assert_eq!(got.as_array().map(|a| a.len()), Some(1), "{key:?} matches one row: {got}");
+        assert_eq!(got[0]["amount"].to_string().trim_matches('"'), want, "{key:?}: {got}");
+    }
+    t.sql(r#"delete from public.claims where id in (' c1', '"c1"', 'a\b"')"#).await;
+
     // more than 1,000 rows: the first 1,000, said so
     let (s, q) = t.sql("select g from generate_series(1, 1500) g").await;
     assert_eq!(s, 200, "{q}");

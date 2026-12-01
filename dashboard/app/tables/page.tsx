@@ -83,7 +83,7 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
   const [filterOpen, setFilterOpen] = useState(false);
   const prof = { "accept-profile": table.schema, "content-profile": table.schema };
   const path = `/rest/v1/${encodeURIComponent(table.name)}`;
-  const filterQs = filter ? `&${encodeURIComponent(filter.col)}=${filter.op === "is" ? "is.null" : `${filter.op}.${encodeURIComponent(filter.op === "ilike" ? `*${filter.val}*` : filter.val)}`}` : "";
+  const filterQs = filter ? `&${encodeURIComponent(filter.col)}=${filter.op === "is" ? "is.null" : `${filter.op}.${encodeURIComponent(quoted(filter.op === "ilike" ? `*${filter.val}*` : filter.val))}`}` : "";
 
   const load = async () => {
     setErr(null);
@@ -104,7 +104,7 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, order, filterQs]);
 
-  const match = (r: Row) => table.pk.map((k) => `${encodeURIComponent(k)}=eq.${encodeURIComponent(cell(r[k]))}`).join("&");
+  const match = (r: Row) => table.pk.map((k) => `${encodeURIComponent(k)}=eq.${encodeURIComponent(quoted(cell(r[k])))}`).join("&");
   const remove = async () => {
     const picked = [...sel].map((i) => rows![i]);
     if (!table.pk.length) return toast.bad("This table has no primary key, so rows can't be picked out to delete.");
@@ -285,6 +285,14 @@ function FilterBox({ cols, value, onDone }: { cols: Column[]; value: Filter; onD
       </div>
     </form>
   );
+}
+
+/**
+ * A filter value in the REST grammar's quotes, so it matches exactly: unquoted values are trimmed and lose surrounding
+ * quotes there, which could make an edit or delete hit a different row.
+ */
+function quoted(v: string): string {
+  return `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 /** Text-like types, where an empty string is a value of its own. */
