@@ -302,7 +302,7 @@ export function Select({ value, onChange, options, placeholder = "Choose one", m
   const hasNone = options.some((o) => o.value === "");
   return (
     <SL.Root value={value === "" ? (hasNone ? NONE : undefined) : value} onValueChange={(v) => onChange(v === NONE ? "" : v)} required={required} disabled={disabled} name={name}>
-      <SL.Trigger className={`in sel ${mono ? "mono" : ""}`} aria-label={label} style={width ? { width } : undefined} data-autofocus={autoFocus ? "" : undefined}>
+      <SL.Trigger className={`in sel-trig ${mono ? "mono" : ""}`} aria-label={label} style={width ? { width } : undefined} data-autofocus={autoFocus ? "" : undefined}>
         <SL.Value placeholder={placeholder} />
         <SL.Icon className="sel-chev">
           <Icon name="down" size={14} />
