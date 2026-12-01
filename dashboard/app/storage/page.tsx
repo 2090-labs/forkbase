@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Frame, MenuSec } from "@/components/shell";
-import { Btn, Callout, Cli, Empty, Failed, Icon, LoadingRows, PageHead, Pill, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, Icon, LoadingRows, PageHead, Pill, Sheet, useConfirm, useToast, Toggle, Menu } from "@/components/ui";
 import { api, apiBase, Bucket, call, StorageItem } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, bytes } from "@/lib/format";
@@ -251,9 +251,16 @@ function BucketView({ bucket, prefix, go, onGone, onChanged }: { bucket: Bucket;
                       <td className="right">
                         {!folder && (
                           <span className="row-actions" onClick={(e) => e.stopPropagation()}>
-                            <Btn kind="ghost" iconOnly small icon="download" aria-label={`Download ${it.name}`} onClick={() => void download(it.name)} />
-                            <Btn kind="ghost" iconOnly small icon="copy" aria-label={`Copy a link to ${it.name}`} onClick={() => void share(it.name)} />
-                            <Btn kind="ghost" iconOnly small icon="trash" aria-label={`Delete ${it.name}`} onClick={() => void remove(it.name, folder)} />
+                            <Menu
+                              label={`Actions for ${it.name}`}
+                              trigger={<Btn kind="ghost" iconOnly small icon="more" aria-label={`Actions for ${it.name}`} />}
+                              items={[
+                                { label: "Download", icon: "download", onSelect: () => void download(it.name) },
+                                { label: "Copy a link", icon: "copy", onSelect: () => void share(it.name) },
+                                "sep",
+                                { label: "Delete", icon: "trash", danger: true, onSelect: () => void remove(it.name, folder) },
+                              ]}
+                            />
                           </span>
                         )}
                       </td>
@@ -316,10 +323,9 @@ function NewBucket({ open, onClose, onDone }: { open: boolean; onClose: () => vo
           <input className="in mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="avatars" required data-autofocus />
           <small>Letters, digits, dashes and underscores. It&apos;s part of every file&apos;s URL.</small>
         </label>
-        <label className="check">
-          <input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} />
+        <Toggle checked={pub} onChange={setPub}>
           Public: anyone with a file&apos;s URL can read it
-        </label>
+        </Toggle>
         <button type="submit" hidden />
       </form>
     </Sheet>
@@ -349,10 +355,9 @@ function BucketSettings({ open, bucket, onClose, onDone }: { open: boolean; buck
     <Sheet open={open} onClose={onClose} title={`Settings of ${bucket.name}`} foot={<><span className="sp" /><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" onClick={submit}>Save</Btn></>}>
       {err && <Callout tone="bad" title="Couldn't save">{err}</Callout>}
       <form className="form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-        <label className="check">
-          <input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} />
+        <Toggle checked={pub} onChange={setPub}>
           Public
-        </label>
+        </Toggle>
         <label className="fl">
           <span>Largest file, in bytes</span>
           <input className="in mono" inputMode="numeric" value={limit} onChange={(e) => setLimit(e.target.value.replace(/\D/g, ""))} placeholder="the server's limit" />

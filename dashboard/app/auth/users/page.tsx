@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Frame } from "@/components/shell";
 import { AuthMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Copy, Empty, Failed, Kv, LoadingRows, PageHead, Pill, SearchField, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Copy, Empty, Failed, Kv, LoadingRows, PageHead, Pill, SearchField, Sheet, useConfirm, useToast, Check } from "@/components/ui";
 import { api, User } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
@@ -237,10 +237,9 @@ function AddSheet({ mode, onClose, onDone }: { mode: "create" | "invite" | null;
               <input className="in" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
               <small>Leave empty for a user who signs in by link or with Google or GitHub.</small>
             </label>
-            <label className="check">
-              <input type="checkbox" checked={confirmIt} onChange={(e) => setConfirmIt(e.target.checked)} />
+            <Check checked={confirmIt} onChange={setConfirmIt}>
               Count the email as verified
-            </label>
+            </Check>
           </>
         ) : (
           <label className="fl">

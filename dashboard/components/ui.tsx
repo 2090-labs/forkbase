@@ -1,6 +1,10 @@
 "use client";
 
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { AlertDialog as AD, Checkbox as CB, Dialog as D, DropdownMenu as DM, Select as SL, Switch as SW, Tabs as TB, Tooltip as TT } from "@animate-ui/react/primitives/radix-ui";
+import { AnimateUIProvider } from "@animate-ui/react/provider";
+import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number";
 import { ApiError } from "@/lib/api";
 
 // ---- icons (1.6 stroke, 24 grid, as Studio's lucide set) ----
@@ -14,7 +18,6 @@ const P: Record<string, ReactNode> = {
   logs: <path d="M4 6h16M4 10h16M4 14h10M4 18h6" />,
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   settings: (<><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></>),
-  logo: (<><path d="M4 12h5" /><path d="M9 12 15 6" /><path d="M9 12l6 6" /><circle cx="17" cy="5" r="2" /><circle cx="17" cy="19" r="2" /></>),
   branch: (<><circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 8v8M18 10c0 4-6 3-11 6" /></>),
   plug: <path d="M12 3v6M8 5v4M16 5v4M6 9h12v3a6 6 0 0 1-12 0zM12 18v3" />,
   search: (<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>),
@@ -26,6 +29,7 @@ const P: Record<string, ReactNode> = {
   x: <path d="M18 6 6 18M6 6l12 12" />,
   up: <path d="m18 15-6-6-6 6" />,
   down: <path d="m6 9 6 6 6-6" />,
+  more: (<><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>),
   right: <path d="m9 6 6 6-6 6" />,
   copy: (<><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a1 1 0 0 1 1-1h10" /></>),
   check: <path d="M20 6 9 17l-5-5" />,
@@ -50,6 +54,27 @@ const P: Record<string, ReactNode> = {
   clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>),
   code: <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />,
 };
+
+// ---- the mark: a fork. Main runs along the bottom; a world lifts off it up a 45 degree spine and runs alongside.
+// The same drawing as Chronos's mark (chronos-cloud web/src/design/mark.ts): Forkbase is built on the Chronos engine.
+export function Mark({ size = 22 }: { size?: number }) {
+  return (
+    <svg className="mark" viewBox="0 0 32 16" width={size} height={size / 2} aria-hidden="true">
+      <path d="M0 16L6 10H32L26 16Z" fill="var(--mark-main)" />
+      <path d="M7.4 8.6L16 0H32L26 6H18.49L15.89 8.6Z" fill="var(--mark-world)" />
+    </svg>
+  );
+}
+
+/** The mark and the word, as the site's lockup sets them. */
+export function Lockup({ size = 22 }: { size?: number }) {
+  return (
+    <span className="lockup" role="img" aria-label="Forkbase">
+      <Mark size={size} />
+      <span className="word" aria-hidden="true">forkbase</span>
+    </span>
+  );
+}
 
 export function Icon({ name, size, className = "", style }: { name: keyof typeof P | string; size?: number; className?: string; style?: React.CSSProperties }) {
   return (
@@ -112,16 +137,19 @@ export function SearchField({ value, onChange, placeholder, label }: { value: st
 }
 
 // ---- tabs ----
-export function Tabs<T extends string>({ tabs, value, onChange, label, small }: { tabs: { id: T; label: ReactNode; n?: number | string | null }[]; value: T; onChange: (v: T) => void; label: string; small?: boolean }) {
+export function Tabs<V extends string>({ tabs, value, onChange, label, small }: { tabs: { id: V; label: ReactNode; n?: number | string | null }[]; value: V; onChange: (v: V) => void; label: string; small?: boolean }) {
+  // Animate UI's tabs: one indicator (a copy of the active tab's look, here its underline) slides between tabs.
   return (
-    <div className={small ? "sh-tabs" : "tabs"} role="tablist" aria-label={label}>
-      {tabs.map((t) => (
-        <button key={t.id} className="tab" role="tab" aria-selected={t.id === value} onClick={() => onChange(t.id)}>
-          {t.label}
-          {t.n !== undefined && t.n !== null && <span className="n">{t.n}</span>}
-        </button>
-      ))}
-    </div>
+    <TB.Root value={value} onValueChange={(v) => onChange(v as V)} activationMode="manual">
+      <TB.List className={small ? "sh-tabs" : "tabs"} aria-label={label}>
+        {tabs.map((t) => (
+          <TB.Trigger key={t.id} value={t.id} className="tab">
+            {t.label}
+            {t.n !== undefined && t.n !== null && <span className="n">{t.n}</span>}
+          </TB.Trigger>
+        ))}
+      </TB.List>
+    </TB.Root>
   );
 }
 
@@ -260,54 +288,175 @@ export function Secret({ value, label }: { value: string; label: string }) {
   );
 }
 
+// ---- a stat's number: Animate UI's sliding number, each digit rolling to its new value ----
+export function Num({ n }: { n: number | null | undefined }) {
+  if (n === null || n === undefined) return <>—</>;
+  return <SlidingNumber number={n} thousandSeparator="," aria-label={n.toLocaleString("en-US")} />;
+}
+
+// ---- form controls: Animate UI's Radix select, checkbox and switch ----
+// Radix's select can't hold an empty value, so "" (none chosen) travels as NONE inside it.
+const NONE = "\u0000none";
+export type Opt = { value: string; label: ReactNode };
+export function Select({ value, onChange, options, placeholder = "Choose one", mono, label, required, disabled, name, width, autoFocus }: { value: string; onChange: (v: string) => void; options: Opt[]; placeholder?: string; mono?: boolean; label?: string; required?: boolean; disabled?: boolean; name?: string; width?: number | string; autoFocus?: boolean }) {
+  const hasNone = options.some((o) => o.value === "");
+  return (
+    <SL.Root value={value === "" ? (hasNone ? NONE : undefined) : value} onValueChange={(v) => onChange(v === NONE ? "" : v)} required={required} disabled={disabled} name={name}>
+      <SL.Trigger className={`in sel ${mono ? "mono" : ""}`} aria-label={label} style={width ? { width } : undefined} data-autofocus={autoFocus ? "" : undefined}>
+        <SL.Value placeholder={placeholder} />
+        <SL.Icon className="sel-chev">
+          <Icon name="down" size={14} />
+        </SL.Icon>
+      </SL.Trigger>
+      <SL.Portal>
+        <SL.Content className="pop sel-pop" position="popper" sideOffset={6} align="start">
+          <SL.Viewport className="sel-vp">
+            {options.map((o) => (
+              <SL.Item key={o.value || NONE} value={o.value === "" ? NONE : o.value} className={`pop-item ${mono ? "mono" : ""}`}>
+                <SL.ItemText>{o.label}</SL.ItemText>
+                <SL.ItemIndicator className="pop-check">
+                  <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </SL.ItemIndicator>
+              </SL.Item>
+            ))}
+          </SL.Viewport>
+        </SL.Content>
+      </SL.Portal>
+    </SL.Root>
+  );
+}
+
+/** A checkbox whose tick draws itself. With children it is a labelled row. */
+export function Check({ checked, onChange, label, children, disabled }: { checked: boolean; onChange: (v: boolean) => void; label?: string; children?: ReactNode; disabled?: boolean }) {
+  const box = (
+    <CB.Root className="cbx" checked={checked} onCheckedChange={(v) => onChange(v === true)} aria-label={children ? undefined : label} disabled={disabled}>
+      <CB.Indicator className="cbx-i">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </CB.Indicator>
+    </CB.Root>
+  );
+  if (!children) return box;
+  return (
+    <label className="check">
+      {box}
+      {children}
+    </label>
+  );
+}
+
+/** An on/off switch, for a setting that takes effect as a whole (a bucket being public). */
+export function Toggle({ checked, onChange, children, disabled }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode; disabled?: boolean }) {
+  return (
+    <label className="check toggle">
+      <SW.Root className="sw" checked={checked} onCheckedChange={onChange} disabled={disabled}>
+        <SW.Thumb className="sw-t" />
+      </SW.Root>
+      {children}
+    </label>
+  );
+}
+
+// ---- dropdown menu ----
+export type MenuItem = { label: ReactNode; icon?: string; onSelect: () => void; danger?: boolean; hint?: ReactNode } | "sep" | { group: string };
+/** Animate UI's dropdown menu: the items open from the trigger, the highlight glides from item to item. */
+export function Menu({ trigger, items, align = "end", label }: { trigger: React.ReactElement; items: MenuItem[]; align?: "start" | "end"; label?: string }) {
+  return (
+    <DM.Root modal={false}>
+      <DM.Trigger asChild>{trigger}</DM.Trigger>
+      <DM.Portal>
+        <DM.Content className="pop menu-pop" align={align} sideOffset={6} aria-label={label}>
+          {items.map((it, i) =>
+            it === "sep" ? (
+              <DM.Separator key={i} className="pop-sep" />
+            ) : "group" in it ? (
+              <DM.Label key={i} className="pop-label">
+                {it.group}
+              </DM.Label>
+            ) : (
+              <DM.Item key={i} className={`pop-item ${it.danger ? "danger" : ""}`} onSelect={it.onSelect}>
+                {it.icon && <Icon name={it.icon} size={14} />}
+                <span>{it.label}</span>
+                {it.hint && <span className="pop-hint">{it.hint}</span>}
+              </DM.Item>
+            ),
+          )}
+        </DM.Content>
+      </DM.Portal>
+    </DM.Root>
+  );
+}
+
+// ---- tooltip ----
+/** A label that appears beside a control, Animate UI's tooltip (it springs out from the side it opens on). */
+export function Tip({ label, side = "right", children }: { label: ReactNode; side?: "top" | "right" | "bottom" | "left"; children: React.ReactElement }) {
+  return (
+    <TT.Root>
+      <TT.Trigger asChild>{children}</TT.Trigger>
+      <TT.Portal>
+        <TT.Content className="tip" side={side} sideOffset={8}>
+          {label}
+        </TT.Content>
+      </TT.Portal>
+    </TT.Root>
+  );
+}
+
+/** Where focus goes back to when a dialog opened from code (no Radix trigger) closes: what had it when it opened. */
+export function useReturnFocus(open: boolean) {
+  const back = useRef<HTMLElement | null>(null);
+  const was = useRef(false);
+  if (open && !was.current && typeof document !== "undefined") back.current = document.activeElement as HTMLElement | null;
+  was.current = open;
+  return (e: Event) => {
+    if (back.current?.isConnected) {
+      e.preventDefault();
+      back.current.focus();
+    }
+  };
+}
+
 // ---- sheet ----
 export function Sheet({ open, onClose, title, head, children, foot, wide }: { open: boolean; onClose: () => void; title: string; head?: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean }) {
-  const ref = useRef<HTMLElement>(null);
-  const back = useRef<Element | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    back.current = document.activeElement;
-    const t = setTimeout(() => {
-      const first = ref.current?.querySelector<HTMLElement>("[data-autofocus], input, textarea, select") || ref.current?.querySelector<HTMLElement>("button");
-      first?.focus();
-    }, 0);
-    const k = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector(".modal")) onClose();
-      if (e.key === "Tab" && ref.current) {
-        const f = [...ref.current.querySelectorAll<HTMLElement>("button:not([disabled]),[href],input,select,textarea,[tabindex]:not([tabindex='-1'])")];
-        if (!f.length) return;
-        const [a, z] = [f[0], f[f.length - 1]];
-        if (e.shiftKey && document.activeElement === a) {
-          z.focus();
-          e.preventDefault();
-        } else if (!e.shiftKey && document.activeElement === z) {
-          a.focus();
-          e.preventDefault();
-        }
-      }
-    };
-    document.addEventListener("keydown", k);
-    return () => {
-      clearTimeout(t);
-      document.removeEventListener("keydown", k);
-      (back.current as HTMLElement | null)?.focus?.();
-    };
-  }, [open, onClose]);
-  if (!open) return null;
+  // Animate UI's Dialog with data-side="right" slides in from the edge; Radix traps focus, closes on Esc and returns
+  // focus. What it showed is kept while it slides out, since callers often clear the thing it was showing on close.
+  const kept = useRef({ title, head, children, foot });
+  const onCloseAutoFocus = useReturnFocus(open);
+  if (open) kept.current = { title, head, children, foot };
+  const k = kept.current;
   return (
-    <>
-      <div className="scrim" onClick={onClose} />
-      <aside ref={ref} className="sheet" role="dialog" aria-modal="true" aria-label={title} style={wide ? { width: "min(880px,100vw)" } : undefined}>
-        <div className="sh-head">
-          <h2>{title}</h2>
-          {head}
-          <span className="sp" />
-          <Btn kind="ghost" iconOnly icon="x" aria-label="Close (Esc)" onClick={onClose} />
-        </div>
-        <div className="sh-body">{children}</div>
-        {foot && <div className="sh-foot">{foot}</div>}
-      </aside>
-    </>
+    <D.Root open={open} onOpenChange={(o) => !o && onClose()}>
+      <D.Portal>
+        <D.Overlay className="scrim" />
+        <D.Content
+          data-side="right"
+          className="sheet"
+          onCloseAutoFocus={onCloseAutoFocus}
+          aria-describedby={undefined}
+          style={wide ? { width: "min(880px,100vw)" } : undefined}
+          onOpenAutoFocus={(e) => {
+            const el = e.currentTarget as HTMLElement;
+            const first = el.querySelector<HTMLElement>("[data-autofocus], .sh-body input, .sh-body textarea, .sh-body select");
+            if (first) {
+              e.preventDefault();
+              first.focus();
+            }
+          }}
+        >
+          <div className="sh-head">
+            <D.Title asChild>
+              <h2>{k.title}</h2>
+            </D.Title>
+            {k.head}
+            <span className="sp" />
+            <D.Close asChild>
+              <Btn kind="ghost" iconOnly icon="x" aria-label="Close (Esc)" />
+            </D.Close>
+          </div>
+          <div className="sh-body">{k.children}</div>
+          {k.foot && <div className="sh-foot">{k.foot}</div>}
+        </D.Content>
+      </D.Portal>
+    </D.Root>
   );
 }
 
@@ -316,46 +465,52 @@ type Ask = { title: string; body?: ReactNode; ok: string; danger?: boolean; reso
 const ConfirmCtx = createContext<(a: Omit<Ask, "resolve">) => Promise<boolean>>(async () => false);
 export const useConfirm = () => useContext(ConfirmCtx);
 
-function Modal({ ask, done }: { ask: Ask; done: (v: boolean) => void }) {
+function Modal({ ask, open, done }: { ask: Ask; open: boolean; done: (v: boolean) => void }) {
   const [typed, setTyped] = useState("");
-  const okRef = useRef<HTMLButtonElement>(null);
   const inRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    (ask.type ? inRef.current : okRef.current)?.focus();
-    const k = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        done(false);
-      }
-    };
-    document.addEventListener("keydown", k, true);
-    return () => document.removeEventListener("keydown", k, true);
-  }, [ask, done]);
+  useEffect(() => setTyped(""), [ask]);
+  const onCloseAutoFocus = useReturnFocus(open);
   const can = !ask.type || typed === ask.type;
   return (
-    <>
-      <div className="modal-scrim" onClick={() => done(false)} />
-      <div className="modal" role="alertdialog" aria-modal="true" aria-label={ask.title}>
-        <div className="m-body">
-          <h2>{ask.title}</h2>
-          {ask.body && <div className="muted">{ask.body}</div>}
-          {ask.type && (
-            <label className="fl">
-              <span>
-                Type <code className="inline">{ask.type}</code> to confirm
-              </span>
-              <input ref={inRef} className="in mono" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === "Enter" && can && done(true)} />
-            </label>
-          )}
-        </div>
-        <div className="m-foot">
-          <Btn onClick={() => done(false)}>Cancel</Btn>
-          <Btn ref={okRef} kind={ask.danger ? "danger" : "primary"} disabled={!can} onClick={() => done(true)}>
-            {ask.ok}
-          </Btn>
-        </div>
-      </div>
-    </>
+    <AD.Root open={open} onOpenChange={(o) => !o && done(false)}>
+      <AD.Portal>
+        <AD.Overlay className="modal-scrim" />
+        <AD.Content
+          className="modal"
+          aria-describedby={undefined}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onOpenAutoFocus={(e) => {
+            if (ask.type) {
+              e.preventDefault();
+              inRef.current?.focus();
+            }
+          }}
+        >
+          <div className="m-body">
+            <AD.Title asChild>
+              <h2>{ask.title}</h2>
+            </AD.Title>
+            {ask.body && <div className="muted">{ask.body}</div>}
+            {ask.type && (
+              <label className="fl">
+                <span>
+                  Type <code className="inline">{ask.type}</code> to confirm
+                </span>
+                <input ref={inRef} className="in mono" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === "Enter" && can && done(true)} />
+              </label>
+            )}
+          </div>
+          <div className="m-foot">
+            <AD.Cancel asChild>
+              <Btn>Cancel</Btn>
+            </AD.Cancel>
+            <Btn kind={ask.danger ? "danger" : "primary"} disabled={!can} onClick={() => done(true)} autoFocus={!ask.type}>
+              {ask.ok}
+            </Btn>
+          </div>
+        </AD.Content>
+      </AD.Portal>
+    </AD.Root>
   );
 }
 
@@ -379,21 +534,38 @@ export function Providers({ children }: { children: ReactNode }) {
     bad: useCallback((text: ReactNode) => show({ text, bad: true }), [show]),
   };
   const confirm = useCallback((a: Omit<Ask, "resolve">) => new Promise<boolean>((resolve) => setAsk({ ...a, resolve })), []);
+  // the last question stays mounted so the dialog can animate out after it is answered
+  const lastAsk = useRef<Ask | null>(null);
+  if (ask) lastAsk.current = ask;
+  const last = lastAsk.current;
   return (
+    <AnimateUIProvider tempo={0.9}>
+    <TT.Provider delayDuration={300}>
     <ToastCtx.Provider value={api}>
       <ConfirmCtx.Provider value={confirm}>
         {children}
-        {ask && (
+        {last && (
           <Modal
-            ask={ask}
+            ask={last}
+            open={!!ask}
             done={(v) => {
+              if (!ask) return;
               ask.resolve(v);
               setAsk(null);
             }}
           />
         )}
+        <div className="toast-at" role="status" aria-live="polite">
+        <AnimatePresence>
         {toast && (
-          <div className={`toast ${toast.bad ? "bad" : ""}`} role="status" key={toast.id}>
+          <motion.div
+            className={`toast ${toast.bad ? "bad" : ""}`}
+            key={toast.id}
+            initial={{ opacity: 0, y: 12, scale: 0.97, filter: "blur(4px)" }}
+            animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)" }}
+            exit={{ opacity: 0, y: 8, scale: 0.98, filter: "blur(4px)" }}
+            transition={{ type: "spring", stiffness: 380, damping: 32 }}
+          >
             <Icon name={toast.bad ? "warn" : "checkc"} />
             <span>{toast.text}</span>
             {toast.action && (
@@ -407,9 +579,13 @@ export function Providers({ children }: { children: ReactNode }) {
               </Btn>
             )}
             <Btn kind="ghost" iconOnly small icon="x" aria-label="Dismiss" onClick={() => setToast(null)} />
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
+        </div>
       </ConfirmCtx.Provider>
     </ToastCtx.Provider>
+    </TT.Provider>
+    </AnimateUIProvider>
   );
 }

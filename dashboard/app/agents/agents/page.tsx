@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentName, AgentsOff } from "@/components/run";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Secret, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Secret, Sheet, useConfirm, useToast, Select } from "@/components/ui";
 import { Agent, api, apiBase } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { ago } from "@/lib/format";
@@ -140,10 +140,7 @@ function NewAgent({ open, policies, onClose, onDone }: { open: boolean; policies
             </label>
             <label className="fl">
               <span>Merge policy</span>
-              <select className="in mono" value={policy} onChange={(e) => setPolicy(e.target.value)}>
-                <option value="">the default</option>
-                {names.map((n) => <option key={n}>{n}</option>)}
-              </select>
+              <Select mono value={policy} onChange={setPolicy} options={[{ value: "", label: "the default" }, ...names.map((n) => ({ value: n, label: n }))]} />
               <small>What its runs may merge on their own; anything more waits for a person.</small>
             </label>
             <button type="submit" hidden />

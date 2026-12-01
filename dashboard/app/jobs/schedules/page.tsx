@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Frame } from "@/components/shell";
 import { JobsMenu } from "@/components/menus";
 import { JobSheet } from "@/components/jobs";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Sheet, useConfirm, useToast, Select } from "@/components/ui";
 import { api, Fn, Job, Schedule } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { ago, when } from "@/lib/format";
@@ -141,10 +141,7 @@ function NewSchedule({ open, onClose, onDone }: { open: boolean; onClose: () => 
       <form className="form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <label className="fl">
           <span>Function</span>
-          <select className="in mono" value={fn} onChange={(e) => setFn(e.target.value)} required data-autofocus>
-            <option value="">Choose one</option>
-            {list.map((f) => <option key={f.id} value={f.name}>{f.name}</option>)}
-          </select>
+          <Select mono required autoFocus name="function" value={fn} onChange={setFn} options={list.map((f) => ({ value: f.name, label: f.name }))} />
         </label>
         <label className="fl">
           <span>When (cron, UTC)</span>
