@@ -13,10 +13,10 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 const NODE_RUNNER: &str = include_str!("shim/runner.mjs");
-const NODE_SDK: &str = include_str!("shim/chronobase.mjs");
-const NODE_TYPES: &str = include_str!("shim/chronobase.d.ts");
+const NODE_SDK: &str = include_str!("../../../sdk/typescript/index.mjs");
+const NODE_TYPES: &str = include_str!("../../../sdk/typescript/index.d.ts");
 const PY_RUNNER: &str = include_str!("shim/runner.py");
-const PY_SDK: &str = include_str!("shim/chronobase.py");
+const PY_SDK: &str = include_str!("../../../sdk/python/chronobase/__init__.py");
 
 /// The longest a failed job waits before its next attempt.
 const MAX_BACKOFF_MS: i64 = 3_600_000;

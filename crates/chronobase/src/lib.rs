@@ -10,6 +10,8 @@
 //! `Running::stop` takes it down in the other order.
 
 pub mod http;
+pub mod mcp;
+pub mod oauth;
 pub mod studio;
 
 use cb_auth::{ApiKeys, Auth};
@@ -34,6 +36,10 @@ pub struct App {
     /// Agents' runs; None in postgres mode when no chronos engine is installed.
     pub agents: Option<cb_agents::Agents>,
     pub jobs: cb_jobs::Jobs,
+    /// Where this server is reached (`auth.external_url`): the OAuth issuer, approval links.
+    pub external: String,
+    /// The instance's secret OAuth requests are sealed with.
+    pub oauth_secret: String,
     /// The last requests answered, for the dashboard's logs.
     pub requests: std::sync::Arc<studio::Requests>,
 }
@@ -225,6 +231,8 @@ async fn bring_up(
         storage,
         agents,
         jobs,
+        external: auth_cfg.external_url.clone().unwrap_or_default().trim_end_matches('/').to_string(),
+        oauth_secret: secrets.jwt_secret.clone(),
         requests: Default::default(),
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();

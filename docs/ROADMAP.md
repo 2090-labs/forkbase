@@ -10,8 +10,8 @@ Chronobase is built in milestones, each one PR with its tests green on both data
 | M3 | Storage: buckets, objects (local disk or S3), signed URLs, policies | done |
 | M4 | Agents: agent identities, per-run tokens, a world per run, propose/merge/undo, policies as code, approvals (web, Slack, email), webhooks, held side effects | done |
 | M5 | Dashboard: Next.js (`output: 'export'`) built into the binary at `/dashboard`: tables and SQL, auth users, storage, agents and runs, approvals, worlds and undo, logs | done |
-| M6 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers (adds the dashboard's jobs pages) | this PR |
-| M7 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | |
+| M6 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers (adds the dashboard's jobs pages) | done |
+| M7 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | this PR |
 | M8 | Observability (run ledger, OpenTelemetry), docs, signed releases (`--profile dist`) and image, example app | |
 
 ## Design notes
@@ -37,3 +37,14 @@ Chronobase is built in milestones, each one PR with its tests green on both data
 - **The step journal is HTTP.** A function's `step` and `sleep` call `/jobs/v1/self` with the job's token instead of
   holding a database connection, so the same SDK works from any runtime and a job never sees Chronobase's database
   password. Event triggers read `agents.events`, the table webhooks already deliver from.
+- **MCP lives in the app crate.** Its tools span agents, jobs and the schema, so `mcp.rs` and `oauth.rs` sit in
+  `chronobase` beside the router rather than in a crate of their own.
+- **An MCP client is always one agent.** The operator picks the agent on the consent page; every tool runs as it,
+  under its merge policy. No tool approves, rejects or undoes: those stay a person's, in the dashboard (decided
+  2026-12-01). The service key is refused as an MCP bearer; an agent's `cba_` token works for clients without OAuth.
+- **OAuth is self-contained and stateless at the edge.** Open dynamic registration (public clients, PKCE S256
+  only); the pending authorization is sealed into the consent link instead of stored; codes, access and refresh
+  tokens are stored hashed in `mcp.*`. A reused code or a refresh token replayed after 10 s ends the grant.
+- **One SDK module serves both sides.** `sdk/typescript/index.mjs` and `sdk/python/chronobase/__init__.py` are the
+  client and the job helpers (`step`, `sleep`, `sql`, `context`); the job runtime ships the same files, so a function
+  can `import { createClient, step } from "chronobase"` with no install.

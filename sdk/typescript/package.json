@@ -1,0 +1,17 @@
+{
+  "name": "chronobase",
+  "version": "0.1.0",
+  "description": "Chronobase for TypeScript and JavaScript: agents' runs (worlds, propose, review), jobs, and the job runtime's helpers. Tables, auth, storage and realtime work with supabase-js.",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.mjs" }
+  },
+  "files": ["index.mjs", "index.d.ts", "README.md"],
+  "engines": { "node": ">=18" },
+  "peerDependencies": { "@supabase/supabase-js": "^2" },
+  "peerDependenciesMeta": { "@supabase/supabase-js": { "optional": true } },
+  "license": "FSL-1.1-ALv2",
+  "keywords": ["chronobase", "agents", "database", "mcp", "supabase"]
+}

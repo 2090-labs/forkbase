@@ -32,6 +32,7 @@ export function AgentsMenu() {
         <MenuLink href="/agents/agents/">Agents</MenuLink>
         <MenuLink href="/agents/policies/">Policies</MenuLink>
         <MenuLink href="/agents/webhooks/">Webhooks</MenuLink>
+        <MenuLink href="/agents/connections/">Connected apps</MenuLink>
       </MenuSec>
       <MenuSec label="Activity">
         <MenuLink href="/logs/?src=agents" on={false}>Agent events</MenuLink>

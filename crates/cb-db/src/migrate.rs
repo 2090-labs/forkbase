@@ -20,6 +20,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 4, name: "storage", sql: include_str!("../migrations/0004_storage.sql") },
     Migration { version: 5, name: "agents", sql: include_str!("../migrations/0005_agents.sql") },
     Migration { version: 6, name: "jobs", sql: include_str!("../migrations/0006_jobs.sql") },
+    Migration { version: 7, name: "mcp", sql: include_str!("../migrations/0007_mcp.sql") },
 ];
 
 const LEDGER: &str = "create schema if not exists chronobase;

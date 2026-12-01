@@ -354,6 +354,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Agents and tokens", href: "/agents/agents/", g: "Agents" },
   { label: "Merge policies", href: "/agents/policies/", g: "Agents" },
   { label: "Webhooks", href: "/agents/webhooks/", g: "Agents" },
+  { label: "Connected apps", href: "/agents/connections/", g: "Agents" },
   { label: "Jobs", href: "/jobs/", g: "Jobs" },
   { label: "Functions", href: "/jobs/functions/", g: "Jobs" },
   { label: "Deploy a function", href: "/jobs/functions/?new=1", g: "Jobs" },

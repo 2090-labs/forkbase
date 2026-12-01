@@ -105,36 +105,45 @@ async fn delete_function(State(j): State<Jobs>, h: HeaderMap, Path(name): Path<S
 async fn invoke(State(j): State<Jobs>, h: HeaderMap, Path(name): Path<String>, Query(q): Query<HashMap<String, String>>, b: axum::body::Bytes) -> Out {
     j.service(&h).await?;
     let req = body(&b)?;
-    let f = j.function(&name).await?;
-    if f.disabled {
-        return Err(Fail::conflict("disabled", format!("function {name} is disabled")));
-    }
-    let now = now_ms();
-    let run_at = match (&req["delay_s"], &req["run_at"]) {
-        (Value::Null, Value::Null) => now,
-        (d, Value::Null) => now + d.as_u64().filter(|d| *d <= 366 * 86_400).ok_or_else(|| Fail::bad("delay_s: seconds, up to a year"))? as i64 * 1000,
-        (Value::Null, t) => t.as_i64().filter(|t| *t > 0).ok_or_else(|| Fail::bad("run_at: Unix milliseconds"))?,
-        _ => return Err(Fail::bad("delay_s or run_at, not both")),
-    };
-    let key = match &req["idempotency_key"] {
-        Value::Null => None,
-        Value::String(k) if !k.is_empty() && k.len() <= 200 => Some(format!("key:{}:{k}", f.id)),
-        _ => return Err(Fail::bad("idempotency_key: a string of up to 200 characters")),
-    };
-    let payload = req.get("payload").cloned().unwrap_or(Value::Null);
-    let (is_new, job) = j.enqueue(&f, &payload, run_at, "api", 0, key).await?;
-    let wait = q.get("wait").and_then(|w| w.parse::<u64>().ok()).unwrap_or(0).min(60);
-    let id = job["id"].as_str().unwrap_or_default().to_string();
-    let mut job = job;
-    if wait > 0 {
-        let until = tokio::time::Instant::now() + Duration::from_secs(wait);
-        while tokio::time::Instant::now() < until && !matches!(job["status"].as_str(), Some("succeeded" | "failed" | "canceled")) {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            job = j.job(&id).await?;
-        }
-    }
+    let wait = q.get("wait").and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
+    let (is_new, job) = j.invoke(&name, &req, wait).await?;
     let status = if is_new { StatusCode::ACCEPTED } else { StatusCode::OK };
     Ok((status, Json(job)).into_response())
+}
+
+impl Jobs {
+    /// Starts a job of function `name`: `req` is `{payload, delay_s | run_at, idempotency_key}`. Waits up to `wait_s`
+    /// (at most 60) for it to end. Whether the job is new (not an earlier one with the same key), and the job.
+    pub async fn invoke(&self, name: &str, req: &Value, wait_s: u64) -> Res<(bool, Value)> {
+        let f = self.function(name).await?;
+        if f.disabled {
+            return Err(Fail::conflict("disabled", format!("function {name} is disabled")));
+        }
+        let now = now_ms();
+        let run_at = match (&req["delay_s"], &req["run_at"]) {
+            (Value::Null, Value::Null) => now,
+            (d, Value::Null) => now + d.as_u64().filter(|d| *d <= 366 * 86_400).ok_or_else(|| Fail::bad("delay_s: seconds, up to a year"))? as i64 * 1000,
+            (Value::Null, t) => t.as_i64().filter(|t| *t > 0).ok_or_else(|| Fail::bad("run_at: Unix milliseconds"))?,
+            _ => return Err(Fail::bad("delay_s or run_at, not both")),
+        };
+        let key = match &req["idempotency_key"] {
+            Value::Null => None,
+            Value::String(k) if !k.is_empty() && k.len() <= 200 => Some(format!("key:{}:{k}", f.id)),
+            _ => return Err(Fail::bad("idempotency_key: a string of up to 200 characters")),
+        };
+        let payload = req.get("payload").cloned().unwrap_or(Value::Null);
+        let (is_new, mut job) = self.enqueue(&f, &payload, run_at, "api", 0, key).await?;
+        let wait = wait_s.min(60);
+        let id = job["id"].as_str().unwrap_or_default().to_string();
+        if wait > 0 {
+            let until = tokio::time::Instant::now() + Duration::from_secs(wait);
+            while tokio::time::Instant::now() < until && !matches!(job["status"].as_str(), Some("succeeded" | "failed" | "canceled")) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                job = self.job(&id).await?;
+            }
+        }
+        Ok((is_new, job))
+    }
 }
 
 async fn list_jobs(State(j): State<Jobs>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {

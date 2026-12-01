@@ -23,6 +23,8 @@ pub fn router(app: App) -> Router {
         .merge(app.storage.router())
         .merge(app.agents.as_ref().map(|a| a.router()).unwrap_or_default())
         .merge(app.jobs.router())
+        .merge(crate::oauth::router(app.clone()))
+        .merge(crate::mcp::router(app.clone()))
         .merge(crate::studio::router(app.clone()))
         .layer(axum::middleware::from_fn_with_state(app, crate::studio::record))
 }
