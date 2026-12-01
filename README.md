@@ -7,9 +7,9 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M1 (auth)**. The server, both database modes, the bundled engine, health checks, and sign-in for the
-> app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin) work. REST, storage,
-> realtime, agents, runtime, MCP and the dashboard come in M2–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> Status: **M2 (REST and realtime)**. The server, both database modes, the bundled engine, health checks, sign-in
+> for the app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin), the auto REST
+> API and realtime work. Storage, agents, the dashboard, runtime, MCP and the release come in M3–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -67,6 +67,9 @@ agents still work in worlds and merge.
 | `CHRONOBASE_MAIL` | `auth.email.mode`: `log` (default), `smtp`, `file`, `off` |
 | `CHRONOBASE_MAIL_FROM`, `CHRONOBASE_SMTP_HOST`, `CHRONOBASE_SMTP_PORT`, `CHRONOBASE_SMTP_USER`, `CHRONOBASE_SMTP_PASSWORD`, `CHRONOBASE_SMTP_TLS` | `auth.email.*` |
 | `CHRONOBASE_GOOGLE_CLIENT_ID`, `CHRONOBASE_GOOGLE_CLIENT_SECRET`, `CHRONOBASE_GITHUB_CLIENT_ID`, `CHRONOBASE_GITHUB_CLIENT_SECRET` | `auth.google`, `auth.github` |
+| `CHRONOBASE_REST_SCHEMAS` | `rest.schemas`: the schemas the REST API serves (default `public`) |
+| `CHRONOBASE_MAX_ROWS` | `rest.max_rows`: the most rows one read returns (default 1000) |
+| `CHRONOBASE_REALTIME_TABLES` | `realtime.tables`: tables that send their changes (`schema.table`, comma-separated) |
 
 ## HTTP
 
@@ -76,6 +79,8 @@ agents still work in worlds and merge.
 | `GET /health` | 200 when the database (and in chronos mode the engine) answers, 503 otherwise |
 | `GET /metrics` | Prometheus text |
 | `/auth/v1/...` | sign-in for your app's people (below) |
+| `/rest/v1/...` | your tables, as the caller, under row-level security (below) |
+| `/realtime/v1/...` | changes and broadcasts over WebSocket (below) |
 
 ## Auth
 
@@ -103,6 +108,55 @@ Emailed links and social sign-ins return to your page (`auth.site_url`, or an al
 one-time `?code=` that only the PKCE `code_verifier` your page kept can redeem: tokens never travel in a URL.
 Failed sign-ins are throttled (10 per 15 minutes per address, and per IP when a proxy sets `X-Forwarded-For`);
 emails are capped at 5 of a kind per address per hour.
+
+## REST
+
+`/rest/v1/<table>` serves the tables and views of `rest.schemas`, as PostgREST does, so `supabase-js`
+(`createClient(url, anonKey)`, then `.from('notes').select()`) and plain HTTP both work:
+
+| | |
+|---|---|
+| `GET /rest/v1/notes?select=id,body,tags(name)&n=gt.1&order=n.desc&limit=20` | read; `Prefer: count=exact` adds the total to `Content-Range` |
+| `POST /rest/v1/notes` | insert one object or an array; `Prefer: resolution=merge-duplicates` upserts (`on_conflict=cols`, default the primary key) |
+| `PATCH /rest/v1/notes?id=eq.5` | update the rows the filters match (a filter is required) |
+| `DELETE /rest/v1/notes?id=eq.5` | delete them (a filter is required) |
+| `GET /rest/v1/` | the served tables, columns and keys |
+
+Filters: `eq neq gt gte lt lte like ilike is in cs cd`, `not.` before any, `or=(a.eq.1,and(b.gt.2,c.is.null))`.
+`Prefer: return=representation` returns the written rows; `Accept: application/vnd.pgrst.object+json` asks for
+exactly one row. One level of embedding follows single-column foreign keys either way (`tags(name)`,
+`note:notes(body)`, `rel!column(...)` when two keys join the same tables).
+
+Each request runs as a database role: `anon` (the anon key alone), `authenticated` (a signed-in person) or
+`service_role` (the service key, which bypasses row-level security). Chronobase makes these roles at start. A new
+table is closed to `anon` and `authenticated` until you grant it, and row-level security decides which rows:
+
+```sql
+create table notes (id text primary key, owner text not null, body text);
+grant select, insert, update, delete on notes to authenticated;
+alter table notes enable row level security;
+create policy own on notes for all to authenticated using (owner = auth.uid()) with check (owner = auth.uid());
+```
+
+`auth.uid()`, `auth.role()` and `auth.jwt()` read the caller's token claims (`request.jwt.claims`).
+
+## Realtime
+
+`/realtime/v1/websocket?apikey=<key>&vsn=1.0.0` speaks the protocol `supabase-js` uses
+(`supabase.channel('notes').on('postgres_changes', {event: '*', schema: 'public', table: 'notes'}, cb)`):
+
+- **Changes** of the tables that send them: `realtime.tables`, or while running
+  `POST /realtime/v1/tables {"table": "public.notes"}` (and `GET`, `DELETE /realtime/v1/tables/public.notes`)
+  with the service key. Filters: `col=eq.value` (`eq neq lt lte gt gte in`).
+- **Who sees what:** the service key gets every change as written. Anyone else gets an insert or update only if
+  they may select that row (by primary key, under their own role and policies), and then the row as they read it at
+  that moment, with only the columns they may select; a delete comes as the row's primary key alone. A table without
+  a primary key sends changes to the service key only. A channel whose token expires stops getting changes: send a
+  new token (`access_token`) and join again.
+- **Broadcast:** messages between the sockets joined to one topic (`self` and `ack` as in supabase-js).
+- Changes travel by `LISTEN`/`NOTIFY`, so every Chronobase on the database sends them. A row over about 8 KB is
+  sent without its values. Changes made while Chronobase is reconnecting to the database are not sent: read the
+  table again when a channel reconnects. Presence and private channels are not supported yet.
 
 ## Build and test
 

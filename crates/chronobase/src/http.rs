@@ -17,6 +17,8 @@ pub fn router(app: App) -> Router {
         .route("/metrics", get(metrics))
         .with_state(app.clone())
         .merge(app.auth.router())
+        .merge(app.rest.router())
+        .merge(app.realtime.router())
 }
 
 async fn root(State(app): State<App>) -> Json<Value> {
@@ -25,7 +27,9 @@ async fn root(State(app): State<App>) -> Json<Value> {
         "version": cb_core::VERSION,
         "mode": app.mode.as_str(),
         "health": "/health",
-        "auth": format!("{}", cb_auth::PREFIX),
+        "auth": cb_auth::PREFIX,
+        "rest": cb_rest::PREFIX,
+        "realtime": cb_realtime::PREFIX,
     }))
 }
 

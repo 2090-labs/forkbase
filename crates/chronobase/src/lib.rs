@@ -3,7 +3,8 @@
 //! 1. the data folder and its secrets;
 //! 2. in chronos mode, the bundled engine (`cb_engine::Supervisor`), which then is the database;
 //! 3. the database pool, and Chronobase's own schemas (`cb_db::migrate`);
-//! 4. the services: auth (`cb_auth`), whose API keys are written to `<data>/api-keys.json`;
+//! 4. the services: auth (`cb_auth`), whose API keys are written to `<data>/api-keys.json`; the REST API
+//!    (`cb_rest`), which makes the roles requests run as; realtime (`cb_realtime`), listening for changes;
 //! 5. the HTTP server (`http`).
 //!
 //! `Running::stop` takes it down in the other order.
@@ -26,6 +27,8 @@ pub struct App {
     pub instance: String,
     pub started: std::time::Instant,
     pub auth: Auth,
+    pub rest: cb_rest::Rest,
+    pub realtime: cb_realtime::Realtime,
 }
 
 /// Where the API keys are written for the operator (`chronobase keys`).
@@ -43,6 +46,7 @@ pub struct Running {
     server: tokio::task::JoinHandle<()>,
     supervisor: Option<Supervisor>,
     pruning: tokio::task::JoinHandle<()>,
+    listening: tokio::task::JoinHandle<()>,
 }
 
 impl Running {
@@ -53,6 +57,7 @@ impl Running {
         }
         let _ = tokio::time::timeout(std::time::Duration::from_secs(30), &mut self.server).await;
         self.pruning.abort();
+        self.listening.abort();
         if let Some(sup) = &self.supervisor {
             sup.stop().await;
         }
@@ -110,8 +115,8 @@ pub async fn start(cfg: Config) -> Result<Running, String> {
         }
     };
     match bring_up(&cfg, &secrets, engine, &url, ca.as_deref()).await {
-        Ok(Up { app, addr, keys, shutdown, server, pruning }) => {
-            Ok(Running { addr, app, keys, shutdown: Some(shutdown), server, supervisor, pruning })
+        Ok(Up { app, addr, keys, shutdown, server, pruning, listening }) => {
+            Ok(Running { addr, app, keys, shutdown: Some(shutdown), server, supervisor, pruning, listening })
         }
         Err(e) => {
             if let Some(sup) = &supervisor {
@@ -129,6 +134,7 @@ struct Up {
     shutdown: tokio::sync::oneshot::Sender<()>,
     server: tokio::task::JoinHandle<()>,
     pruning: tokio::task::JoinHandle<()>,
+    listening: tokio::task::JoinHandle<()>,
 }
 
 async fn bring_up(
@@ -167,8 +173,12 @@ async fn bring_up(
     let text = serde_json::to_vec_pretty(&keys).map_err(|e| e.to_string())?;
     let path = api_keys_path(&cfg.data);
     cb_core::write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let rest = cb_rest::Rest::new(db.clone(), auth.clone(), cfg.rest.clone());
+    rest.prepare().await.map_err(|e| format!("the REST API: {e}"))?;
+    let realtime = cb_realtime::Realtime::new(rest.clone(), cfg.realtime.clone());
+    let listening = realtime.start().await.map_err(|e| format!("realtime: {e}"))?;
     let pruning = auth.start_pruning();
-    let app = App { db, mode: cfg.mode, engine, instance, started: std::time::Instant::now(), auth };
+    let app = App { db, mode: cfg.mode, engine, instance, started: std::time::Instant::now(), auth, rest, realtime };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
     let server = tokio::spawn(async move {
@@ -180,7 +190,7 @@ async fn bring_up(
         }
     });
     tracing::info!(%addr, mode = cfg.mode.as_str(), keys = %path.display(), "chronobase is serving");
-    Ok(Up { app, addr, keys, shutdown: tx, server, pruning })
+    Ok(Up { app, addr, keys, shutdown: tx, server, pruning, listening })
 }
 
 /// This database's instance id, made on first start. A database set up in the other mode is refused.

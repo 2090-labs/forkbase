@@ -66,6 +66,36 @@ pub struct Db {
     pool: Pool,
     kind: Kind,
     version: String,
+    /// How the pool connects, kept for connections of their own (`listen`).
+    cfg: tokio_postgres::Config,
+    tls: tokio_postgres_rustls::MakeRustlsConnect,
+}
+
+/// A notification from `LISTEN`.
+#[derive(Debug, Clone)]
+pub struct Notification {
+    pub channel: String,
+    pub payload: String,
+}
+
+/// A connection of its own that listens on one channel. `next` gives its notifications in order and None once the
+/// connection is gone (the caller connects again: what was sent meanwhile is lost).
+pub struct Listening {
+    rx: tokio::sync::mpsc::UnboundedReceiver<Notification>,
+    _client: tokio_postgres::Client,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Listening {
+    pub async fn next(&mut self) -> Option<Notification> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// TLS for a Postgres reached over the network, against the public roots (Supabase, Neon, RDS...): used when the
@@ -113,7 +143,7 @@ impl Db {
             cfg.application_name("chronobase");
         }
         cfg.connect_timeout(Duration::from_secs(10));
-        let mgr = Manager::from_config(cfg, tls, ManagerConfig { recycling_method: RecyclingMethod::Fast });
+        let mgr = Manager::from_config(cfg.clone(), tls.clone(), ManagerConfig { recycling_method: RecyclingMethod::Fast });
         let pool = Pool::builder(mgr)
             .max_size(size)
             .wait_timeout(Some(Duration::from_secs(30)))
@@ -124,7 +154,7 @@ impl Db {
         let conn = pool.get().await.map_err(|e| DbError::Connect(pool_error(&e)))?;
         let version: String = conn.query_one("select version()", &[]).await?.get(0);
         drop(conn);
-        Ok(Db { kind: Kind::of_version(&version), version, pool })
+        Ok(Db { kind: Kind::of_version(&version), version, pool, cfg, tls })
     }
 
     pub fn kind(&self) -> Kind {
@@ -145,6 +175,37 @@ impl Db {
         let c = self.conn().await?;
         c.query_one("select 1", &[]).await?;
         Ok(())
+    }
+
+    /// Listens on `channel` (letters, digits and _) on a connection of its own, outside the pool.
+    pub async fn listen(&self, channel: &str) -> Result<Listening, DbError> {
+        use futures_util::StreamExt;
+        if channel.is_empty() || !channel.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(DbError::Url(format!("channel {channel:?}: letters, digits and _ only")));
+        }
+        let (client, mut conn) =
+            self.cfg.connect(self.tls.clone()).await.map_err(|e| DbError::Connect(sql_words(&e)))?;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut messages = futures_util::stream::poll_fn(move |cx| conn.poll_message(cx));
+            while let Some(m) = messages.next().await {
+                match m {
+                    Ok(tokio_postgres::AsyncMessage::Notification(n)) => {
+                        let n = Notification { channel: n.channel().to_string(), payload: n.payload().to_string() };
+                        if tx.send(n).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!("listening connection: {}", sql_words(&e));
+                        break;
+                    }
+                }
+            }
+        });
+        client.batch_execute(&format!("listen {channel}")).await?;
+        Ok(Listening { rx, _client: client, task })
     }
 
     /// The pool's size now and how many connections are free.
