@@ -2662,7 +2662,7 @@ Docs: every Forkbase server serves them, all in one file at `<FORKBASE_URL>/llms
 ## Step 1. Where is Forkbase?
 
 If the prompt names a Forkbase URL (for example "connect this project to my Forkbase at https://..."), check it:
-`curl -s <url>/health` should answer `{"status": "ok", ...}`. If it does, skip to Step 3.
+`curl -s <url>/health` should answer `{"status": "ok", ...}`. If it does, go to Step 2c (keys into the env file), then Step 2.5 (skills), then Step 3.
 
 Otherwise ask:
 
@@ -2711,7 +2711,7 @@ Otherwise ask:
 
 ### 2c. Already running
 
-Ask for the URL. Check `/health`. Ask the user to put the anon and service keys (dashboard, Settings) into the env
+Ask for the URL (skip this if the prompt gave it). Check `/health`. Ask the user to put the anon and service keys (dashboard, Settings) into the env
 file: `FORKBASE_URL`, `FORKBASE_ANON_KEY`, `FORKBASE_SERVICE_KEY`. Don't ask them to paste keys into the chat.
 
 ## Step 2.5. Install the Forkbase skills (always, no question)
