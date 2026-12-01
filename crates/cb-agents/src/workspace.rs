@@ -78,7 +78,7 @@ impl Workspace {
             }
             let c = agents.db().conn().await?;
             let busy: i64 = c
-                .query_one("select count(*) from agents.runs where status in ('open', 'held') and epoch = $1", &[&a.epoch])
+                .query_one("select count(*) from agents.runs where status in ('open', 'held', 'merging') and epoch = $1", &[&a.epoch])
                 .await?
                 .get(0);
             if busy > 0 {

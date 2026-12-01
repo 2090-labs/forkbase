@@ -43,8 +43,11 @@ impl Agents {
         }
     }
 
+    /// The event and its queued deliveries are written in one transaction: an effect is acknowledged only once both
+    /// are kept.
     async fn try_emit(&self, id: &str, kind: &str, run: Option<&str>, payload: &Value) -> Res<bool> {
-        let c = self.db().conn().await?;
+        let mut conn = self.db().conn().await?;
+        let c = conn.transaction().await?;
         let now = now_ms();
         let n = c
             .execute(
@@ -67,6 +70,7 @@ impl Agents {
                 .await?;
             }
         }
+        c.commit().await?;
         Ok(true)
     }
 
