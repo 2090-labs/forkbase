@@ -7,6 +7,7 @@ mod agents;
 mod auth;
 mod e2e;
 mod jobs;
+mod mcp;
 mod rest;
 mod storage;
 mod studio;
