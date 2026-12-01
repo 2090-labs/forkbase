@@ -19,6 +19,7 @@ path = "src/lib.rs"
 anyhow.workspace = true
 axum.workspace = true
 cb-agents.workspace = true
+cb-jobs.workspace = true
 cb-auth.workspace = true
 cb-realtime.workspace = true
 cb-storage.workspace = true

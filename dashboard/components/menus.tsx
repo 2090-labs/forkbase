@@ -64,3 +64,19 @@ export function SettingsMenu() {
     </MenuSec>
   );
 }
+
+export function JobsMenu() {
+  const { project } = useProject();
+  return (
+    <>
+      <MenuSec label="Activity">
+        <MenuLink href="/jobs/">Jobs</MenuLink>
+      </MenuSec>
+      <MenuSec label="Manage">
+        <MenuLink href="/jobs/functions/" n={project.counts.functions}>Functions</MenuLink>
+        <MenuLink href="/jobs/schedules/">Schedules</MenuLink>
+        <MenuLink href="/jobs/triggers/">Triggers</MenuLink>
+      </MenuSec>
+    </>
+  );
+}

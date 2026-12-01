@@ -54,3 +54,11 @@ Findings left for later, each with where it came from.
 - P2: Storage: a folder listing that answers after the user moved to another folder replaces the new folder's list
   (`BucketView` is keyed by bucket, not prefix), so an action could target a same-named file in the wrong folder.
   Key the view by prefix, or drop responses whose prefix is no longer current.
+
+## Jobs (M6, from Codex on #7, P2)
+
+- **Schedule advance and enqueue apart:** `due_schedules` (`crates/cb-jobs/src/triggers.rs`) moves `next_at` on, then
+  enqueues; a server stopping or a database error in between loses that occurrence. Fix: one transaction for both
+  (the enqueue's `dedupe` key already makes a repeat harmless), or enqueue first and advance after.
+- **Deploy body limit:** `POST /jobs/v1/functions` reads the body with axum's default 2 MiB limit, so deploys between
+  2 MiB and the 5 MiB file limit get 413 before validation. Fix: `DefaultBodyLimit::max(8 MiB)` on that route.

@@ -19,6 +19,7 @@ cb-rest = { path = "crates/cb-rest" }
 cb-realtime = { path = "crates/cb-realtime" }
 cb-storage = { path = "crates/cb-storage" }
 cb-agents = { path = "crates/cb-agents" }
+cb-jobs = { path = "crates/cb-jobs" }
 
 aes-gcm = "0.10"
 anyhow = "1"

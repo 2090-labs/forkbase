@@ -148,7 +148,7 @@ export type Project = {
   engine: { version: string | null; ok: boolean } | null;
   agents: boolean;
   schemas: string[];
-  counts: { tables: number; users: number | null; buckets: number | null; agents: number | null; held: number | null };
+  counts: { tables: number; users: number | null; buckets: number | null; agents: number | null; held: number | null; functions: number | null };
 };
 
 export type Column = { name: string; type: string; nullable: boolean; has_default: boolean; pk: boolean };
@@ -225,6 +225,54 @@ export type Change = { key: string; before: Record<string, any> | null; after: R
 export type AgentEvent = { id: string; type: string; run: string | null; data: any; created_at: number };
 export type AuthEvent = { id: string; at: string; kind: string; user_id: string | null; email: string | null; ip: string | null; user_agent: string | null; detail: any };
 export type Req = { seq: number; at: number; method: string; path: string; status: number; ms: number };
+
+export type Fn = {
+  id: string;
+  name: string;
+  runtime: "node" | "python";
+  version: number;
+  entry: string;
+  agent: string | null;
+  propose: boolean;
+  timeout_s: number;
+  memory_mb: number;
+  max_attempts: number;
+  concurrency: number;
+  env: string[];
+  disabled: boolean;
+  created_at: number;
+  updated_at: number;
+  last_24h?: Record<string, number>;
+  last_job_at?: number | null;
+  files?: Record<string, string>;
+  warning?: string;
+};
+export type Attempt = { n: number; status: string; error: string | null; exit_code: number | null; logs: string | null; started_at: number; ended_at: number | null };
+export type Job = {
+  id: string;
+  function: string;
+  version: number;
+  status: "queued" | "running" | "succeeded" | "failed" | "canceled";
+  payload: any;
+  result: any;
+  error: string | null;
+  attempts: number;
+  max_attempts: number;
+  run_at: number;
+  source: string;
+  run: string | null;
+  merge: any;
+  cancel: boolean;
+  created_at: number;
+  updated_at: number;
+  finished_at: number | null;
+  depth: number;
+  attempt_log?: Attempt[];
+  steps?: { name: string; result: any; attempt: number; created_at: number }[];
+};
+export type Schedule = { id: string; function: string; cron: string; payload: any; enabled: boolean; next_at: number; last_at: number | null; created_at: number };
+export type Trigger = { id: string; function: string; kind: "table" | "event"; table?: string; ops?: string[]; event?: string; enabled: boolean; created_at: number };
+export type Runtimes = { node: { bin: string; version: string } | null; python: { bin: string; version: string } | null; worker: boolean; workers: number };
 
 /** `"schema"."name"` for SQL. */
 export function qname(t: { schema: string; name: string }) {

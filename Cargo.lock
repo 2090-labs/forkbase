@@ -356,6 +356,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cb-jobs"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "cb-agents",
+ "cb-auth",
+ "cb-core",
+ "cb-db",
+ "cb-realtime",
+ "libc",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+]
+
+[[package]]
 name = "cb-realtime"
 version = "0.1.0"
 dependencies = [
@@ -460,6 +477,7 @@ dependencies = [
  "cb-core",
  "cb-db",
  "cb-engine",
+ "cb-jobs",
  "cb-realtime",
  "cb-rest",
  "cb-storage",

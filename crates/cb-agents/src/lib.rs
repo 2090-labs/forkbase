@@ -39,7 +39,7 @@ use std::sync::Arc;
 pub const PREFIX: &str = "/agents/v1";
 
 /// Chronobase's own schemas: an agent never changes them, and in chronos mode never reads their values.
-pub const SYSTEM_SCHEMAS: [&str; 4] = ["auth", "storage", "chronobase", "agents"];
+pub const SYSTEM_SCHEMAS: [&str; 5] = ["auth", "storage", "chronobase", "agents", "jobs"];
 
 /// An error as the API sends it: `{"code", "message", ...}`.
 #[derive(Debug, Clone)]
@@ -280,7 +280,7 @@ impl Agents {
         let rows = c
             .query(
                 "select table_schema, table_name, column_name from information_schema.columns \
-                 where table_schema in ('auth', 'storage', 'chronobase', 'agents') order by 1, 2, 3",
+                 where table_schema in ('auth', 'storage', 'chronobase', 'agents', 'jobs') order by 1, 2, 3",
                 &[],
             )
             .await
@@ -343,6 +343,32 @@ impl Agents {
                 }
             }
         }
+    }
+
+    /// Opens a run for `agent` as the service key does (`POST /runs`): its world, its `cbr_` token, its
+    /// `database_url`. For jobs that work in a world.
+    pub async fn open_run(&self, agent: &str, intent: &str, meta: Value) -> Res<Value> {
+        self.create_run(&Who::Service, &json!({ "agent": agent, "intent": intent, "meta": meta })).await
+    }
+
+    /// Proposes a run's changes as the service key does: the status (200 merged, 202 held, 409 conflict) and body.
+    pub async fn propose_run(&self, id: &str) -> Res<(StatusCode, Value)> {
+        self.propose(&Who::Service, id).await
+    }
+
+    /// Discards an open run.
+    pub async fn discard_run(&self, id: &str) -> Res<Value> {
+        self.discard(&Who::Service, id).await
+    }
+
+    /// A run's status (open, held, merged, ...).
+    pub async fn run_status(&self, id: &str) -> Res<String> {
+        Ok(self.run(id).await?.status)
+    }
+
+    /// Records an event (webhooks, the event log); for other services' events, such as `job.failed`.
+    pub async fn emit_event(&self, kind: &str, run: Option<&str>, payload: Value) {
+        self.emit(kind, run, payload).await
     }
 
     /// The `/agents/v1` routes.
