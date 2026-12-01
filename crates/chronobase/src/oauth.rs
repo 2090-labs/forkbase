@@ -479,6 +479,7 @@ async fn by_code(app: &App, code: &str, redirect: &str, client_id: &str, verifie
     let (owner, scopes, revoked): (String, String, Option<i64>) = (r.get(5), r.get(6), r.get(7));
     if used.is_some() {
         // a code used twice: whoever has the tokens from the first may not be the client
+        drop(c);
         let _ = end_grant(app, &grant).await;
         return Err(bad());
     }
@@ -495,6 +496,8 @@ async fn by_code(app: &App, code: &str, redirect: &str, client_id: &str, verifie
     if n == 0 {
         return Err(bad());
     }
+    // `issue` takes a connection of its own: give this one back first (a pool of one would wait on itself)
+    drop(c);
     issue(app, &grant, &scopes).await.map_err(server_error)
 }
 
@@ -519,6 +522,7 @@ async fn by_refresh(app: &App, refresh: &str, client_id: &str) -> Grant {
     }
     if let Some(at) = used {
         if now - at > REUSE_GRACE_MS {
+            drop(c);
             let _ = end_grant(app, &grant).await;
             return Err(("invalid_grant", "the refresh token was already used: the grant is revoked".to_string()));
         }
@@ -531,18 +535,23 @@ async fn by_refresh(app: &App, refresh: &str, client_id: &str) -> Grant {
             return Err(bad());
         }
     }
+    drop(c);
     issue(app, &grant, &scopes).await.map_err(server_error)
 }
 
 /// `POST /oauth/revoke` `token=...` (RFC 7009): ends the token's grant. Always 200, as the RFC asks.
 async fn revoke(State(app): State<App>, b: axum::body::Bytes) -> Response {
     let f: HashMap<String, String> = url::form_urlencoded::parse(&b).into_owned().collect();
+    let mut grant: Option<String> = None;
     if let Some(t) = f.get("token")
         && let Ok(c) = app.db.conn().await
         && let Ok(rows) = c.query("select grant_id from mcp.tokens where hash = $1", &[&cb_core::sha256_hex(t)]).await
-        && let Some(r) = rows.first()
     {
-        let _ = end_grant(&app, r.get::<_, &str>(0)).await;
+        grant = rows.first().map(|r| r.get(0));
+    }
+    // the lookup's connection is back in the pool here: `end_grant` takes its own
+    if let Some(g) = grant {
+        let _ = end_grant(&app, &g).await;
     }
     StatusCode::OK.into_response()
 }
