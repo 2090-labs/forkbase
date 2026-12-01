@@ -251,7 +251,7 @@ fn tools(who: &Granted) -> Vec<Value> {
     ];
     if who.has("jobs") {
         list.extend([
-            tool("list_functions", "List functions", "The deployed functions (TypeScript, JavaScript, Python) jobs run.", json!({}), &[], true),
+            tool("list_functions", "List functions", "Your functions: those deployed with your agent (TypeScript, JavaScript, Python). Their jobs work in your worlds, under your policy.", json!({}), &[], true),
             tool(
                 "invoke_function",
                 "Start a job",
@@ -271,13 +271,13 @@ fn tools(who: &Granted) -> Vec<Value> {
             tool(
                 "list_jobs",
                 "List jobs",
-                "Jobs, newest first.",
+                "A function's jobs, newest first.",
                 json!({
-                    "function": { "type": "string" },
+                    "function": { "type": "string", "description": "one of your functions" },
                     "status": { "type": "string", "enum": ["queued", "running", "succeeded", "failed", "canceled"] },
                     "limit": { "type": "integer" },
                 }),
-                &[],
+                &["function"],
                 true,
             ),
         ]);
@@ -306,7 +306,7 @@ async fn call(app: &App, who: &Granted, name: &str, args: &Value) -> Result<Valu
     if name == "describe_schema" {
         return crate::studio::tables_json(app).await.map_err(|e| failed(e.code, e.message, None));
     }
-    if let Some(r) = jobs_tool(app, name, args).await {
+    if let Some(r) = jobs_tool(app, who, name, args).await {
         return r;
     }
     let agents = app.agents.as_ref().ok_or_else(|| failed("agents_off", "agents are off on this server (no chronos engine)", None))?;
@@ -360,22 +360,53 @@ async fn call(app: &App, who: &Granted, name: &str, args: &Value) -> Result<Valu
 }
 
 /// The `jobs` tools (checked against the scope in `tools`), or None for another tool.
-async fn jobs_tool(app: &App, name: &str, args: &Value) -> Option<Result<Value, Value>> {
+async fn jobs_tool(app: &App, who: &Granted, name: &str, args: &Value) -> Option<Result<Value, Value>> {
     let jf = |e: cb_jobs::Fail| failed(e.code, e.message, e.extra);
+    // A client works as its agent: it sees and starts only functions deployed with that agent (whose jobs run in that
+    // agent's worlds, under its policy), never another agent's or an agent-less one.
+    let own = |n: &str| {
+        let n = n.to_string();
+        async move {
+            match app.jobs.function(&n).await {
+                Ok(f) if f.agent.as_deref() == Some(who.agent.as_str()) => Ok(f.name),
+                Ok(_) | Err(_) => Err(failed("not_found", format!("no function {n} of agent {}", who.agent), None)),
+            }
+        }
+    };
     Some(match name {
-        "list_functions" => app.jobs.list_functions().await.map_err(jf),
+        "list_functions" => app.jobs.list_functions().await.map_err(jf).map(|mut v| {
+            if let Some(list) = v["functions"].as_array_mut() {
+                list.retain(|f| f["agent"].as_str() == Some(who.agent.as_str()));
+            }
+            v
+        }),
         "invoke_function" => {
             let Some(f) = args["name"].as_str() else { return Some(Err(failed("bad_request", "name: the function's name", None))) };
+            if let Err(e) = own(f).await {
+                return Some(Err(e));
+            }
             let wait = args["wait_s"].as_u64().unwrap_or(0);
             app.jobs.invoke(f, args, wait).await.map(|(_, j)| j).map_err(jf)
         }
         "get_job" => {
             let Some(id) = args["id"].as_str() else { return Some(Err(failed("bad_request", "id: the job's id", None))) };
-            app.jobs.job(id).await.map_err(jf)
+            match app.jobs.job(id).await {
+                Ok(j) => match own(j["function"].as_str().unwrap_or_default()).await {
+                    Ok(_) => Ok(j),
+                    Err(_) => Err(failed("not_found", format!("no job {id}"), None)),
+                },
+                Err(e) => Err(jf(e)),
+            }
         }
         "list_jobs" => {
             let limit = args["limit"].as_i64().unwrap_or(50).clamp(1, 200);
-            app.jobs.list_jobs(args["function"].as_str(), args["status"].as_str(), None, limit).await.map_err(jf)
+            let Some(f) = args["function"].as_str() else {
+                return Some(Err(failed("bad_request", "function: one of your functions (list_functions)", None)));
+            };
+            if let Err(e) = own(f).await {
+                return Some(Err(e));
+            }
+            app.jobs.list_jobs(Some(f), args["status"].as_str(), None, limit).await.map_err(jf)
         }
         _ => return None,
     })

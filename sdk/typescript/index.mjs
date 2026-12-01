@@ -275,11 +275,14 @@ export async function sql(query, params = []) {
 }
 
 /** The job: its payload (the runner passes it), ids, attempt, its world (or null), and the helpers above. */
-export function context(payload = null) {
+let jobPayload = null;
+
+export function context(payload) {
   inJob("context");
+  if (payload !== undefined) jobPayload = payload;
   const run = env.CHRONOBASE_RUN_ID ? { id: env.CHRONOBASE_RUN_ID, database_url: env.DATABASE_URL, token: env.CHRONOBASE_RUN_TOKEN } : null;
   return {
-    payload,
+    payload: jobPayload,
     job: { id: env.CHRONOBASE_JOB_ID, attempt: Number(env.CHRONOBASE_ATTEMPT), function: env.CHRONOBASE_FUNCTION },
     run,
     url: env.CHRONOBASE_URL,

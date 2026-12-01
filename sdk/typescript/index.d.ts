@@ -35,7 +35,8 @@ export interface RunOptions {
   meta?: Record<string, unknown>;
   /** A signed-in user's access token (or `{ user_token }`): the run sees what that user may see. */
   actAs?: string | { user_token: string };
-  policy?: Record<string, unknown>;
+  /** A merge policy's name. */
+  policy?: string;
 }
 
 /** A run: a world of its own where an agent reads and writes; nothing reaches the data until `propose()`. */
@@ -53,7 +54,7 @@ export class Run {
 }
 
 export interface Agents {
-  create(name: string, opts?: { policy?: Record<string, unknown> }): Promise<any>;
+  create(name: string, opts?: { policy?: string }): Promise<any>;
   list(): Promise<any>;
   run(intent: string, opts?: RunOptions): Promise<Run>;
   withRun<T>(intent: string, fn: (run: Run) => Promise<T> | T, opts?: RunOptions): Promise<{ run: Run; result: T; outcome: ProposeOutcome }>;

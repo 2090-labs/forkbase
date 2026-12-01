@@ -307,8 +307,22 @@ async fn flow(mode: DbMode) {
     let access3 = tok3["access_token"].as_str().unwrap().to_string();
     let (_, tl) = t.rpc(&access3, "tools/list", json!({})).await;
     assert!(tl.to_string().contains("invoke_function"), "{tl}");
+    // a client works as its agent: only that agent's functions, never another's or an agent-less one
+    for (name, agent) in [("mine", "writer"), ("theirs", "")] {
+        let (s, v) = t.svc(M::POST, "/jobs/v1/functions", Some(json!({ "name": name, "source": "export default () => 1;\n", "agent": agent }))).await;
+        assert!(s == 200 || s == 201, "{v}");
+    }
     let (err, f) = t.tool(&access3, "list_functions", json!({})).await;
-    assert!(!err, "{f}");
+    let names: Vec<&str> = f["functions"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert!(!err && names == ["mine"], "{f}");
+    let (err, v) = t.tool(&access3, "invoke_function", json!({ "name": "theirs" })).await;
+    assert!(err, "another's function: {v}");
+    let (s, j) = t.svc(M::POST, "/jobs/v1/functions/theirs/invoke", Some(json!({ "payload": null }))).await;
+    assert!(s < 300, "{j}");
+    let (err, v) = t.tool(&access3, "get_job", json!({ "id": j["id"] })).await;
+    assert!(err, "another function's job: {v}");
+    let (err, v) = t.tool(&access3, "list_jobs", json!({ "function": "theirs" })).await;
+    assert!(err, "{v}");
     let (s, gs) = t.svc(M::GET, "/oauth/grants", None).await;
     assert_eq!(s, 200, "{gs}");
     let live: Vec<&Value> = gs["grants"].as_array().unwrap().iter().filter(|g| g["client_id"] == json!(client3)).collect();
