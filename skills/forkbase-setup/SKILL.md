@@ -53,10 +53,14 @@ Otherwise ask:
    > 2. A Postgres 16+ I already have
 3. Make a `forkbase/` folder for its config (or use the one the user names) and run there:
    - Chronos: `forkbase init --db chronos`
-   - Postgres: ask the user to put the URL in `FORKBASE_DATABASE_URL` in `forkbase/.env` themselves (it has a
-     password), then `forkbase init --db postgres`.
-4. Start it in the background (`forkbase start`, logs to `forkbase/forkbase.log`). Wait for
-   `curl -s http://127.0.0.1:8000/health` to say ok.
+   - Postgres: `forkbase init --db postgres`. Ask the user to write the database URL into `forkbase/database-url`
+     themselves (it has a password; `chmod 600` it, and git-ignore it). Forkbase doesn't read `.env` files: it reads
+     `forkbase.toml` and its own environment.
+4. Start it in the background, logs to `forkbase/forkbase.log`:
+   - Chronos: `forkbase start`
+   - Postgres: `FORKBASE_DATABASE_URL_FILE="$PWD/database-url" forkbase start`
+
+   Wait for `curl -s http://127.0.0.1:8000/health` to say ok.
 5. `forkbase keys` prints the keys as JSON. Write them into the app's env file without echoing them:
    `FORKBASE_URL=http://127.0.0.1:8000`, `FORKBASE_ANON_KEY=...`, `FORKBASE_SERVICE_KEY=...`.
 6. Tell the user the dashboard is at http://127.0.0.1:8000/dashboard/ and they sign in with the service key from the

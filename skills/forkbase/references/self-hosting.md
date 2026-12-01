@@ -81,7 +81,10 @@ WantedBy=multi-user.target
 - [ ] Secrets in variables or files readable by Forkbase's user only, not in `forkbase.toml`.
 - [ ] The data folder is backed up. Its `secrets.json` signs the API keys and sessions and holds the engine's tokens;
       without it the old keys stop working.
-- [ ] The service key is only on your servers. Rotate signing keys if it ever leaks (`/auth/v1/admin/keys/rotate`).
+- [ ] The service key is only on your servers. If it leaks, rotation alone doesn't stop it: `POST
+      /auth/v1/admin/keys/rotate` (it answers the new `anon` and `service_role` keys and the new `kid`), put the new
+      keys everywhere they're used, then `GET /auth/v1/admin/keys` and `POST /auth/v1/admin/keys/{kid}/retire` the
+      old key, now `verifying`. Retiring ends every API key and session it signed.
 - [ ] RLS is on for every table people reach with the anon key.
 - [ ] Every agent has a merge policy you wrote; approvers get Slack or email.
 - [ ] `/metrics` is scraped and `/health` is checked.

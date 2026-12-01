@@ -6,13 +6,15 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Btn, Icon, useToast } from "@/components/ui";
+import { apiBase } from "@/lib/api";
 
 const AGENTS = ["Claude Code", "Codex", "Cursor"];
 
 export function ConnectAgent() {
   const toast = useToast();
+  // The server the dashboard talks to: this page's origin, or the one picked under "Another server".
   const [origin, setOrigin] = useState("");
-  useEffect(() => setOrigin(window.location.origin), []);
+  useEffect(() => setOrigin(apiBase()), []);
   const prompt = `Read ${origin}/skill/setup.md and connect this project to my Forkbase at ${origin}.`;
   return (
     <section className="panel connect" aria-labelledby="connect-h">
