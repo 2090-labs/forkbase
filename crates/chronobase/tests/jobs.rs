@@ -3,10 +3,9 @@
 //! schedules, table and event triggers, a function that works in an agent's world and proposes its changes, and who
 //! may call what.
 
-mod common;
 
 use cb_core::DbMode;
-use common::*;
+use crate::common::*;
 use reqwest::Method as M;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};

@@ -1,0 +1,3 @@
+[build]
+# at most 4 compilers at once: on an 8 GB machine more of them push it into swap, which is far slower than waiting
+jobs = 4

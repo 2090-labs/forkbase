@@ -2,13 +2,12 @@
 //! emailed verification, sign-in links and codes (PKCE), password reset, admin, sign-out, key rotation, throttling,
 //! CORS, and Google sign-in against a stand-in provider.
 
-mod common;
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use cb_core::DbMode;
-use common::*;
+use crate::common::*;
 use reqwest::header::LOCATION;
 use serde_json::{Value, json};
 use std::net::SocketAddr;

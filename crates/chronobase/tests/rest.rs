@@ -3,10 +3,9 @@
 //! counts, embedding, single objects, upserts, updates and deletes; then changes over a WebSocket, checked against
 //! each subscriber's policies, and broadcasts between sockets.
 
-mod common;
 
 use cb_core::DbMode;
-use common::*;
+use crate::common::*;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Method as M;
 use serde_json::{Value, json};

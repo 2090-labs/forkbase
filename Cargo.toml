@@ -52,16 +52,19 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 
+# `release` is what `ctest` builds and tests: optimised, but no LTO and no debug info, so the test binary links
+# quickly and in little memory on a small machine.
 [profile.release]
-debug = "line-tables-only"
+debug = 0
 codegen-units = 16
-lto = "thin"
+lto = false
 
 [profile.release.package."*"]
 opt-level = 3
 
-# Shipped binaries (`--profile dist`): slower to build, a little faster to run.
+# Shipped binaries (`--profile dist`): slower to build, a little faster to run, with line tables for backtraces.
 [profile.dist]
 inherits = "release"
+debug = "line-tables-only"
 codegen-units = 1
 lto = "fat"

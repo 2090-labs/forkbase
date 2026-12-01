@@ -4,12 +4,11 @@
 //! rejected; who may do what; events. Chronos mode: agents read Chronobase's own tables masked, and a change to them
 //! is never approved. Postgres mode: a table made later is taken by attaching again.
 
-mod common;
 
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 use cb_core::DbMode;
-use common::*;
+use crate::common::*;
 use reqwest::Method as M;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
