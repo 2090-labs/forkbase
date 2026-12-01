@@ -3,7 +3,7 @@
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Btn, Callout, Icon } from "@/components/ui";
+import { Btn, Callout, Lockup, Select, Check } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 
@@ -54,9 +54,7 @@ export default function Consent() {
   return (
     <main className="signin">
       <div className="box">
-        <span className="logo" role="img" aria-label="Forkbase">
-          <Icon name="logo" />
-        </span>
+        <Lockup size={26} />
         {!request && <Callout tone="bad" title="Nothing to approve">Open this page from the app that is connecting.</Callout>}
         {p.error && <Callout tone="bad" title="This request can't be approved">{p.error.message}</Callout>}
         {d && (
@@ -77,26 +75,14 @@ export default function Consent() {
               <>
                 <label className="fl">
                   <span>Works as agent</span>
-                  <select className="in mono" value={agent} onChange={(e) => setAgent(e.target.value)}>
-                    {d.agents.map((a) => (
-                      <option key={a.name} value={a.name}>
-                        {a.name} ({a.policy ?? "default policy"})
-                      </option>
-                    ))}
-                  </select>
+                  <Select mono value={agent} onChange={setAgent} options={d.agents.map((a) => ({ value: a.name, label: `${a.name} (${a.policy ?? "default policy"})` }))} />
                 </label>
                 <fieldset className="fl" style={{ border: 0, padding: 0, margin: 0 }}>
                   <span>It may</span>
                   {d.scopes.map((s) => (
-                    <label key={s} className="check" style={{ alignItems: "flex-start" }}>
-                      <input
-                        type="checkbox"
-                        checked={scopes.includes(s)}
-                        disabled={s === "agent"}
-                        onChange={() => setScopes(scopes.includes(s) ? scopes.filter((x) => x !== s) : [...scopes, s])}
-                      />
+                    <Check key={s} checked={scopes.includes(s)} disabled={s === "agent"} onChange={() => setScopes(scopes.includes(s) ? scopes.filter((x) => x !== s) : [...scopes, s])}>
                       <span>{SCOPE_WORDS[s] ?? s}</span>
-                    </label>
+                    </Check>
                   ))}
                 </fieldset>
                 <p className="muted" style={{ fontSize: "var(--text-sm)" }}>

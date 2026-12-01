@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { JobsMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Sheet, Tabs, useConfirm, useToast, Select, Check } from "@/components/ui";
 import { api, Fn, Table, Trigger } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { ago } from "@/lib/format";
@@ -126,26 +126,20 @@ function NewTrigger({ open, onClose, onDone }: { open: boolean; onClose: () => v
         <Tabs small label="On" value={kind} onChange={setKind} tabs={[{ id: "table", label: "A table's changes" }, { id: "event", label: "An event" }]} />
         <label className="fl">
           <span>Function</span>
-          <select className="in mono" value={fn} onChange={(e) => setFn(e.target.value)} required>
-            <option value="">Choose one</option>
-            {(fns.data?.functions ?? []).map((f) => <option key={f.id} value={f.name}>{f.name}</option>)}
-          </select>
+          <Select mono required name="function" value={fn} onChange={setFn} options={(fns.data?.functions ?? []).map((f) => ({ value: f.name, label: f.name }))} />
         </label>
         {kind === "table" ? (
           <>
             <label className="fl">
               <span>Table</span>
-              <select className="in mono" value={table} onChange={(e) => setTable(e.target.value)} required>
-                <option value="">Choose one</option>
-                {tlist.map((t) => <option key={`${t.schema}.${t.name}`} value={`${t.schema}.${t.name}`}>{t.schema}.{t.name}</option>)}
-              </select>
+              <Select mono required name="table" value={table} onChange={setTable} options={tlist.map((t) => ({ value: `${t.schema}.${t.name}`, label: `${t.schema}.${t.name}` }))} />
               <small>The table sends its changes from now on (realtime&apos;s trigger is added to it).</small>
             </label>
             <fieldset className="fl" style={{ border: 0, padding: 0, margin: 0 }}>
               <span>Changes</span>
               <div className="gap2">
                 {["insert", "update", "delete"].map((o) => (
-                  <label key={o} className="check"><input type="checkbox" checked={ops.includes(o)} onChange={() => flip(o)} /> {o}</label>
+                  <Check key={o} checked={ops.includes(o)} onChange={() => flip(o)}>{o}</Check>
                 ))}
               </div>
             </fieldset>

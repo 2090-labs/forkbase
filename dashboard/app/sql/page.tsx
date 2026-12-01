@@ -213,7 +213,7 @@ export default function Sql() {
             Save <kbd>⌘S</kbd>
           </Btn>
           <Btn kind="primary" icon="play" disabled={busy} onClick={() => void run()}>
-            {busy ? "Running…" : "Run"} <kbd style={{ color: "inherit", borderColor: "oklch(1 0 0 / 30%)" }}>⌘↵</kbd>
+            {busy ? "Running…" : "Run"} <kbd style={{ color: "inherit", borderColor: "color-mix(in oklab, currentColor 35%, transparent)" }}>⌘↵</kbd>
           </Btn>
         </div>
         <div className="sqled">

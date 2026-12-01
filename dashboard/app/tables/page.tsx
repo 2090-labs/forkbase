@@ -1,9 +1,10 @@
 "use client";
 
+import { Popover as PO } from "@animate-ui/react/primitives/radix-ui";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, MenuSec } from "@/components/shell";
-import { Btn, Callout, Cli, Empty, Icon, Pill, SearchField, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Icon, Pill, SearchField, Sheet, Tabs, useConfirm, useToast, Select, Check } from "@/components/ui";
 import { call, Column, parseLossless, qname, Table } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { cell, num } from "@/lib/format";
@@ -141,8 +142,9 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
                 Delete {sel.size}
               </Btn>
             )}
-            <div style={{ position: "relative" }}>
-              <button className="chip" onClick={() => setFilterOpen(!filterOpen)} aria-expanded={filterOpen}>
+            <PO.Root open={filterOpen} onOpenChange={setFilterOpen}>
+              <PO.Trigger asChild>
+              <button className="chip">
                 <Icon name={filter ? "check" : "plus"} />
                 {filter ? (
                   <>
@@ -152,8 +154,13 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
                   "Filter"
                 )}
               </button>
-              {filterOpen && <FilterBox cols={table.columns} value={filter} onDone={(f) => { setFilter(f); setPage(0); setFilterOpen(false); }} />}
-            </div>
+              </PO.Trigger>
+              <PO.Portal>
+                <PO.Content className="pop pop-form" align="end" sideOffset={6} aria-label="Filter rows">
+                  <FilterBox cols={table.columns} value={filter} onDone={(f) => { setFilter(f); setPage(0); setFilterOpen(false); }} />
+                </PO.Content>
+              </PO.Portal>
+            </PO.Root>
             <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void load()} />
             {!ro && (
               <Btn kind="primary" icon="plus" onClick={() => setEdit("new")}>
@@ -173,11 +180,10 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
               <thead>
                 <tr>
                   <th className="sel">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all rows"
+                    <Check
+                      label="Select all rows"
                       checked={!!rows?.length && sel.size === rows.length}
-                      onChange={(e) => setSel(e.target.checked && rows ? new Set(rows.map((_, i) => i)) : new Set())}
+                      onChange={(v) => setSel(v && rows ? new Set(rows.map((_, i) => i)) : new Set())}
                     />
                   </th>
                   {table.columns.map((c) => (
@@ -199,13 +205,12 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
                 {(rows ?? []).map((r, i) => (
                   <tr key={i} aria-selected={sel.has(i)} onDoubleClick={() => !ro && setEdit(r)}>
                     <td className="sel">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select row ${i + 1}`}
+                      <Check
+                        label={`Select row ${i + 1}`}
                         checked={sel.has(i)}
-                        onChange={(e) => {
+                        onChange={(v) => {
                           const n = new Set(sel);
-                          e.target.checked ? n.add(i) : n.delete(i);
+                          v ? n.add(i) : n.delete(i);
                           setSel(n);
                         }}
                       />
@@ -258,25 +263,29 @@ function FilterBox({ cols, value, onDone }: { cols: Column[]; value: Filter; onD
   const [val, setVal] = useState(value?.val ?? "");
   return (
     <form
-      className="panel"
-      style={{ position: "absolute", right: 0, top: 32, width: 340, zIndex: 5, background: "var(--bg-overlay)" }}
+      className="stack"
+      style={{ width: 320 }}
       onSubmit={(e) => {
         e.preventDefault();
         onDone({ col, op, val });
       }}
     >
       <div className="gap2" style={{ flexWrap: "nowrap" }}>
-        <select className="in mono" aria-label="Column" value={col} onChange={(e) => setCol(e.target.value)}>
-          {cols.map((c) => <option key={c.name}>{c.name}</option>)}
-        </select>
-        <select className="in" aria-label="Operator" value={op} onChange={(e) => setOp(e.target.value)} style={{ width: 120 }}>
-          <option value="eq">=</option>
-          <option value="neq">≠</option>
-          <option value="gt">&gt;</option>
-          <option value="lt">&lt;</option>
-          <option value="ilike">contains</option>
-          <option value="is">is null</option>
-        </select>
+        <Select mono label="Column" value={col} onChange={setCol} options={cols.map((c) => ({ value: c.name, label: c.name }))} />
+        <Select
+          label="Operator"
+          value={op}
+          onChange={setOp}
+          width={120}
+          options={[
+            { value: "eq", label: "=" },
+            { value: "neq", label: "≠" },
+            { value: "gt", label: ">" },
+            { value: "lt", label: "<" },
+            { value: "ilike", label: "contains" },
+            { value: "is", label: "is null" },
+          ]}
+        />
       </div>
       {op !== "is" && <input className="in mono" aria-label="Value" value={val} onChange={(e) => setVal(e.target.value)} placeholder="value" autoFocus />}
       <div className="gap2" style={{ justifyContent: "flex-end" }}>
@@ -415,7 +424,7 @@ function RowSheet({ table, row, onClose, onSaved, prof, path, match }: { table: 
             )}
             {c.nullable && (
               <label className="check" style={{ fontSize: 12 }}>
-                <input type="checkbox" checked={!!nulls[c.name]} onChange={(e) => setNulls({ ...nulls, [c.name]: e.target.checked })} />
+                <Check checked={!!nulls[c.name]} onChange={(v) => setNulls({ ...nulls, [c.name]: v })} label={`${c.name} is NULL`} />
                 NULL
               </label>
             )}

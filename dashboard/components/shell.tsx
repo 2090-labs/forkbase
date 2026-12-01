@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, apiBase, getKey, Project, setApiBase, setKey, Table } from "@/lib/api";
-import { Btn, Callout, Icon, Pill, Secret, Sheet } from "./ui";
+import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
+import { Btn, Callout, Check, Icon, Lockup, Menu, Pill, Secret, Sheet, Tip, useReturnFocus } from "./ui";
 
 // ---- the project, once signed in ----
 type Ctx = { project: Project; reload: () => Promise<void>; signOut: () => void };
@@ -82,7 +83,9 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
     }
   }, []);
   return (
-    <main className="signin">
+    <main className="signin split">
+      <section className="si-main">
+      <Lockup size={26} />
       <form
         className="box"
         onSubmit={async (e) => {
@@ -92,11 +95,10 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           setBusy(false);
         }}
       >
-        <span className="logo" role="img" aria-label="Forkbase">
-          <Icon name="logo" />
-        </span>
         <div>
-          <h1>Sign in to Forkbase</h1>
+          <h1>
+            Sign in to <span className="g">Forkbase.</span>
+          </h1>
           <p>
             Paste this server&apos;s <code className="inline">service_role</code> key. It stays in this browser tab.
           </p>
@@ -115,10 +117,9 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           </label>
         )}
         <div className="gap2" style={{ justifyContent: "space-between" }}>
-          <label className="check">
-            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          <Check checked={remember} onChange={setRemember}>
             Remember on this device
-          </label>
+          </Check>
           <Btn kind="ghost" small onClick={() => setOther(!other)}>
             {other ? "This server" : "Another server"}
           </Btn>
@@ -127,6 +128,58 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           {busy ? "Checking…" : "Sign in"}
         </Btn>
       </form>
+      <p className="si-foot">Built on the Chronos engine</p>
+      </section>
+      <aside className="si-aside" aria-hidden="true">
+        <h2>
+          Every agent run works in <em>a fork</em> of your data. <span>Policy merges the rest, or holds it for you.</span>
+        </h2>
+        <div className="si-demo">
+          <div className="si-bar">
+            <span className="ok" />
+            <span>
+              main · runs · <b>1 held</b>
+            </span>
+            <span className="sp" />
+            <span>today</span>
+          </div>
+          <div className="si-run">
+            <i className="sq" />
+            <div>
+              <b>claude/</b>pricing-fix<small>14 rows in prices</small>
+            </div>
+            <em>Merged by policy</em>
+          </div>
+          <div className="si-run">
+            <i className="sq" />
+            <div>
+              <b>scout/</b>add-index<small>index on orders (customer_id)</small>
+            </div>
+            <em>Merged by policy</em>
+          </div>
+          <div className="si-held">
+            <div className="si-run">
+              <i className="sq w" />
+              <div>
+                <b>cursor/</b>cleanup
+              </div>
+            </div>
+            <p>Held for you: deletes 657 rows (policy allows 0)</p>
+            <div className="si-meter">
+              <span>rows</span>
+              <i style={{ ["--n" as string]: 0.66 }} />
+              <span>657 / 1,000</span>
+              <span>deletes</span>
+              <i className="bad" style={{ ["--n" as string]: 1 }} />
+              <span>657 / 0</span>
+            </div>
+            <div className="gap2">
+              <span className="btn btn-primary">Merge</span>
+              <span className="btn">Discard</span>
+            </div>
+          </div>
+        </div>
+      </aside>
     </main>
   );
 }
@@ -188,7 +241,7 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
         </main>
       </div>
       <ConnectSheet open={connect} onClose={() => setConnect(false)} />
-      {palette && <Palette onClose={() => setPalette(false)} />}
+      <Palette open={palette} onClose={() => setPalette(false)} />
     </div>
   );
 }
@@ -196,16 +249,19 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
 function RailLink({ r, on, badge }: { r: { href: string; icon: string; label: string; split?: boolean }; on: boolean; badge: number }) {
   return (
     <>
-      <Link href={r.href} aria-label={badge ? `${r.label}, ${badge} waiting` : r.label} title={r.label} aria-current={on ? "page" : undefined}>
-        <Icon name={r.icon} />
-        {badge > 0 && <span className="badge" />}
-      </Link>
+      <Tip label={r.label}>
+        <Link href={r.href} aria-label={badge ? `${r.label}, ${badge} waiting` : r.label} aria-current={on ? "page" : undefined}>
+          <Icon name={r.icon} />
+          {badge > 0 && <span className="badge" />}
+        </Link>
+      </Tip>
       {r.split && <hr />}
     </>
   );
 }
 
 function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; onSearch: () => void; nav: boolean; onNav: () => void }) {
+  const router = useRouter();
   const { project, signOut } = useProject();
   const [dark, setDark] = useState(true);
   useEffect(() => setDark(document.documentElement.classList.contains("dark")), []);
@@ -221,8 +277,8 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
   return (
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
-      <Link href="/" className="logo" aria-label="Forkbase home">
-        <Icon name="logo" />
+      <Link href="/" className="brand" aria-label="Forkbase home">
+        <Lockup size={22} />
       </Link>
       <nav className="crumb" aria-label="Project">
         <span className="slash hide-sm" aria-hidden="true">/</span>
@@ -246,8 +302,23 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
         <span>Search…</span>
         <kbd>⌘K</kbd>
       </button>
-      <Btn kind="ghost" iconOnly icon={dark ? "sun" : "moon"} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"} onClick={flip} />
-      <Btn kind="ghost" iconOnly icon="out" aria-label="Sign out" title="Sign out" onClick={signOut} />
+      <Menu
+        label="Account"
+        trigger={
+          <button className="avatar" aria-label="Account and theme">
+            SR
+          </button>
+        }
+        items={[
+          { group: "Service role key" },
+          { label: dark ? "Light theme" : "Dark theme", icon: dark ? "sun" : "moon", onSelect: flip },
+          { label: "Connect to your project", icon: "plug", onSelect: onConnect },
+          { label: "API keys", icon: "key2", onSelect: () => router.push("/settings/?tab=keys") },
+          { label: "Search", icon: "search", hint: <kbd>⌘K</kbd>, onSelect: onSearch },
+          "sep",
+          { label: "Sign out", icon: "out", danger: true, onSelect: signOut },
+        ]}
+      />
     </header>
   );
 }
@@ -367,16 +438,19 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "General settings", href: "/settings/", g: "Settings" },
 ];
 
-function Palette({ onClose }: { onClose: () => void }) {
+function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [q, setQ] = useState("");
   const [i, setI] = useState(0);
   const [tables, setTables] = useState<Table[]>([]);
   const router = useRouter();
   const inRef = useRef<HTMLInputElement>(null);
+  const onCloseAutoFocus = useReturnFocus(open);
   useEffect(() => {
-    inRef.current?.focus();
+    if (!open) return;
+    setQ("");
+    setI(0);
     api<{ tables: Table[] }>("/platform/v1/tables").then((t) => setTables(t.tables), () => {});
-  }, []);
+  }, [open]);
   const items = useMemo(() => {
     const all = [...PAGES, ...tables.map((t) => ({ label: `${t.schema}.${t.name}`, href: `/tables/?t=${encodeURIComponent(`${t.schema}.${t.name}`)}`, g: "Table" }))];
     const s = q.trim().toLowerCase();
@@ -387,9 +461,20 @@ function Palette({ onClose }: { onClose: () => void }) {
     router.push(href);
   };
   return (
-    <>
-      <div className="modal-scrim" onClick={onClose} />
-      <div className="modal palette" role="dialog" aria-modal="true" aria-label="Search">
+    <D.Root open={open} onOpenChange={(o) => !o && onClose()}>
+      <D.Portal>
+      <D.Overlay className="modal-scrim" />
+      <D.Content
+        className="modal palette"
+        aria-label="Search"
+        onCloseAutoFocus={onCloseAutoFocus}
+        aria-describedby={undefined}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          inRef.current?.focus();
+        }}
+      >
+        <D.Title className="sr">Search</D.Title>
         <div className="p-in">
           <Icon name="search" />
           <input
@@ -402,7 +487,6 @@ function Palette({ onClose }: { onClose: () => void }) {
               setI(0);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Escape") onClose();
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setI((x) => Math.min(x + 1, items.length - 1));
@@ -431,7 +515,8 @@ function Palette({ onClose }: { onClose: () => void }) {
         ) : (
           <div className="p-empty">Nothing matches “{q}”.</div>
         )}
-      </div>
-    </>
+      </D.Content>
+      </D.Portal>
+    </D.Root>
   );
 }

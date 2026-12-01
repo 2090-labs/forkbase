@@ -6,7 +6,7 @@ import { Frame, useProject } from "@/components/shell";
 import { JobsMenu } from "@/components/menus";
 import { useAgents } from "@/components/run";
 import { JobSheet } from "@/components/jobs";
-import { Btn, Callout, Cli, Empty, Failed, Kv, LoadingRows, PageHead, Pill, Sheet, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, Kv, LoadingRows, PageHead, Pill, Sheet, StatusPill, Tabs, useConfirm, useToast, Select } from "@/components/ui";
 import { api, Fn, Job, Runtimes } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num } from "@/lib/format";
@@ -230,10 +230,13 @@ function Deploy({ open, onClose, onDone, runtimes, from }: { open: boolean; onCl
         </div>
         <label className="fl">
           <span>Works in a world of</span>
-          <select className="in mono" value={agent} onChange={(e) => setAgent(e.target.value)} disabled={!project.agents}>
-            <option value="">no agent: no world</option>
-            {[...agents.values()].filter((a) => !a.disabled).map((a) => <option key={a.id} value={a.name}>{a.name}</option>)}
-          </select>
+          <Select
+            mono
+            value={agent}
+            onChange={setAgent}
+            disabled={!project.agents}
+            options={[{ value: "", label: "no agent: no world" }, ...[...agents.values()].filter((a) => !a.disabled).map((a) => ({ value: a.name, label: a.name }))]}
+          />
           <small>{project.agents ? "Each job of an agent's function gets a world of its own (DATABASE_URL, sql()); when it ends well its changes are proposed, merged by the agent's policy or held for you." : "Agents are off on this server."}</small>
         </label>
         <label className="fl">

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Frame, useProject } from "@/components/shell";
-import { Callout, Icon, PageHead, Pill, StatusPill } from "@/components/ui";
+import { Callout, Icon, PageHead, Pill, StatusPill, Num } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
 import { Run } from "@/lib/api";
 import { ago, num } from "@/lib/format";
@@ -29,22 +29,22 @@ export default function Home() {
       <section className="stats" aria-label="Project">
         <div className="stat">
           <span className="label">Tables</span>
-          <span className="v">{num(c.tables)}</span>
+          <span className="v"><Num n={c.tables} /></span>
           <span className="s">in {project.schemas.join(", ")}</span>
         </div>
         <div className="stat">
           <span className="label">Users</span>
-          <span className="v">{num(c.users)}</span>
+          <span className="v"><Num n={c.users} /></span>
           <span className="s">auth.users</span>
         </div>
         <div className="stat">
           <span className="label">Buckets</span>
-          <span className="v">{num(c.buckets)}</span>
+          <span className="v"><Num n={c.buckets} /></span>
           <span className="s">storage</span>
         </div>
         <div className="stat">
           <span className="label">Waiting</span>
-          <span className="v">{project.agents ? num(c.held) : "—"}</span>
+          <span className="v">{project.agents ? <Num n={c.held} /> : "—"}</span>
           <span className={`s ${c.held ? "warn" : ""}`}>{project.agents ? c.held ? <b>held for review</b> : "no runs held" : "agents are off"}</span>
         </div>
       </section>

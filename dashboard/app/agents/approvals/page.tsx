@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentName, AgentsOff, Delta, reasons, ruleOf, RunSheet, sumOf, Summary, useAgents } from "@/components/run";
-import { Btn, Empty, Failed, Icon, LoadingRows, PageHead, Pill, SearchField, StatusPill, Tabs } from "@/components/ui";
+import { Btn, Empty, Failed, Icon, LoadingRows, PageHead, Pill, SearchField, StatusPill, Tabs, Num } from "@/components/ui";
 import { api, Run } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num } from "@/lib/format";
@@ -79,22 +79,22 @@ export default function Approvals() {
       <section className="stats" aria-label="Runs">
         <div className="stat">
           <span className="label">Waiting</span>
-          <span className="v">{runs.data ? num(held.length) : "—"}</span>
+          <span className="v">{runs.data ? <Num n={held.length} /> : "—"}</span>
           <span className={`s ${held.length ? "warn" : ""}`}>{held.length ? <><b>oldest {ago(oldest).replace(" ago", "")}</b></> : "all caught up"}</span>
         </div>
         <div className="stat">
           <span className="label">Merged</span>
-          <span className="v">{runs.data ? num(count("merged")) : "—"}</span>
+          <span className="v">{runs.data ? <Num n={count("merged")} /> : "—"}</span>
           <span className="s">{merged.length ? <><b>{Math.round((byPolicy / merged.length) * 100)}%</b> by policy, no person</> : "none yet"}</span>
         </div>
         <div className="stat">
           <span className="label">Rejected</span>
-          <span className="v">{runs.data ? num(count("rejected")) : "—"}</span>
+          <span className="v">{runs.data ? <Num n={count("rejected")} /> : "—"}</span>
           <span className="s">main unchanged</span>
         </div>
         <div className="stat">
           <span className="label">Undone</span>
-          <span className="v">{runs.data ? num(count("undone")) : "—"}</span>
+          <span className="v">{runs.data ? <Num n={count("undone")} /> : "—"}</span>
           <span className="s">rows restored on main</span>
         </div>
       </section>
