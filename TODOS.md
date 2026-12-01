@@ -29,3 +29,12 @@ Findings left for later, each with where it came from.
 - **Listings over 10,000 files:** `list` reads at most `LIST_SCAN` rows under the prefix, then makes folders, sorts
   and pages in Rust, so a prefix with more files can't page past them and sorts only those. Fix: make the folders,
   order and page in SQL (`split_part` on the name after the prefix, `distinct`), or keyset paging.
+
+## Agents (M4, from Codex on #5)
+
+- P2: Postgres mode, a run being created is not counted busy until its row is inserted; a re-attach in that window
+  can delete its world. Reserve the epoch (or hold the workspace guard) through creation and insert.
+- P2: expiry claims a run from open or held regardless of which it was selected as; a run that went open, merging,
+  held in between is discarded at once. Condition the update on the selected status and its deadline.
+- P2: `GET /agents/v1/events?after=` pages by time alone; events in the same millisecond past a page break are skipped.
+  Use an `(created_at, id)` cursor.

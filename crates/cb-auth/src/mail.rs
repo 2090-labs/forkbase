@@ -84,6 +84,25 @@ impl Mailer {
 
     pub async fn send(&self, to: &str, kind: Kind, link: &str, code: Option<&str>) -> Res<()> {
         let (subject, body, button) = kind.words();
+        self.deliver(to, kind.as_str(), subject, body, button, link, code).await
+    }
+
+    /// Any other notice with one link (an agent's run waiting for approval): `kind` names it in the log and file.
+    pub async fn notice(&self, to: &str, kind: &str, subject: &str, body: &str, button: &str, link: &str) -> Res<()> {
+        self.deliver(to, kind, subject, body, button, link, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver(
+        &self,
+        to: &str,
+        kind: &str,
+        subject: &str,
+        body: &str,
+        button: &str,
+        link: &str,
+        code: Option<&str>,
+    ) -> Res<()> {
         let code_line = code.map(|c| format!("\n\nOr enter this code: {c}")).unwrap_or_default();
         let text = format!("{body}\n\n{button}: {link}{code_line}\n");
         match self {
@@ -93,12 +112,12 @@ impl Mailer {
                 "email is not set up on this server",
             )),
             Mailer::Log => {
-                tracing::info!(%to, kind = kind.as_str(), %link, code = code.unwrap_or(""), "auth email (mode log)");
+                tracing::info!(%to, kind, %link, code = code.unwrap_or(""), "auth email (mode log)");
                 Ok(())
             }
             Mailer::File(path, lock) => {
                 use tokio::io::AsyncWriteExt;
-                let line = json!({"to": to, "kind": kind.as_str(), "subject": subject, "link": link, "code": code,
+                let line = json!({"to": to, "kind": kind, "subject": subject, "link": link, "code": code,
                                   "at": crate::keys::now()});
                 let _g = lock.lock().await;
                 let mut f = tokio::fs::OpenOptions::new()
