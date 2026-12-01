@@ -234,6 +234,15 @@ async fn flow(r: &chronobase::Running, data: &std::path::Path) {
     assert_eq!(i["owner"], ann_id.as_str(), "the file is the URL maker's");
     let res = t.call(M::PUT, &up, None, None, &[("content-type", "text/plain")], Some(b"again".to_vec())).await;
     assert_eq!(res.status, 409, "without x-upsert the URL makes the file once");
+    // the upload runs as the URL's maker: a policy on the real file still applies
+    let c = r.app.db.conn().await.unwrap();
+    c.batch_execute("create policy small_docs on storage.objects as restrictive for insert to authenticated with check (bucket_id <> 'docs' or size <= 64)").await.unwrap();
+    drop(c);
+    let res = t.call(M::POST, &format!("/object/upload/sign/{mine}/big.txt"), Some(&anon), Some(&ann), &[], None).await;
+    assert_eq!(res.status, 200, "{}", res.json());
+    let big = res.json()["url"].as_str().unwrap().to_string();
+    let res = t.call(M::PUT, &big, None, None, &[("content-type", "text/plain")], Some(vec![b'x'; 100])).await;
+    assert_eq!(res.status, 403, "Ann's own uploads may not be over 64 bytes, so neither may her URL's: {}", res.json());
     let res = t.call(M::POST, &format!("/object/upload/sign/{mine}/bobs.txt"), Some(&anon), Some(&bob), &[], None).await;
     assert_eq!(res.status, 403, "Bob may not upload there, so gets no URL: {}", res.json());
 

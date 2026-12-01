@@ -3,7 +3,7 @@
 
 use crate::buckets::mime_allowed;
 use crate::{
-    PREFIX, Res, Storage, StorageError, bytes_at, check_bucket_id, check_name, iso_ms, now_ms, service, url_path,
+    PREFIX, Res, Storage, StorageError, bytes_at, check_bucket_id, check_name, iso_ms, now_ms, maker, url_path,
 };
 use axum::Router;
 use axum::body::Body;
@@ -595,7 +595,8 @@ async fn signed(
 }
 
 /// A URL anyone can upload this one file to for two hours, made by someone who may upload it (`x-upsert: true`
-/// lets it replace a file there).
+/// lets it replace a file there). The upload runs as its maker: their policies judge the real file then, and this
+/// check (a dummy row, rolled back) only refuses early a URL that could never be used.
 async fn upload_url(State(st): State<Storage>, Path((bucket, name)): Path<(String, String)>, h: HeaderMap) -> Res<Json<Value>> {
     let who = st.caller(&h).await?;
     check_bucket_id(&bucket)?;
@@ -622,7 +623,15 @@ async fn upload_url(State(st): State<Storage>, Path((bucket, name)): Path<(Strin
         Ok(_) => return Err(StorageError::internal("the upload check was kept")),
     }
     let t = st
-        .sign_token(json!({"storage": "upload", "url": format!("{bucket}/{name}"), "owner": owner, "upsert": up, "exp": now_s() + UPLOAD_URL_LIFE_S}))
+        .sign_token(json!({
+            "storage": "upload",
+            "url": format!("{bucket}/{name}"),
+            "owner": owner,
+            "upsert": up,
+            "as_role": who.role.as_str(),
+            "as": who.claims,
+            "exp": now_s() + UPLOAD_URL_LIFE_S,
+        }))
         .await?;
     Ok(Json(json!({"url": format!("/object/upload/sign/{bucket}/{}?token={t}", url_path(&name)), "token": t})))
 }
@@ -637,7 +646,8 @@ async fn signed_upload(
     let up = read_upload(req, st.limit()).await?;
     let mode = if c["upsert"] == true { Mode::Upsert } else { Mode::New };
     let owner = c["owner"].as_str().unwrap_or("").to_string();
-    Ok(Json(st.put(&service(), &bucket, &name, up, mode, &owner).await?))
+    let who = maker(&c).ok_or_else(|| StorageError::new(StatusCode::BAD_REQUEST, "invalid_signature", "the signed URL is not valid"))?;
+    Ok(Json(st.put(&who, &bucket, &name, up, mode, &owner).await?))
 }
 
 #[cfg(test)]

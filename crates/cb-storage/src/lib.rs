@@ -307,9 +307,16 @@ fn url_path(name: &str) -> String {
     out
 }
 
-/// The service key's caller, for what a signed upload URL already allowed.
-fn service() -> Caller {
-    Caller { role: Role::Service, claims: json!({"role": "service_role"}) }
+/// The caller a signed upload URL was made by, from its token (`as_role`, `as`): the upload runs as them, so their
+/// policies judge the real file. None if the token names no known role.
+fn maker(token: &Value) -> Option<Caller> {
+    let role = match token["as_role"].as_str()? {
+        "anon" => Role::Anon,
+        "authenticated" => Role::Authenticated,
+        "service_role" => Role::Service,
+        _ => return None,
+    };
+    Some(Caller { role, claims: token["as"].clone() })
 }
 
 #[cfg(test)]
