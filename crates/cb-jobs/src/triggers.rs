@@ -18,6 +18,10 @@ pub fn start_schedules(j: Jobs) -> tokio::task::JoinHandle<()> {
             if let Err(e) = j.due_schedules().await {
                 tracing::warn!("jobs: schedules: {}", e.message);
             }
+            // table triggers changed through another server sharing the database
+            if let Err(e) = j.load_triggers().await {
+                tracing::warn!("jobs: reading triggers: {}", e.message);
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     })
@@ -132,6 +136,8 @@ impl Jobs {
 
     /// Reads Chronobase's events past the cursor and starts the jobs their triggers ask for; returns how many it read.
     async fn read_events(&self) -> Res<usize> {
+        // triggers made, changed or deleted through another server sharing the database are seen within a pass
+        self.load_triggers().await?;
         let hits: Vec<_> = self.triggers().await.into_iter().filter(|t| t.enabled && t.kind == "event").collect();
         if hits.is_empty() {
             return Ok(0);
@@ -155,9 +161,19 @@ impl Jobs {
         for r in &rows {
             let (id, kind, run, payload, created): (String, String, Option<String>, String, i64) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
             let data: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            let depth = data["depth"].as_i64().map(|d| d as i32 + 1).unwrap_or(0);
+            // a job's events say how deep it is; a run's events take the depth of the job that opened the run, so a
+            // trigger on run.created (or *) for an agent function doesn't start jobs forever
+            let mut depth = data["depth"].as_i64().map(|d| d as i32 + 1);
+            if depth.is_none()
+                && let Some(run) = &run
+            {
+                let c = self.db().conn().await?;
+                let rows = c.query("select depth from jobs.jobs where agent_run = $1", &[run]).await?;
+                depth = rows.first().map(|r| r.get::<_, i32>(0) + 1);
+            }
+            let depth = depth.unwrap_or(0);
             for t in hits.iter().filter(|t| matches(&t.target, &kind)) {
-                if kind.starts_with("job.") && depth >= MAX_DEPTH {
+                if depth >= MAX_DEPTH {
                     tracing::warn!(trigger = %t.id, event = %id, "jobs: not starting a job {MAX_DEPTH} triggers deep");
                     continue;
                 }

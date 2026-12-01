@@ -314,6 +314,18 @@ impl Jobs {
         {
             return Ok(Some(w));
         }
+        // its world is gone (it expired while the job slept, or was discarded): steps it finished may have written to
+        // that world, so going on in a new one would lose those writes while the steps say they were done
+        if run.is_some() {
+            let c = self.db().conn().await?;
+            let steps = c.query("select name from jobs.steps where job_id = $1 limit 1", &[&id]).await?;
+            if !steps.is_empty() {
+                return Err(Fail::conflict(
+                    "gone",
+                    "its world is gone (it expired, see agents.run_ttl_s, or was discarded) after steps ran in it; run the job again",
+                ));
+            }
+        }
         let made = agents.open_run(agent, &format!("job {} ({id})", f.name), json!({ "job": id, "function": f.name })).await?;
         let w = json!({ "id": made["id"], "token": made["token"], "database_url": made["database_url"] });
         let c = self.db().conn().await?;

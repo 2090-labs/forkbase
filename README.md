@@ -282,7 +282,8 @@ export default async function (payload: { email: string }) {
 - **Agent functions:** deploy with `agent` set and each job runs as a run of that agent: `DATABASE_URL` is its own
   world, and when the job ends well the run is proposed, so the agent's merge policy decides what reaches the data
   (a held run still counts as succeeded; a conflict fails the job). A failed or canceled job discards its world.
-  `sql(query, params)` from `chronobase` runs in that world.
+  `sql(query, params)` from `chronobase` runs in that world. A world lives `agents.run_ttl_s`: a job whose world expires
+  while it sleeps, after steps ran in it, fails rather than go on in a new one.
 - **Config:** `[jobs]` in `chronobase.toml`: `enabled` (this server runs jobs), `workers`, `node_bin`, `python_bin`,
   default and maximum time and memory, `max_attempts`, `log_bytes`, `keep_days`. A server without a runtime leaves
   those jobs to one that has it.
