@@ -124,6 +124,11 @@ async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
 
 async fn tables(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     service(&app, &h).await?;
+    Ok(Json(tables_json(&app).await?))
+}
+
+/// The served tables (`rest.schemas`), their columns, primary keys and foreign keys: `{"tables": [...]}`.
+pub(crate) async fn tables_json(app: &App) -> Res<Value> {
     let s = app
         .rest
         .reload()
@@ -148,7 +153,7 @@ async fn tables(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
             })
         })
         .collect();
-    Ok(Json(json!({ "tables": list })))
+    Ok(json!({ "tables": list }))
 }
 
 /// What one statement gave back.

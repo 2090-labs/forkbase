@@ -649,7 +649,7 @@ impl Config {
         if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
             return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
         }
-        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "chronobase" | "agents" | "jobs" | "pg_catalog" | "information_schema")) {
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "chronobase" | "agents" | "jobs" | "mcp" | "pg_catalog" | "information_schema")) {
             return Err(ConfigError::Invalid("rest.schemas: Chronobase's own and the system's schemas are not served".into()));
         }
         if self.rest.max_rows == 0 {

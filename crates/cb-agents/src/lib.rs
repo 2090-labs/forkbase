@@ -39,7 +39,7 @@ use std::sync::Arc;
 pub const PREFIX: &str = "/agents/v1";
 
 /// Chronobase's own schemas: an agent never changes them, and in chronos mode never reads their values.
-pub const SYSTEM_SCHEMAS: [&str; 5] = ["auth", "storage", "chronobase", "agents", "jobs"];
+pub const SYSTEM_SCHEMAS: [&str; 6] = ["auth", "storage", "chronobase", "agents", "jobs", "mcp"];
 
 /// An error as the API sends it: `{"code", "message", ...}`.
 #[derive(Debug, Clone)]
@@ -280,7 +280,7 @@ impl Agents {
         let rows = c
             .query(
                 "select table_schema, table_name, column_name from information_schema.columns \
-                 where table_schema in ('auth', 'storage', 'chronobase', 'agents', 'jobs') order by 1, 2, 3",
+                 where table_schema in ('auth', 'storage', 'chronobase', 'agents', 'jobs', 'mcp') order by 1, 2, 3",
                 &[],
             )
             .await
@@ -306,7 +306,7 @@ impl Agents {
     }
 
     /// Who is calling: a `cba_` or `cbr_` token in `Authorization: Bearer`, or the service key.
-    pub(crate) async fn who(&self, headers: &HeaderMap) -> Res<Who> {
+    pub async fn who(&self, headers: &HeaderMap) -> Res<Who> {
         let bearer = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -354,6 +354,18 @@ impl Agents {
     /// Proposes a run's changes as the service key does: the status (200 merged, 202 held, 409 conflict) and body.
     pub async fn propose_run(&self, id: &str) -> Res<(StatusCode, Value)> {
         self.propose(&Who::Service, id).await
+    }
+
+    /// The caller an agent's own token makes, by the agent's name: what MCP clients granted that agent act as.
+    pub async fn as_agent(&self, name: &str) -> Res<Who> {
+        Ok(Who::Agent(self.agent_named(name).await?))
+    }
+
+    /// The agents that aren't disabled: `(name, policy)`.
+    pub async fn agent_names(&self) -> Res<Vec<(String, Option<String>)>> {
+        let c = self.db().conn().await?;
+        let rows = c.query("select name, policy from agents.agents where not disabled order by name", &[]).await?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
     }
 
     /// Discards an open run.

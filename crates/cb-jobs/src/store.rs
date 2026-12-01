@@ -100,7 +100,7 @@ fn json_of(s: Option<String>) -> Value {
 }
 
 impl Jobs {
-    pub(crate) async fn function(&self, name: &str) -> Res<Function> {
+    pub async fn function(&self, name: &str) -> Res<Function> {
         let c = self.db().conn().await?;
         let rows = c.query(&format!("select {FUNCTION_COLS} from jobs.functions where name = $1"), &[&name]).await?;
         rows.first().map(function_row).ok_or_else(|| Fail::not_found(format!("no function {name}")))
@@ -131,7 +131,7 @@ impl Jobs {
         })
     }
 
-    pub(crate) async fn list_functions(&self) -> Res<Value> {
+    pub async fn list_functions(&self) -> Res<Value> {
         let c = self.db().conn().await?;
         let rows = c.query(&format!("select {FUNCTION_COLS} from jobs.functions order by name"), &[]).await?;
         let stats = c
@@ -428,7 +428,7 @@ impl Jobs {
                             agent_run, merge, cancel, created_at, updated_at, finished_at, depth";
 
     /// A job with its attempts (and their output) and steps.
-    pub(crate) async fn job(&self, id: &str) -> Res<Value> {
+    pub async fn job(&self, id: &str) -> Res<Value> {
         let c = self.db().conn().await?;
         let rows = c.query(&format!("select {} from jobs.jobs where id = $1", Self::JOB_COLS), &[&id]).await?;
         let r = rows.first().ok_or_else(|| Fail::not_found(format!("no job {id}")))?;
@@ -461,7 +461,7 @@ impl Jobs {
     }
 
     /// `GET /jobs`: newest first; `before` (a job's `created_at`) pages back.
-    pub(crate) async fn list_jobs(&self, function: Option<&str>, status: Option<&str>, before: Option<i64>, limit: i64) -> Res<Value> {
+    pub async fn list_jobs(&self, function: Option<&str>, status: Option<&str>, before: Option<i64>, limit: i64) -> Res<Value> {
         let c = self.db().conn().await?;
         let rows = c
             .query(

@@ -89,7 +89,7 @@ impl Agents {
     }
 
     /// The run `id`, if `who` may see and act on it.
-    pub(crate) async fn run_for(&self, who: &Who, id: &str) -> Res<Run> {
+    pub async fn run_for(&self, who: &Who, id: &str) -> Res<Run> {
         let run = self.run(id).await;
         let allowed = |r: &Run| match who {
             Who::Service => true,
@@ -109,7 +109,7 @@ impl Agents {
     }
 
     /// A run as the API shows it.
-    pub(crate) fn show(&self, r: &Run) -> Value {
+    pub fn show(&self, r: &Run) -> Value {
         json!({
             "id": r.id, "agent_id": r.agent_id, "status": r.status, "world": r.world, "policy": r.policy,
             "intent": r.intent, "act_as": r.act_as.as_ref().map(|a| a["role"].clone()), "meta": r.meta,
@@ -143,7 +143,7 @@ impl Agents {
     }
 
     /// `POST /runs`.
-    pub(crate) async fn create_run(&self, who: &Who, req: &Value) -> Res<Value> {
+    pub async fn create_run(&self, who: &Who, req: &Value) -> Res<Value> {
         let agent = match who {
             Who::Agent(a) => Some(a.clone()),
             Who::Service => match req["agent"].as_str() {
@@ -264,7 +264,7 @@ impl Agents {
     }
 
     /// `GET /runs`.
-    pub(crate) async fn list_runs(&self, who: &Who, status: Option<&str>, limit: i64) -> Res<Value> {
+    pub async fn list_runs(&self, who: &Who, status: Option<&str>, limit: i64) -> Res<Value> {
         let c = self.db().conn().await?;
         let limit = limit.clamp(1, 500);
         let rows = match who {
@@ -288,7 +288,7 @@ impl Agents {
     }
 
     /// `POST /runs/:id/sql`: SQL in the run's world, as its engine agent.
-    pub(crate) async fn run_sql(&self, who: &Who, id: &str, req: &Value) -> Res<Value> {
+    pub async fn run_sql(&self, who: &Who, id: &str, req: &Value) -> Res<Value> {
         let run = self.run_for(who, id).await?;
         if run.status != status::OPEN {
             return Err(Fail::conflict("not_open", format!("run {id} is {}: its world takes no more work", run.status)));
@@ -306,7 +306,7 @@ impl Agents {
     /// `GET /runs/:id/changes`: what the run's world changes, row by row (`key`, `before`, `after`, `columns`);
     /// `?view=sql`: the SQL its merge applies; `?view=summary`: counts per table (deleted, updated, inserted) and
     /// the side effects its merge sends.
-    pub(crate) async fn changes(&self, who: &Who, id: &str, limit: u64, view: Option<&str>) -> Res<Value> {
+    pub async fn changes(&self, who: &Who, id: &str, limit: u64, view: Option<&str>) -> Res<Value> {
         let run = self.run_for(who, id).await?;
         if !matches!(run.status.as_str(), status::OPEN | status::HELD) {
             return Ok(json!({ "status": run.status, "changes": [], "outcome": run.outcome }));
@@ -330,7 +330,7 @@ impl Agents {
     }
 
     /// `POST /runs/:id/propose`: the run's agent merges its world, as its policy allows.
-    pub(crate) async fn propose(&self, who: &Who, id: &str) -> Res<(StatusCode, Value)> {
+    pub async fn propose(&self, who: &Who, id: &str) -> Res<(StatusCode, Value)> {
         let run = self.run_for(who, id).await?;
         if run.status != status::OPEN {
             return Err(Fail::conflict("not_open", format!("run {id} is {}", run.status)));
@@ -460,7 +460,7 @@ impl Agents {
     }
 
     /// `POST /runs/:id/discard`: the run (or its agent, or the service) gives up its world.
-    pub(crate) async fn discard(&self, who: &Who, id: &str) -> Res<Value> {
+    pub async fn discard(&self, who: &Who, id: &str) -> Res<Value> {
         let run = self.run_for(who, id).await?;
         let by = match who {
             Who::Service => "service",

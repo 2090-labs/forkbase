@@ -91,6 +91,9 @@ agents still work in worlds and merge.
 | `/storage/v1/...` | files in buckets (below) |
 | `/agents/v1/...` | agents' runs: worlds, policies, approvals, undo (below) |
 | `/jobs/v1/...` | functions, jobs, schedules, triggers (below) |
+| `POST /mcp` | the MCP server for AI clients (below) |
+| `/oauth/...`, `/.well-known/oauth-*` | OAuth 2.1 for MCP clients (below) |
+| `GET /skill/SKILL.md` | the agent skill: how to work here |
 
 ## Auth
 
@@ -290,13 +293,63 @@ export default async function (payload: { email: string }) {
 - **Not a sandbox:** a function runs as Chronobase's own user, like code you deploy yourself. Run untrusted code
   elsewhere.
 
+## MCP
+
+`POST /mcp` is a Model Context Protocol server (Streamable HTTP, stateless; protocol 2025-06-18 and earlier) that
+lets an AI client work in your data **as one agent**: every change goes through a run and that agent's merge policy.
+
+```bash
+claude mcp add --transport http chronobase https://api.example.com/mcp
+```
+
+- **Sign-in:** the client discovers OAuth from the 401 (`/.well-known/oauth-protected-resource/mcp`), registers
+  itself and opens `/oauth/authorize`. You land on the dashboard's consent page, pick which agent it works as and
+  whether it may run jobs, and approve. Clients without OAuth send an agent's `cba_` token as the bearer instead.
+  The service key is never an MCP token.
+- **Tools:** `describe_schema`, `start_run`, `run_sql`, `run_changes`, `propose_run`, `discard_run`, `list_runs`,
+  `get_run`; with the `jobs` scope also `list_functions`, `invoke_function`, `get_job`, `list_jobs`. A held proposal
+  comes back as `{"status": "held", "reasons": ...}` for a person to review; nothing over MCP approves, rejects or
+  undoes.
+- **OAuth:** open registration (public clients, PKCE S256), scopes `agent`, `jobs`, `offline_access`. Access tokens
+  `cbm_` last an hour; refresh tokens `cbmr_` (with `offline_access`) 30 days, rotated on use. A reused code or a
+  replayed refresh token ends the grant. Redirects: https, http on localhost, or an app's own scheme.
+- **Connected apps** (dashboard, Agents) lists grants and disconnects them; `GET /oauth/grants`,
+  `DELETE /oauth/grants/{id}` with the service key.
+- **The skill:** `/skill/SKILL.md` (also `skill/` in this repo) teaches an agent the run, propose, held flow. Drop it in
+  your agent's skills folder.
+
+## SDKs
+
+`sdk/typescript` (npm `chronobase`, no dependencies, Node 18+, browsers, Deno, Bun) and `sdk/python` (`chronobase`,
+standard library only) cover what Supabase's clients don't: agents' runs and jobs. `client.supabase()` hands back a
+supabase-js or supabase-py client for tables, auth, storage and realtime.
+
+```ts
+import { createClient } from "chronobase";
+const cb = createClient("https://api.example.com", process.env.CHRONOBASE_AGENT_TOKEN!);
+const { outcome } = await cb.agents.withRun("close stale carts", async (run) => {
+  await run.sql("update carts set closed = true where updated_at < now() - interval '30 days'");
+});
+// "merged" | "held" (a person reviews it) | "conflict"; a block that throws discards its run
+await cb.jobs.invoke("send-digest", { day: "monday" }, { wait: 30 }); // with the service key
+```
+
+```python
+from chronobase import create_client
+cb = create_client("https://api.example.com", agent_token)
+with cb.agents.with_run("close stale carts") as run:
+    run.sql("update carts set closed = true where updated_at < now() - interval '30 days'")
+```
+
+The same module is what a job imports (`step`, `sleep`, `sql`, `context`): the runtime ships it with every function.
+
 ## Dashboard
 
 `/dashboard/` is built into the binary. Sign in with the `service_role` key (`chronobase keys`); it stays in that
 browser tab unless "remember" is ticked. Pages: an overview, the table editor (rows, filters, insert and edit
 through `/rest/v1`), the SQL editor (runs as the database owner, a result per statement, snippets kept in the
 browser), users, storage (upload, download, signed links), agents (the approvals inbox with each held run's rows,
-SQL and counts; runs; worlds and undo; agents, policies, webhooks), jobs (jobs with their attempts and steps,
+SQL and counts; runs; worlds and undo; agents, policies, webhooks, connected MCP apps; the OAuth consent page), jobs (jobs with their attempts and steps,
 functions with deploy and run, schedules, triggers), logs (API requests, auth and agent events) and
 settings (keys, signing keys). ⌘K searches pages and tables.
 

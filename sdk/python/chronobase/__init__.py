@@ -1,0 +1,346 @@
+"""Chronobase for Python, standard library only.
+
+- ``create_client(url, key)``: agents' runs (each a world of its own; propose; review) and jobs. The key is the
+  service_role key (servers only) or an agent's ``cba_`` token. Tables, auth, storage and realtime speak Supabase's
+  APIs: ``client.supabase()`` gives a supabase-py client for them (``pip install supabase``).
+- Inside a job (a function Chronobase runs), ``step``, ``sleep``, ``sql`` and ``context`` are the job's own helpers.
+"""
+import json, os, time, urllib.error, urllib.parse, urllib.request
+
+__all__ = ["create_client", "Client", "Run", "ChronobaseError", "Suspend", "step", "sleep", "sql", "context"]
+__version__ = "0.1.0"
+
+_env = os.environ
+
+
+class ChronobaseError(Exception):
+    def __init__(self, status, code, message, body=None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.body = body
+
+
+def _q(s):
+    return urllib.parse.quote(str(s), safe="")
+
+
+def _request(base, token, method, path, body=None, headers=None, timeout=120):
+    h = {"authorization": f"Bearer {token}", **(headers or {})}
+    if token and not str(token).startswith("cb"):
+        h["apikey"] = token
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        h["content-type"] = "application/json"
+    req = urllib.request.Request(base + path, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            text = r.read().decode()
+            status = r.status
+    except urllib.error.HTTPError as e:
+        text = e.read().decode()
+        status = e.code
+    try:
+        v = json.loads(text) if text else None
+    except ValueError:
+        v = text
+    return status, v
+
+
+def _fail(method, path, status, v):
+    d = v if isinstance(v, dict) else {}
+    msg = d.get("message") or d.get("error_description") or (v if isinstance(v, str) else "")
+    return ChronobaseError(status, d.get("code") or d.get("error") or "error", f"{method} {path}: {status} {msg}".strip(), v)
+
+
+class Run:
+    """A run: a world of its own where an agent reads and writes; nothing reaches the data until ``propose()``."""
+
+    def __init__(self, client, data):
+        self._client = client
+        self.token = None
+        self.database_url = None
+        self._set(data)
+
+    def _set(self, data):
+        self.data = data
+        self.id = data["id"]
+        self.status = data.get("status")
+        if data.get("token"):
+            self.token = data["token"]
+        if data.get("database_url"):
+            self.database_url = data["database_url"]
+
+    def _call(self, method, path, body=None):
+        return self._client._do(method, f"/agents/v1/runs/{_q(self.id)}{path}", body, self.token)
+
+    def sql(self, query, params=None):
+        """One SQL statement in this run's world: ``{"columns", "rows", ...}``."""
+        return self._call("POST", "/sql", {"sql": query, "params": params or []})
+
+    def changes(self, limit=None):
+        return self._call("GET", f"/changes?limit={int(limit)}" if limit else "/changes")
+
+    def propose(self):
+        """``{"status": "merged"}``, ``{"status": "held", "reasons": [...]}`` or ``{"status": "conflict"}``."""
+        path = f"/agents/v1/runs/{_q(self.id)}/propose"
+        status, v = self._client._raw("POST", path, None, self.token)
+        if status == 409:
+            return {"status": "conflict", **(v if isinstance(v, dict) else {})}
+        if status >= 400:
+            raise _fail("POST", path, status, v)
+        self.status = v.get("status")
+        return v
+
+    def discard(self):
+        return self._call("POST", "/discard")
+
+    def refresh(self):
+        data = self._client._do("GET", f"/agents/v1/runs/{_q(self.id)}", None, self.token)
+        self._set({**data, "token": self.token, "database_url": self.database_url})
+        return self
+
+
+class _RunScope:
+    def __init__(self, agents, intent, kw):
+        self._agents, self._intent, self._kw = agents, intent, kw
+        self.run = None
+        self.outcome = None
+
+    def __enter__(self):
+        self.run = self._agents.run(self._intent, **self._kw)
+        return self.run
+
+    def __exit__(self, kind, err, tb):
+        if kind is not None:
+            try:
+                self.run.discard()
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+        self.outcome = self.run.propose()
+        return False
+
+
+class Agents:
+    def __init__(self, c):
+        self._c = c
+
+    def create(self, name, policy=None):
+        """Makes an agent (service key): its ``cba_`` token is shown once."""
+        return self._c._do("POST", "/agents/v1/agents", {"name": name, "policy": policy})
+
+    def list(self):
+        return self._c._do("GET", "/agents/v1/agents")
+
+    def run(self, intent, agent=None, ttl_seconds=None, meta=None, act_as=None, policy=None):
+        """Starts a run. With the service key, ``agent`` names whose run it is."""
+        body = {"intent": intent}
+        if agent:
+            body["agent"] = agent
+        if ttl_seconds:
+            body["ttl_seconds"] = ttl_seconds
+        if meta:
+            body["meta"] = meta
+        if act_as:
+            body["act_as"] = {"user_token": act_as} if isinstance(act_as, str) else act_as
+        if policy:
+            body["policy"] = policy
+        return Run(self._c, self._c._do("POST", "/agents/v1/runs", body))
+
+    def with_run(self, intent, **kw):
+        """``with client.agents.with_run("...") as run:`` proposes on success, discards on an error.
+        The scope's ``outcome`` holds what ``propose()`` answered."""
+        return _RunScope(self, intent, kw)
+
+    def get(self, run_id):
+        return Run(self._c, self._c._do("GET", f"/agents/v1/runs/{_q(run_id)}"))
+
+    def list_runs(self, status=None, limit=None):
+        q = {k: v for k, v in {"status": status, "limit": limit}.items() if v}
+        return self._c._do("GET", "/agents/v1/runs" + (f"?{urllib.parse.urlencode(q)}" if q else ""))
+
+    def approve(self, run_id):
+        return self._c._do("POST", f"/agents/v1/runs/{_q(run_id)}/approve")
+
+    def reject(self, run_id, reason=None):
+        return self._c._do("POST", f"/agents/v1/runs/{_q(run_id)}/reject", {"reason": reason})
+
+    def undo(self, run_id, skip_changed=False):
+        return self._c._do("POST", f"/agents/v1/runs/{_q(run_id)}/undo", {"skip_changed": bool(skip_changed)})
+
+
+class Jobs:
+    def __init__(self, c):
+        self._c = c
+
+    def deploy(self, **fn):
+        """``deploy(name=..., files={"main.py": ...} or source=..., entry=..., env=..., agent=..., ...)``."""
+        return self._c._do("POST", "/jobs/v1/functions", fn)
+
+    def functions(self):
+        return self._c._do("GET", "/jobs/v1/functions")
+
+    def invoke(self, name, payload=None, delay_s=None, run_at=None, idempotency_key=None, wait=None):
+        body = {"payload": payload}
+        if delay_s is not None:
+            body["delay_s"] = delay_s
+        if run_at is not None:
+            body["run_at"] = int(run_at.timestamp() * 1000) if hasattr(run_at, "timestamp") else run_at
+        if idempotency_key:
+            body["idempotency_key"] = idempotency_key
+        path = f"/jobs/v1/functions/{_q(name)}/invoke" + (f"?wait={int(wait)}" if wait else "")
+        return self._c._do("POST", path, body, timeout=max(120, (wait or 0) + 30))
+
+    def get(self, job_id):
+        return self._c._do("GET", f"/jobs/v1/jobs/{_q(job_id)}")
+
+    def list(self, function=None, status=None, before=None, limit=None):
+        q = {k: v for k, v in {"function": function, "status": status, "before": before, "limit": limit}.items() if v}
+        return self._c._do("GET", "/jobs/v1/jobs" + (f"?{urllib.parse.urlencode(q)}" if q else ""))
+
+    def cancel(self, job_id):
+        return self._c._do("POST", f"/jobs/v1/jobs/{_q(job_id)}/cancel")
+
+    def retry(self, job_id):
+        return self._c._do("POST", f"/jobs/v1/jobs/{_q(job_id)}/retry")
+
+    def schedule(self, function, cron, payload=None):
+        return self._c._do("POST", "/jobs/v1/schedules", {"function": function, "cron": cron, "payload": payload})
+
+
+class Client:
+    def __init__(self, url, key, headers=None):
+        if not url:
+            raise ValueError("create_client: the server's URL")
+        if not key:
+            raise ValueError("create_client: a key (service_role, or an agent's cba_ token)")
+        self.url = str(url).rstrip("/")
+        self.key = key
+        self._headers = headers or {}
+        self.agents = Agents(self)
+        self.jobs = Jobs(self)
+
+    def _raw(self, method, path, body=None, token=None, timeout=120):
+        return _request(self.url, token or self.key, method, path, body, self._headers, timeout)
+
+    def _do(self, method, path, body=None, token=None, timeout=120):
+        status, v = self._raw(method, path, body, token, timeout)
+        if status >= 400:
+            raise _fail(method, path, status, v)
+        return v
+
+    def request(self, method, path, body=None):
+        """Any route: ``request("GET", "/platform/v1/project")``."""
+        return self._do(method, path, body)
+
+    def supabase(self, **options):
+        """A supabase-py client for tables, auth, storage and realtime (``pip install supabase``)."""
+        from supabase import create_client as _sb  # noqa: PLC0415
+
+        return _sb(self.url, self.key, **options)
+
+
+def create_client(url, key, **options):
+    """A client for a Chronobase server."""
+    return Client(url, key, **options)
+
+
+# ---- inside a job ------------------------------------------------------------------------------------------------
+
+
+class Suspend(Exception):
+    """Raised by ``sleep`` to end this attempt until the sleep is over; Chronobase starts the job again then."""
+
+    def __init__(self, until):
+        super().__init__(f"sleeping until {until}")
+        self.until = until
+
+
+def _in_job(what):
+    if not _env.get("CHRONOBASE_JOB_TOKEN"):
+        raise RuntimeError(f"{what}() works inside a Chronobase job")
+
+
+def _self(method, path, body=None):
+    status, v = _request(_env["CHRONOBASE_URL"], _env["CHRONOBASE_JOB_TOKEN"], method, path, body)
+    if status >= 400 and status != 404:
+        raise _fail(method, path, status, v)
+    return status, v
+
+
+def step(name, fn):
+    """Runs ``fn`` once per job: on a retry, a step that finished returns what it returned then. Results must be JSON."""
+    _in_job("step")
+    path = f"/jobs/v1/self/steps/{_q(name)}"
+    status, got = _self("GET", path)
+    if status == 200:
+        return got["result"]
+    result = fn()
+    _self("PUT", path, {"result": result})
+    return result
+
+
+def sleep(name, seconds):
+    """Ends this attempt and starts the job again after ``seconds`` (no process waits meanwhile)."""
+    _in_job("sleep")
+    path = f"/jobs/v1/self/steps/{_q('sleep:' + name)}"
+    status, got = _self("GET", path)
+    if status == 200:
+        until = got["result"]["until"]
+    else:
+        until = int(time.time() * 1000) + int(max(0, seconds) * 1000)
+        _self("PUT", path, {"result": {"until": until}})
+    if time.time() * 1000 < until:
+        raise Suspend(until)
+
+
+def sql(query, params=None):
+    """SQL in the job's world (functions deployed with an agent): ``{"columns", "rows", ...}``."""
+    run = _env.get("CHRONOBASE_RUN_ID")
+    if not run:
+        raise RuntimeError("sql() needs a function deployed with an agent: its jobs work in a world")
+    path = f"/agents/v1/runs/{_q(run)}/sql"
+    status, v = _request(_env["CHRONOBASE_URL"], _env.get("CHRONOBASE_RUN_TOKEN"), "POST", path, {"sql": query, "params": params or []})
+    if status >= 400:
+        raise _fail("POST", path, status, v)
+    return v
+
+
+class Context:
+    """The job: its payload, ids, attempt, its world (or None), and the helpers above."""
+
+    def __init__(self, payload=None):
+        _in_job("context")
+        if payload is None and _env.get("CHRONOBASE_PAYLOAD_FILE"):
+            with open(_env["CHRONOBASE_PAYLOAD_FILE"], encoding="utf-8") as f:
+                payload = json.loads(f.read() or "null")
+        self.payload = payload
+        self.job = {"id": _env.get("CHRONOBASE_JOB_ID"), "attempt": int(_env.get("CHRONOBASE_ATTEMPT", "1")), "function": _env.get("CHRONOBASE_FUNCTION")}
+        self.run = (
+            {"id": _env["CHRONOBASE_RUN_ID"], "database_url": _env.get("DATABASE_URL"), "token": _env.get("CHRONOBASE_RUN_TOKEN")}
+            if _env.get("CHRONOBASE_RUN_ID")
+            else None
+        )
+        self.url = _env.get("CHRONOBASE_URL")
+        self.step = step
+        self.sleep = sleep
+        self.sql = sql
+
+
+def context(payload=None):
+    return Context(payload)
+
+
+def _limit_memory():
+    mb = int(_env.get("CHRONOBASE_MEMORY_MB", "0") or 0)
+    if mb <= 0:
+        return
+    try:
+        import resource, sys  # noqa: E401, PLC0415
+
+        if sys.platform.startswith("linux"):
+            resource.setrlimit(resource.RLIMIT_AS, (mb * 1024 * 1024, mb * 1024 * 1024))
+    except Exception:  # noqa: BLE001
+        pass
