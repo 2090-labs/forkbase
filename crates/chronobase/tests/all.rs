@@ -1,0 +1,13 @@
+//! Every end-to-end test in one binary: the test files are modules here, so the server and its dependencies are
+//! linked once instead of once per file (each link is most of a release build's time and memory).
+
+mod common;
+
+mod agents;
+mod auth;
+mod e2e;
+mod jobs;
+mod mcp;
+mod rest;
+mod storage;
+mod studio;

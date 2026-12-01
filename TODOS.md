@@ -62,3 +62,10 @@ Findings left for later, each with where it came from.
   (the enqueue's `dedupe` key already makes a repeat harmless), or enqueue first and advance after.
 - **Deploy body limit:** `POST /jobs/v1/functions` reads the body with axum's default 2 MiB limit, so deploys between
   2 MiB and the 5 MiB file limit get 413 before validation. Fix: `DefaultBodyLimit::max(8 MiB)` on that route.
+
+## MCP (M7, from Codex on #8, P2)
+
+- **A retried `propose_run` reads as a conflict:** the tool (and the SDKs' `propose()`) turns every 409 into
+  `{"status": "conflict"}`, but a run already merged or held also answers 409 (`not_open`). A client that lost the
+  first response and retries is told to start over. Fix: map only the conflict code, and answer the run's own status
+  for `not_open`.

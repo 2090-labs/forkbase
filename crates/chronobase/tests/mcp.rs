@@ -3,11 +3,9 @@
 //! reuse ends the grant), the MCP tools working as that agent through a run to a merge and a hold, an agent's own token
 //! as a bearer, the scopes deciding the tools, revoking; then the TypeScript and Python SDKs against the same server.
 
-mod common;
-
 use base64::Engine as _;
 use cb_core::DbMode;
-use common::*;
+use crate::common::*;
 use reqwest::Method as M;
 use serde_json::{Value, json};
 use sha2::Digest as _;

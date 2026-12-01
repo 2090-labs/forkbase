@@ -3,10 +3,9 @@
 //! info, listings, moves, copies, deletes; signed URLs to read and to upload; a public bucket with its type and size
 //! limits; and the backend holding exactly the bytes the rows point at.
 
-mod common;
 
 use cb_core::DbMode;
-use common::*;
+use crate::common::*;
 use reqwest::Method as M;
 use serde_json::{Value, json};
 

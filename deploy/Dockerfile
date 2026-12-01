@@ -15,7 +15,7 @@ FROM rust:1.90-bookworm AS build
 WORKDIR /src
 COPY . .
 COPY --from=dashboard /src/dashboard/out dashboard/out
-RUN cargo build --release --locked -p chronobase && cp target/release/chronobase /chronobase
+RUN cargo build --profile dist --locked -p chronobase && cp target/dist/chronobase /chronobase
 
 FROM debian:bookworm-slim AS engine
 ARG ENGINE_VERSION=0.9.1

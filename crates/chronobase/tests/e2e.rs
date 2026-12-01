@@ -1,10 +1,9 @@
 //! Chronobase brought up for real, in both database modes (see `common` for what each needs).
 
-mod common;
 
 use cb_core::DbMode;
 use cb_db::tokio_postgres::{self, NoTls};
-use common::*;
+use crate::common::*;
 
 #[tokio::test]
 async fn postgres_mode_comes_up_and_keeps_its_instance() {

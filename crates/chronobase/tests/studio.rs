@@ -2,10 +2,9 @@
 //! SQL as the owner (results per statement, errors with their position, rows capped), the request log, the pages
 //! themselves with their headers, who may call any of it, and the run diff views the approvals inbox shows.
 
-mod common;
 
 use cb_core::DbMode;
-use common::*;
+use crate::common::*;
 use reqwest::Method as M;
 use serde_json::{Value, json};
 
