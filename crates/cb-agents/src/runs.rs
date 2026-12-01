@@ -1,7 +1,7 @@
 //! Runs: a world per run, worked in as an engine agent made for that run, merged by its policy or by a person.
 //!
 //! ```text
-//! open ──propose──> merged ──undo──> undone
+//! open ──propose──> (merging) ──> merged ──undo──> undone
 //!   │        └────> held ──approve──> merged
 //!   │                 └──reject───> rejected
 //!   ├──discard──> discarded
@@ -28,6 +28,8 @@ pub mod status {
     pub const DISCARDED: &str = "discarded";
     pub const EXPIRED: &str = "expired";
     pub const UNDONE: &str = "undone";
+    /// Claimed by the one request merging it (a proposal or an approval), so no other decision runs meanwhile.
+    pub const MERGING: &str = "merging";
 }
 
 /// A run, as kept.
@@ -162,7 +164,7 @@ impl Agents {
                 Fail::bad(format!("ttl_seconds must be a number from 1 to {max} (agents.run_ttl_s)"))
             })?,
         };
-        let act_as = self.act_as(&req["act_as"]).await?;
+        let act_as = self.act_as(who, &req["act_as"]).await?;
         let epoch = match self.ws() {
             Some(ws) => Some(ws.ensure(self).await?),
             None => None,
@@ -228,8 +230,8 @@ impl Agents {
 
     /// Whom a run's writes reach the database as: `{"user_token": "<a person's access token>"}` (their role and
     /// claims, so row-level security judges the agent's writes as that person's), or `{"role", "settings"}` with the
-    /// service key's say-so. None when not given.
-    async fn act_as(&self, given: &Value) -> Res<Option<Value>> {
+    /// service key's say-so only (an agent could otherwise claim to be anyone). None when not given.
+    async fn act_as(&self, who: &Who, given: &Value) -> Res<Option<Value>> {
         let a = match given {
             Value::Null => return Ok(None),
             Value::Object(a) => a,
@@ -247,6 +249,9 @@ impl Agents {
                 "role": "authenticated",
                 "settings": { "request.jwt.claims": claims.to_string(), "request.jwt.claim.sub": claims["sub"] },
             })));
+        }
+        if !matches!(who, Who::Service) {
+            return Err(Fail::forbidden("act_as with a role and settings needs the service key: an agent passes a person's user_token"));
         }
         let role = a.get("role").and_then(Value::as_str).filter(|r| crate::plain_name(r));
         let role = role.ok_or_else(|| Fail::bad("act_as.role: a database role's name"))?;
@@ -315,10 +320,17 @@ impl Agents {
             return Err(Fail::conflict("not_open", format!("run {id} is {}", run.status)));
         }
         let token = self.engine_token(&run)?;
-        match self.engine().op("merge", json!({ "branch": run.world }), Some(&token)).await {
+        if !self.set_status(id, &[status::OPEN], status::MERGING, None, None).await? {
+            return Err(Fail::conflict("not_open", format!("run {id} is being decided by another request")));
+        }
+        let merged = self.engine().op("merge", json!({ "branch": run.world }), Some(&token)).await;
+        if !matches!(&merged, Ok(_)) && !matches!(&merged, Err(e) if e.held()) {
+            self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+        }
+        match merged {
             Ok(v) => {
                 let outcome = json!({ "merged": v["merged"], "merge": v["merge"], "by": "policy" });
-                if self.set_status(id, &[status::OPEN], status::MERGED, Some(&outcome), Some("policy")).await? {
+                if self.set_status(id, &[status::MERGING], status::MERGED, Some(&outcome), Some("policy")).await? {
                     self.emit("run.merged", Some(id), json!({ "run": id, "rows": v["merged"], "by": "policy" })).await;
                     self.drop_engine_agent(&run).await;
                 }
@@ -333,7 +345,7 @@ impl Agents {
                 let n = c
                     .execute(
                         "update agents.runs set status = 'held', held_version = $2, outcome = $3, updated_at = $4 \
-                         where id = $1 and status = 'open'",
+                         where id = $1 and status = 'merging'",
                         &[&id, &version, &outcome.to_string(), &now_ms()],
                     )
                     .await?;
@@ -385,23 +397,29 @@ impl Agents {
         if run.status != status::HELD {
             return Err(Fail::conflict("not_held", format!("run {id} is {}, not held for approval", run.status)));
         }
+        // an approval merges what was held, never more: without the version it was held at, nothing merges
+        let version = run.held_version.ok_or_else(|| {
+            Fail::conflict("no_version", "the version this run was held at wasn't recorded: reject it and run it again")
+        })?;
         self.refuse_system_changes(&run).await?;
-        let mut body = json!({ "branch": run.world });
-        if let Some(v) = run.held_version {
-            body["version"] = v.into();
+        if !self.set_status(id, &[status::HELD], status::MERGING, None, None).await? {
+            return Err(Fail::conflict("not_held", format!("run {id} is being decided by another request")));
         }
-        let v = match self.engine().op("merge", body, None).await {
+        let v = match self.engine().op("merge", json!({ "branch": run.world, "version": version }), None).await {
             Ok(v) => v,
-            Err(e) if e.status == 409 || e.code.as_deref() == Some("55000") => {
-                return Err(Fail::conflict("changed", e.message.clone()).with(json!({ "conflicts": e.conflicts })));
+            Err(e) => {
+                self.set_status(id, &[status::MERGING], status::HELD, None, None).await?;
+                if e.status == 409 || e.code.as_deref() == Some("55000") {
+                    return Err(Fail::conflict("changed", e.message.clone()).with(json!({ "conflicts": e.conflicts })));
+                }
+                return Err(e.into());
             }
-            Err(e) => return Err(e.into()),
         };
         let mut outcome = run.outcome.clone().unwrap_or_else(|| json!({}));
         outcome["merged"] = v["merged"].clone();
         outcome["merge"] = v["merge"].clone();
         outcome["by"] = "person".into();
-        if !self.set_status(id, &[status::HELD], status::MERGED, Some(&outcome), Some(by)).await? {
+        if !self.set_status(id, &[status::MERGING], status::MERGED, Some(&outcome), Some(by)).await? {
             return Err(Fail::conflict("not_held", format!("run {id} was decided meanwhile")));
         }
         self.emit("run.merged", Some(id), json!({ "run": id, "rows": v["merged"], "by": by })).await;
@@ -498,7 +516,7 @@ impl Agents {
             )
             .await?;
         drop(c);
-        let mut n = 0;
+        let mut n = self.recover_merging().await?;
         for r in rows.iter().map(row) {
             if self.set_status(&r.id, &[status::OPEN, status::HELD], status::EXPIRED, None, Some("time")).await? {
                 self.end_world(&r).await;
@@ -507,6 +525,39 @@ impl Agents {
             }
         }
         Ok(n)
+    }
+}
+
+impl Agents {
+    /// Runs left `merging` by a request that stopped (Chronobase restarted mid-merge): a world still there didn't
+    /// merge, and goes back to held (or open); a world gone did.
+    async fn recover_merging(&self) -> Res<usize> {
+        let c = self.db().conn().await?;
+        let rows = c
+            .query(
+                &format!("select {COLUMNS} from agents.runs where status = 'merging' and updated_at < $1 limit 100"),
+                &[&(now_ms() - 10 * 60 * 1000)],
+            )
+            .await?;
+        drop(c);
+        for r in rows.iter().map(row) {
+            match self.engine().op("world", json!({ "branch": r.world }), None).await {
+                Ok(_) => {
+                    let back = if r.outcome.is_some() { status::HELD } else { status::OPEN };
+                    self.set_status(&r.id, &[status::MERGING], back, None, None).await?;
+                }
+                Err(e) if e.status == 404 => {
+                    let mut outcome = r.outcome.clone().unwrap_or_else(|| json!({}));
+                    outcome["recovered"] = true.into();
+                    if self.set_status(&r.id, &[status::MERGING], status::MERGED, Some(&outcome), None).await? {
+                        self.emit("run.merged", Some(&r.id), json!({ "run": r.id, "recovered": true })).await;
+                        self.drop_engine_agent(&r).await;
+                    }
+                }
+                Err(e) => tracing::debug!(run = %r.id, "checking a merging run's world: {}", e.message),
+            }
+        }
+        Ok(rows.len())
     }
 }
 

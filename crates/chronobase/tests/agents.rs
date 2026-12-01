@@ -180,6 +180,10 @@ async fn flow(mode: DbMode) {
     assert_eq!(s, 201, "{ag}");
     let cba = ag["token"].as_str().unwrap().to_string();
     assert_eq!(t.svc(M::POST, "/agents", Some(json!({"name": "fixer"}))).await.0, 409);
+    // an agent can't claim to be someone: a role and claims of its own choosing need the service key
+    let forged = json!({"act_as": {"role": "authenticated", "settings": {"request.jwt.claims": "{\"sub\": \"someone\"}"}}});
+    assert_eq!(t.call(M::POST, "/runs", Some(&cba), Some(forged)).await.0, 403);
+    assert_eq!(t.call(M::POST, "/runs", Some(&cba), Some(json!({"act_as": {"user_token": "nope"}}))).await.0, 400);
 
     // 1. a small fix merges on its own, written through the run's own database URL
     let (s, run1) = t.call(M::POST, "/runs", Some(&cba), Some(json!({"intent": "mark order 1 paid"}))).await;
