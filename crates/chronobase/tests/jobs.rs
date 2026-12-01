@@ -267,6 +267,38 @@ async fn flow(mode: DbMode) {
     assert_eq!(j["attempt_log"][0]["status"], "slept", "{j}");
     assert!(j["result"]["after"].as_i64().unwrap() - j["result"]["first"].as_i64().unwrap() >= 1000, "{j}");
 
+    // a payload bigger than one environment variable may be (128 KiB on Linux) reaches the function
+    t.deploy(json!({ "name": "size", "source": "export default (p) => p.blob.length", "entry": "index.js" })).await;
+    let blob = "x".repeat(300_000);
+    let (_, j) = t.invoke("size", json!({ "payload": { "blob": blob } }), 30).await;
+    assert_eq!(j["status"], "succeeded", "{}", j["error"]);
+    assert_eq!(j["result"], 300_000, "{}", j["error"]);
+
+    // concurrency 1: the function's jobs never run at once
+    t.deploy(json!({
+        "name": "single",
+        "concurrency": 1,
+        "source": "export default async () => { await new Promise((r) => setTimeout(r, 700)); return Date.now(); }",
+        "entry": "index.js",
+    }))
+    .await;
+    let mut ids = vec![];
+    for _ in 0..3 {
+        let (_, j) = t.invoke("single", json!({}), 0).await;
+        ids.push(j["id"].as_str().unwrap().to_string());
+    }
+    let mut spans = vec![];
+    for id in &ids {
+        let j = t.ended(id, 30).await;
+        assert_eq!(j["status"], "succeeded", "{j}");
+        let a = &j["attempt_log"][0];
+        spans.push((a["started_at"].as_i64().unwrap(), a["ended_at"].as_i64().unwrap()));
+    }
+    spans.sort();
+    for w in spans.windows(2) {
+        assert!(w[1].0 >= w[0].1, "two jobs of a concurrency-1 function overlapped: {spans:?}");
+    }
+
     // schedules
     let (s, v) = t.svc(M::POST, "/jobs/v1/schedules", Some(json!({ "function": "hello", "cron": "61 * * * *" }))).await;
     assert_eq!(s, 400, "{v}");

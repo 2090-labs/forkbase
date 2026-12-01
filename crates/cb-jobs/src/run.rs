@@ -71,57 +71,101 @@ pub fn start_worker(j: Jobs) -> tokio::task::JoinHandle<()> {
 }
 
 impl Jobs {
-    /// Starts the due jobs there are slots for; returns how many started.
+    /// Starts the due jobs there are slots for; returns how many started. Only jobs whose runtime this server has
+    /// are read, and the queue is paged through, so jobs this server can't start (another runtime, a function at its
+    /// concurrency) never hold back the ones after them.
     async fn claim_due(&self) -> Res<usize> {
         if self.inner.slots.available_permits() == 0 {
             return Ok(0);
         }
-        let now = now_ms();
-        let c = self.db().conn().await?;
-        let due = c
-            .query(
-                "select j.id, j.function_id, f.concurrency, f.runtime from jobs.jobs j join jobs.functions f on f.id = j.function_id \
-                 where j.status = 'queued' and j.run_at <= $1 and not f.disabled order by j.run_at, j.created_at limit 50",
-                &[&now],
-            )
-            .await?;
-        if due.is_empty() {
+        let runtimes: Vec<&str> = ["node", "python"].into_iter().filter(|r| self.runtime(r).is_some()).collect();
+        if runtimes.is_empty() {
             return Ok(0);
         }
+        let only = runtimes.iter().map(|r| format!("'{r}'")).collect::<Vec<_>>().join(", ");
+        let now = now_ms();
+        let c = self.db().conn().await?;
         let running = c.query("select function_id, count(*) from jobs.jobs where status = 'running' group by function_id", &[]).await?;
         drop(c);
         let mut busy: HashMap<String, i64> = running.iter().map(|r| (r.get(0), r.get(1))).collect();
         let mut started = 0;
-        for r in &due {
-            let (id, fid, limit, runtime): (String, String, i32, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
-            // a server without this runtime leaves the job to one that has it
-            if self.runtime(&runtime).is_none() {
-                continue;
-            }
-            let n = busy.entry(fid.clone()).or_default();
-            if limit > 0 && *n >= limit as i64 {
-                continue;
-            }
-            let Ok(permit) = self.inner.slots.clone().try_acquire_owned() else { break };
-            let token = cb_core::token("cbj_");
-            let Some(attempt) = self.claim(&id, &token).await? else { continue };
-            *n += 1;
-            started += 1;
-            let me = self.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                if let Err(e) = me.attempt(&id, attempt, &token).await {
-                    tracing::warn!(job = %id, "jobs: an attempt: {}", e.message);
-                    me.fail_or_retry(&id, attempt, &e).await;
+        const PAGE: i64 = 50;
+        for page in 0..20i64 {
+            let c = self.db().conn().await?;
+            let due = c
+                .query(
+                    &format!(
+                        "select j.id, j.function_id, f.concurrency from jobs.jobs j join jobs.functions f on f.id = j.function_id \
+                         where j.status = 'queued' and j.run_at <= $1 and not f.disabled and f.runtime in ({only}) \
+                         order by j.run_at, j.created_at, j.id limit {PAGE} offset {}",
+                        page * PAGE
+                    ),
+                    &[&now],
+                )
+                .await?;
+            drop(c);
+            for r in &due {
+                let (id, fid, limit): (String, String, i32) = (r.get(0), r.get(1), r.get(2));
+                let n = busy.entry(fid.clone()).or_default();
+                if limit > 0 && *n >= limit as i64 {
+                    continue;
                 }
-                me.wake();
-            });
+                let Ok(permit) = self.inner.slots.clone().try_acquire_owned() else { return Ok(started) };
+                let token = cb_core::token("cbj_");
+                let Some(attempt) = self.claim(&id, &fid, limit, &token).await? else { continue };
+                *n += 1;
+                started += 1;
+                let me = self.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    if let Err(e) = me.attempt(&id, attempt, &token).await {
+                        tracing::warn!(job = %id, "jobs: an attempt: {}", e.message);
+                        me.fail_or_retry(&id, attempt, &e).await;
+                    }
+                    me.release_slot(&id).await;
+                    me.wake();
+                });
+            }
+            if (due.len() as i64) < PAGE {
+                break;
+            }
         }
         Ok(started)
     }
 
+    /// Takes one of a function's `limit` slots for job `id` (always, without a limit); false when all are held.
+    async fn take_slot(&self, id: &str, fid: &str, limit: i32) -> Res<bool> {
+        if limit <= 0 {
+            return Ok(true);
+        }
+        let c = self.db().conn().await?;
+        let held = c.query("select slot, job_id from jobs.slots where function_id = $1", &[&fid]).await?;
+        let taken: Vec<i32> = held.iter().map(|r| r.get(0)).collect();
+        if held.iter().any(|r| r.get::<_, String>(1) == id) {
+            return Ok(true);
+        }
+        for slot in (0..limit).filter(|s| !taken.contains(s)) {
+            match c.execute("insert into jobs.slots (function_id, slot, job_id) values ($1, $2, $3)", &[&fid, &slot, &id]).await {
+                Ok(_) => return Ok(true),
+                Err(e) if e.as_db_error().map(|d| d.code().code()) == Some("23505") => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Gives back the concurrency slot a job held, if any.
+    pub(crate) async fn release_slot(&self, id: &str) {
+        if let Ok(c) = self.db().conn().await {
+            let _ = c.execute("delete from jobs.slots where job_id = $1", &[&id]).await;
+        }
+    }
+
     /// Takes a queued job for this process: its attempt number, or None when another got it first.
-    async fn claim(&self, id: &str, token: &str) -> Res<Option<i32>> {
+    async fn claim(&self, id: &str, fid: &str, limit: i32, token: &str) -> Res<Option<i32>> {
+        if !self.take_slot(id, fid, limit).await? {
+            return Ok(None);
+        }
         let now = now_ms();
         let c = self.db().conn().await?;
         let rows = c
@@ -140,6 +184,8 @@ impl Jobs {
             )
             .await?;
         if n == 0 {
+            drop(c);
+            self.release_slot(id).await;
             return Ok(None);
         }
         let rows = c.query("select attempts, runs from jobs.jobs where id = $1", &[&id]).await?;
@@ -167,6 +213,11 @@ impl Jobs {
         let (agent_run, world, depth, fname): (Option<String>, Option<String>, i32, String) = (r.get(4), r.get(5), r.get(6), r.get(7));
         let f = self.function_by_id(&fid).await?.ok_or_else(|| Fail::conflict("gone", format!("function {fname} was deleted")))?;
         let (files, entry, _) = self.files(&f, Some(version)).await?;
+        // the version's entry decides the runtime: a job keeps the code, and the language, it was started with
+        let mut f = f;
+        if let Some(rt) = crate::store::runtime_of(&entry) {
+            f.runtime = rt.to_string();
+        }
         let world = self.world_for(id, &f, agent_run, world).await?;
         let dir = self.inner.work.join(format!("{id}-{n}"));
         let started = std::time::Instant::now();
@@ -179,9 +230,26 @@ impl Jobs {
         match ended {
             Ended::Ok(result) => {
                 let merge = match (&world, f.propose) {
-                    (Some(w), true) => Some(self.propose_world(w).await),
+                    (Some(w), true) => {
+                        // an error (the engine or database away) is tried again for a while before the job fails
+                        let mut m = self.propose_world(w).await;
+                        for wait in [2u64, 5, 15] {
+                            if m["status"] != "error" {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                            m = self.propose_world(w).await;
+                        }
+                        Some(m)
+                    }
                     _ => None,
                 };
+                if let Some(m) = merge.as_ref().filter(|m| m["status"] == "error") {
+                    let msg = format!("proposing its changes failed: {}", m["message"].as_str().unwrap_or("error"));
+                    self.finish_failed(id, n, &msg, exit, Some(&logs)).await;
+                    self.set_merge(id, m).await;
+                    return Ok(());
+                }
                 let conflict = merge.as_ref().and_then(|m| m["status"].as_str().filter(|s| *s == "conflict").map(|_| m.clone()));
                 match conflict {
                     // its world can't merge: trying again changes nothing, so the job fails here
@@ -426,6 +494,8 @@ impl Jobs {
         world: Option<&Value>,
     ) -> Res<(Ended, Option<i32>, String)> {
         let rt = self.runtime(&f.runtime).ok_or_else(|| Fail::conflict("no_runtime", format!("{} is not installed here", f.runtime)))?;
+        // the payload goes in a file: one environment variable is limited (128 KiB on Linux), a payload up to 1 MiB
+        std::fs::write(dir.join("payload.json"), payload).map_err(|e| Fail::internal(format!("writing the payload: {e}")))?;
         let mut cmd = tokio::process::Command::new(&rt.bin);
         match f.runtime.as_str() {
             "node" => {
@@ -458,7 +528,7 @@ impl Jobs {
             .env("CHRONOBASE_JOB_ID", id)
             .env("CHRONOBASE_ATTEMPT", n.to_string())
             .env("CHRONOBASE_FUNCTION", &f.name)
-            .env("CHRONOBASE_PAYLOAD", payload)
+            .env("CHRONOBASE_PAYLOAD_FILE", dir.join("payload.json"))
             .env("CHRONOBASE_ENTRY", entry)
             .env("CHRONOBASE_RESULT_FILE", &result_file)
             .env("CHRONOBASE_MEMORY_MB", f.memory_mb.to_string());

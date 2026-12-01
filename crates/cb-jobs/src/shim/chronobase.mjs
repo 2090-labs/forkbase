@@ -1,5 +1,7 @@
 // The `chronobase` module a function imports: its job's context, a step journal (a step that finished in an earlier
 // attempt returns its saved result instead of running again), durable sleeps, and SQL in its world.
+import { readFileSync } from "node:fs";
+
 const env = process.env;
 const enc = encodeURIComponent;
 
@@ -66,7 +68,7 @@ export function context() {
     ? { id: env.CHRONOBASE_RUN_ID, database_url: env.DATABASE_URL, token: env.CHRONOBASE_RUN_TOKEN }
     : null;
   return {
-    payload: JSON.parse(env.CHRONOBASE_PAYLOAD || "null"),
+    payload: JSON.parse(readFileSync(env.CHRONOBASE_PAYLOAD_FILE, "utf8") || "null"),
     job: { id: env.CHRONOBASE_JOB_ID, attempt: Number(env.CHRONOBASE_ATTEMPT), function: env.CHRONOBASE_FUNCTION },
     run,
     url: env.CHRONOBASE_URL,

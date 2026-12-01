@@ -79,7 +79,8 @@ def sql(query, params=None):
 
 class Context:
     def __init__(self):
-        self.payload = json.loads(_env.get("CHRONOBASE_PAYLOAD") or "null")
+        with open(_env["CHRONOBASE_PAYLOAD_FILE"], encoding="utf-8") as f:
+            self.payload = json.loads(f.read() or "null")
         self.job = {"id": _env.get("CHRONOBASE_JOB_ID"), "attempt": int(_env.get("CHRONOBASE_ATTEMPT", "1")), "function": _env.get("CHRONOBASE_FUNCTION")}
         self.run = (
             {"id": _env["CHRONOBASE_RUN_ID"], "database_url": _env.get("DATABASE_URL"), "token": _env.get("CHRONOBASE_RUN_TOKEN")}

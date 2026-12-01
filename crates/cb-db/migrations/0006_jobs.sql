@@ -139,3 +139,13 @@ create table jobs.cursors (
     at bigint not null,
     last_id text not null
 );
+
+-- a function's concurrency: a running job holds one of its function's slots; the primary key makes taking one atomic
+-- across every Chronobase on the database
+create table jobs.slots (
+    function_id text not null,
+    slot integer not null,
+    job_id text not null,
+    primary key (function_id, slot)
+);
+create index jobs_slots_job on jobs.slots (job_id);

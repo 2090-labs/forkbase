@@ -202,6 +202,14 @@ impl Jobs {
                 .await?;
             }
         }
+        // slots of jobs that aren't running any more (their server stopped before giving them back)
+        let c = self.db().conn().await?;
+        let held = c.query("select s.job_id from jobs.slots s left join jobs.jobs j on j.id = s.job_id where j.status is null or j.status <> 'running'", &[]).await?;
+        for r in &held {
+            let id: String = r.get(0);
+            c.execute("delete from jobs.slots where job_id = $1", &[&id]).await?;
+        }
+        drop(c);
         if self.cfg().keep_days > 0 {
             let before = now - self.cfg().keep_days as i64 * 86_400_000;
             let c = self.db().conn().await?;
@@ -214,6 +222,7 @@ impl Jobs {
             for r in &old {
                 let id: String = r.get(0);
                 c.execute("delete from jobs.steps where job_id = $1", &[&id]).await?;
+                c.execute("delete from jobs.slots where job_id = $1", &[&id]).await?;
                 c.execute("delete from jobs.attempts where job_id = $1", &[&id]).await?;
                 c.execute("delete from jobs.jobs where id = $1", &[&id]).await?;
             }
