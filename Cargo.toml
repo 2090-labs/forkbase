@@ -17,6 +17,7 @@ cb-db = { path = "crates/cb-db" }
 cb-auth = { path = "crates/cb-auth" }
 cb-rest = { path = "crates/cb-rest" }
 cb-realtime = { path = "crates/cb-realtime" }
+cb-storage = { path = "crates/cb-storage" }
 
 aes-gcm = "0.10"
 anyhow = "1"
@@ -24,12 +25,14 @@ argon2 = "0.5"
 base64 = "0.22"
 ed25519-dalek = "2"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls-tls"] }
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 clap = { version = "4", features = ["derive", "env"] }
 deadpool-postgres = "0.14"
 hex = "0.4"
 libc = "0.2"
+object_store = { version = "0.12", default-features = false, features = ["aws", "fs"] }
 rand = "0.9"
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

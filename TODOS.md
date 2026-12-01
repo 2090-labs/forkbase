@@ -19,3 +19,13 @@ Findings left for later, each with where it came from.
 - **Types in other schemas:** casts use the bare type name (`crates/cb-rest/src/schema.rs`, `type_of`), so an enum
   `app.status` in a served schema other than the search path's fails as `type "status" does not exist`. Fix: load
   `udt_schema` and qualify user-defined types (and array element types).
+
+## Storage (Codex on PR #4, P2)
+
+- **Concurrent replacements orphan bytes:** `record` (`crates/cb-storage/src/objects.rs`) reads the version it will
+  replace before the write, so two replacements of one file at once can both see the same old version and leave one
+  new version unreferenced in the backend. Fix: read the replaced version inside the write (row lock), or sweep the
+  backend for versions no row names and older than an hour.
+- **Listings over 10,000 files:** `list` reads at most `LIST_SCAN` rows under the prefix, then makes folders, sorts
+  and pages in Rust, so a prefix with more files can't page past them and sorts only those. Fix: make the folders,
+  order and page in SQL (`split_part` on the name after the prefix, `distinct`), or keyset paging.

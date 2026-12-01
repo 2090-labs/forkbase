@@ -19,6 +19,7 @@ pub fn router(app: App) -> Router {
         .merge(app.auth.router())
         .merge(app.rest.router())
         .merge(app.realtime.router())
+        .merge(app.storage.router())
 }
 
 async fn root(State(app): State<App>) -> Json<Value> {
@@ -30,6 +31,7 @@ async fn root(State(app): State<App>) -> Json<Value> {
         "auth": cb_auth::PREFIX,
         "rest": cb_rest::PREFIX,
         "realtime": cb_realtime::PREFIX,
+        "storage": cb_storage::PREFIX,
     }))
 }
 

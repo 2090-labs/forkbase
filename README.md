@@ -7,9 +7,9 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M2 (REST and realtime)**. The server, both database modes, the bundled engine, health checks, sign-in
-> for the app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin), the auto REST
-> API and realtime work. Storage, agents, the dashboard, runtime, MCP and the release come in M3–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> Status: **M3 (storage)**. The server, both database modes, the bundled engine, health checks, sign-in for the
+> app's people (passwords, emailed links and codes, Google, GitHub, sessions, API keys, admin), the auto REST API,
+> realtime and storage work. Agents, the dashboard, runtime, MCP and the release come in M4–M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ## Run it
 
@@ -70,6 +70,10 @@ agents still work in worlds and merge.
 | `CHRONOBASE_REST_SCHEMAS` | `rest.schemas`: the schemas the REST API serves (default `public`) |
 | `CHRONOBASE_MAX_ROWS` | `rest.max_rows`: the most rows one read returns (default 1000) |
 | `CHRONOBASE_REALTIME_TABLES` | `realtime.tables`: tables that send their changes (`schema.table`, comma-separated) |
+| `CHRONOBASE_STORAGE_BACKEND` | `storage.backend`: `local` (default) or `s3` |
+| `CHRONOBASE_STORAGE_PATH` | `storage.path`: the local backend's folder (default `<data>/storage`) |
+| `CHRONOBASE_FILE_SIZE_LIMIT` | `storage.file_size_limit`: the largest file in bytes (default 50 MiB; a bucket may set less) |
+| `CHRONOBASE_S3_BUCKET`, `CHRONOBASE_S3_REGION`, `CHRONOBASE_S3_ENDPOINT`, `CHRONOBASE_S3_ACCESS_KEY_ID`, `CHRONOBASE_S3_SECRET_ACCESS_KEY` | `storage.s3_*` (unset keys and region come from `AWS_*`; an endpoint is for S3-compatible services) |
 
 ## HTTP
 
@@ -81,6 +85,7 @@ agents still work in worlds and merge.
 | `/auth/v1/...` | sign-in for your app's people (below) |
 | `/rest/v1/...` | your tables, as the caller, under row-level security (below) |
 | `/realtime/v1/...` | changes and broadcasts over WebSocket (below) |
+| `/storage/v1/...` | files in buckets (below) |
 
 ## Auth
 
@@ -157,6 +162,36 @@ create policy own on notes for all to authenticated using (owner = auth.uid()) w
 - Changes travel by `LISTEN`/`NOTIFY`, so every Chronobase on the database sends them. A row over about 8 KB is
   sent without its values. Changes made while Chronobase is reconnecting to the database are not sent: read the
   table again when a channel reconnects. Presence and private channels are not supported yet.
+
+## Storage
+
+`/storage/v1` serves files in buckets the way Supabase Storage does (`supabase.storage.from('avatars').upload(...)`).
+Each file is a row in `storage.objects`; its bytes are in the backend: a local folder (`storage.path`) or S3 and
+anything that speaks it (`storage.backend = "s3"`).
+
+- **Who may do what** is decided by row-level security on `storage.objects` (and `storage.buckets`): every request
+  reads and writes those rows as the caller. With no policy, only the service key reaches them. Policies can use
+  `auth.uid()`, the row's `owner` (who uploaded it), and `storage.foldername(name)`, `storage.filename(name)`,
+  `storage.extension(name)`:
+  ```sql
+  create policy own_folder on storage.objects for all to authenticated
+    using (bucket_id = 'docs' and (storage.foldername(name))[1] = auth.uid())
+    with check (bucket_id = 'docs' and (storage.foldername(name))[1] = auth.uid());
+  ```
+- **Buckets:** `GET`/`POST /bucket`, `GET`/`PUT`/`DELETE /bucket/{id}`, `POST /bucket/{id}/empty`. A bucket may be
+  `public` (its files read by anyone at `/object/public/{bucket}/{path}`, no key), and set `file_size_limit`
+  (bytes, or `"5MB"`) and `allowed_mime_types` (`["image/*"]`).
+- **Files:** `POST /object/{bucket}/{path}` uploads (a raw body with its `content-type`, or a form as supabase-js
+  sends a Blob); `x-upsert: true` replaces a file there, `PUT` only replaces. `GET` downloads (`?download` to save
+  it), with `etag` and `If-None-Match`. `GET /object/info/{bucket}/{path}`, `POST /object/list/{bucket}`
+  (`prefix`, `search`, `limit`, `offset`, `sortBy`: folders come back with `id: null`), `POST /object/move`,
+  `POST /object/copy`, `DELETE /object/{bucket}` (`{"prefixes": [...]}`) and `DELETE /object/{bucket}/{path}`.
+- **Signed URLs:** `POST /object/sign/{bucket}/{path}` (`{"expiresIn": 60}`, or `POST /object/sign/{bucket}` with
+  `paths`) by someone who may read the file gives a URL anyone can read it at until then. `POST
+  /object/upload/sign/{bucket}/{path}` by someone who may upload there gives a URL anyone can `PUT` that one file
+  to for two hours; the file is the URL maker's.
+- Every upload is a new version of the bytes, so a reader never gets half of one, and replaced or deleted bytes
+  are removed once no row points at them. Not yet: image transforms, resumable (TUS) uploads, byte ranges.
 
 ## Build and test
 
