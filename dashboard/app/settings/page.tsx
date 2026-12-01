@@ -22,7 +22,7 @@ function General() {
   const health = useApi<any>("/health", 10000);
   return (
     <>
-      <PageHead title="General" sub="This server, as it runs now. Change it in chronobase.toml or CHRONOBASE_* variables, then restart." />
+      <PageHead title="General" sub="This server, as it runs now. Change it in forkbase.toml or FORKBASE_* variables, then restart." />
       <Kv
         rows={[
           ["Instance", <Copy key="i" text={project.instance} label="instance id" />],

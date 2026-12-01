@@ -395,7 +395,7 @@ export function RunSheet({ id, onClose, onChanged, prev, next, agents }: { id: s
 export function AgentsOff() {
   return (
     <Empty icon="bot" title="Agents are off">
-      In postgres mode, agents need the chronos engine installed beside Chronobase (<code className="inline">CHRONOBASE_CHRONOS_BIN</code>). Install it and restart.
+      In postgres mode, agents need the chronos engine installed beside Forkbase (<code className="inline">FORKBASE_CHRONOS_BIN</code>). Install it and restart.
     </Empty>
   );
 }

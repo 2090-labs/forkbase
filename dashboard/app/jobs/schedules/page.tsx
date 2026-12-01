@@ -54,7 +54,7 @@ export default function Schedules() {
   };
   return (
     <Frame section="jobs" menuTitle="Jobs" menu={<JobsMenu />}>
-      <PageHead title="Schedules" sub="Cron, in UTC. Each time comes due once, however many Chronobase servers share the database; a time missed while every server was down runs once when one is back.">
+      <PageHead title="Schedules" sub="Cron, in UTC. Each time comes due once, however many Forkbase servers share the database; a time missed while every server was down runs once when one is back.">
         <Btn kind="primary" icon="plus" onClick={() => setMaking(true)}>New schedule</Btn>
       </PageHead>
       <Failed error={list.error} what="schedules" />

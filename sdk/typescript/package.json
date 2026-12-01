@@ -1,7 +1,7 @@
 {
-  "name": "chronobase",
+  "name": "forkbase",
   "version": "0.1.0",
-  "description": "Chronobase for TypeScript and JavaScript: agents' runs (worlds, propose, review), jobs, and the job runtime's helpers. Tables, auth, storage and realtime work with supabase-js.",
+  "description": "Forkbase for TypeScript and JavaScript: agents' runs (worlds, propose, review), jobs, and the job runtime's helpers. Tables, auth, storage and realtime work with supabase-js.",
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",
@@ -13,5 +13,5 @@
   "peerDependencies": { "@supabase/supabase-js": "^2" },
   "peerDependenciesMeta": { "@supabase/supabase-js": { "optional": true } },
   "license": "FSL-1.1-ALv2",
-  "keywords": ["chronobase", "agents", "database", "mcp", "supabase"]
+  "keywords": ["forkbase", "agents", "database", "mcp", "supabase"]
 }

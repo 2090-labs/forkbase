@@ -1,0 +1,262 @@
+//! What happened, and who hears of it.
+//!
+//! - **Events** (`agents.events`): `run.created`, `run.held`, `run.merged`, `run.rejected`, `run.conflict`,
+//!   `run.discarded`, `run.expired`, `run.undone`, and `effect.<channel>` for each side effect a merge queued.
+//! - **Webhooks:** each event goes to every webhook whose `events` match it (`*`, a type, or a prefix `run.*`), as
+//!   `POST {id, type, run, created_at, data}` signed with the webhook's secret: header `forkbase-signature:
+//!   t=<unix s>,v1=<hex HMAC-SHA256 of "<t>.<body>">`. A delivery that fails is tried again after 2, 4, 8 ... s
+//!   (at most an hour apart), 12 times in all.
+//! - **Held runs** are also sent to Slack (`agents.slack_webhook_url`) and emailed to `agents.approver_emails`, each
+//!   with a signed link to the approval page (`GET /agents/v1/approvals/<token>`), good while the run may be held.
+//! - **Effects:** the engine queues a merge's `NOTIFY ON MERGE` effects in main's outbox; a worker claims them, makes
+//!   each an `effect.<channel>` event, and acknowledges them (at least once: the effect's id is its event's id, for
+//!   receivers that must not act twice).
+
+use crate::runs::Run;
+use crate::{Agents, Fail, Res, now_ms};
+use hmac::{Hmac, Mac};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// The longest a delivery waits before its next try, and how many tries it gets.
+const MAX_WAIT_S: i64 = 3600;
+const TRIES: i32 = 12;
+
+/// Whether a webhook listening for `filter` hears `event`.
+pub fn matches(filter: &str, event: &str) -> bool {
+    filter == "*" || filter == event || filter.strip_suffix(".*").is_some_and(|p| event.starts_with(&format!("{p}.")))
+}
+
+/// `t=<ts>,v1=<hex>`: the signature of `body` sent at `ts`.
+pub fn signature(secret: &str, ts: i64, body: &str) -> String {
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("any key length");
+    mac.update(format!("{ts}.{body}").as_bytes());
+    format!("t={ts},v1={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+impl Agents {
+    /// Records an event and queues it for every webhook that listens for it. Never fails the caller: an event that
+    /// can't be recorded is logged.
+    pub(crate) async fn emit(&self, kind: &str, run: Option<&str>, payload: Value) {
+        if let Err(e) = self.try_emit(&fb_core::id("evt_"), kind, run, &payload).await {
+            tracing::warn!(kind, "recording an event: {}", e.message);
+        }
+    }
+
+    /// The event and its queued deliveries are written in one transaction: an effect is acknowledged only once both
+    /// are kept.
+    async fn try_emit(&self, id: &str, kind: &str, run: Option<&str>, payload: &Value) -> Res<bool> {
+        let mut conn = self.db().conn().await?;
+        let c = conn.transaction().await?;
+        let now = now_ms();
+        let n = c
+            .execute(
+                "insert into agents.events (id, type, run_id, payload, created_at) values ($1, $2, $3, $4, $5) \
+                 on conflict (id) do nothing",
+                &[&id, &kind, &run, &payload.to_string(), &now],
+            )
+            .await?;
+        if n == 0 {
+            return Ok(false);
+        }
+        for h in c.query("select id, events from agents.webhooks", &[]).await? {
+            let (hid, events): (String, String) = (h.get(0), h.get(1));
+            let filters: Vec<String> = serde_json::from_str(&events).unwrap_or_default();
+            if filters.iter().any(|f| matches(f, kind)) {
+                c.execute(
+                    "insert into agents.deliveries (webhook_id, event_id, next_at) values ($1, $2, $3) on conflict do nothing",
+                    &[&hid, &id, &now],
+                )
+                .await?;
+            }
+        }
+        c.commit().await?;
+        Ok(true)
+    }
+
+    /// Delivers what is due; returns how many were tried.
+    async fn deliver_due(&self) -> Res<usize> {
+        let c = self.db().conn().await?;
+        let rows = c
+            .query(
+                "select d.webhook_id, d.event_id, d.attempts, w.url, w.secret, e.type, e.run_id, e.payload, e.created_at \
+                 from agents.deliveries d join agents.webhooks w on w.id = d.webhook_id \
+                 join agents.events e on e.id = d.event_id \
+                 where not d.done and d.next_at <= $1 order by d.next_at limit 20",
+                &[&now_ms()],
+            )
+            .await?;
+        drop(c);
+        for r in &rows {
+            let (hid, eid, attempts, url, sealed): (String, String, i32, String, String) =
+                (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
+            let (kind, run, payload, at): (String, Option<String>, String, i64) = (r.get(5), r.get(6), r.get(7), r.get(8));
+            let secret = self.sealer().open(&sealed).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+            let data: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            let body = json!({ "id": eid, "type": kind, "run": run, "created_at": at, "data": data }).to_string();
+            let ts = now_ms() / 1000;
+            let sent = self
+                .http()
+                .post(&url)
+                .header("content-type", "application/json")
+                .header("forkbase-signature", signature(&secret, ts, &body))
+                .header("forkbase-event", &kind)
+                .header("forkbase-delivery", &eid)
+                .body(body)
+                .send()
+                .await;
+            let error = match sent {
+                Ok(res) if res.status().is_success() => None,
+                Ok(res) => Some(format!("HTTP {}", res.status().as_u16())),
+                Err(e) => Some(e.to_string()),
+            };
+            let c = self.db().conn().await?;
+            match error {
+                None => {
+                    c.execute(
+                        "update agents.deliveries set done = true, attempts = attempts + 1, last_error = null \
+                         where webhook_id = $1 and event_id = $2",
+                        &[&hid, &eid],
+                    )
+                    .await?;
+                }
+                Some(err) => {
+                    let tries = attempts + 1;
+                    let wait = (1i64 << tries.min(12)).min(MAX_WAIT_S) * 1000;
+                    c.execute(
+                        "update agents.deliveries set attempts = $3, next_at = $4, done = $5, last_error = $6 \
+                         where webhook_id = $1 and event_id = $2",
+                        &[&hid, &eid, &tries, &(now_ms() + wait), &(tries >= TRIES), &err],
+                    )
+                    .await?;
+                    tracing::debug!(%url, tries, "webhook delivery failed: {err}");
+                }
+            }
+        }
+        Ok(rows.len())
+    }
+
+    /// A signed link to the approval page of `run`, for `who` (an email, or "slack").
+    pub(crate) async fn approval_link(&self, run: &Run, who: &str) -> Res<String> {
+        let exp = now_ms() / 1000 + self.cfg().hold_ttl_s as i64;
+        let token = self
+            .auth()
+            .keys()
+            .sign(json!({ "aud": "forkbase:approval", "run": run.id, "for": who, "exp": exp }))
+            .await
+            .map_err(|e| Fail::internal(e.message))?;
+        Ok(format!("{}{}/approvals/{token}", self.external(), crate::PREFIX))
+    }
+
+    /// The run an approval link is for, and for whom it was sent.
+    pub(crate) async fn approval_claims(&self, token: &str) -> Res<(String, String)> {
+        let c = self.auth().keys().verify(token).await.filter(|c| c["aud"] == "forkbase:approval");
+        let c = c.ok_or_else(|| Fail::forbidden("this approval link isn't valid, or has expired"))?;
+        Ok((c["run"].as_str().unwrap_or_default().to_string(), c["for"].as_str().unwrap_or("link").to_string()))
+    }
+
+    /// Effects the engine queued: claims them, records each as an event, acknowledges them.
+    async fn take_effects(&self) -> Res<usize> {
+        if self.engine().url().is_none() {
+            return Ok(0);
+        }
+        let rows = self.engine().sql("claim outbox limit 20 lease '5 minutes' idempotent", vec![], None).await?;
+        let mut done = vec![];
+        for r in &rows {
+            let Some(id) = r["id"].as_str().map(String::from) else { continue };
+            let channel = r["channel"].as_str().unwrap_or("effect");
+            let run = r["merged_from"].as_str();
+            let payload: Value = match &r["payload"] {
+                Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
+                v => v.clone(),
+            };
+            let data = json!({ "id": id, "channel": channel, "payload": payload, "world": run, "approved": r["approved"] });
+            // the effect's id is its event's id: claimed twice, it is recorded once
+            self.try_emit(&format!("eff_{id}"), &format!("effect.{channel}"), run, &data).await?;
+            done.push(crate::lit(&id));
+        }
+        if !done.is_empty() {
+            self.engine().sql(&format!("ack outbox {}", done.join(", ")), vec![], None).await?;
+        }
+        Ok(rows.len())
+    }
+}
+
+/// Announces a held run: the event, Slack, and emails to the approvers.
+pub async fn held(a: &Agents, run: &Run, outcome: &Value) {
+    let link = a.approval_link(run, "webhook").await.ok();
+    a.emit(
+        "run.held",
+        Some(&run.id),
+        json!({ "run": run.id, "intent": run.intent, "reasons": outcome["reasons"], "changes": outcome["changes"],
+                "approval_url": link }),
+    )
+    .await;
+    let what = run.intent.clone().unwrap_or_else(|| format!("run {}", run.id));
+    let why = outcome["reasons"].as_str().unwrap_or("its merge policy asks for a person").to_string();
+    if let Some(hook) = a.cfg().slack_webhook_url.clone().filter(|h| !h.is_empty())
+        && let Ok(link) = a.approval_link(run, "slack").await
+    {
+        let text = format!("An agent's change needs approval: *{what}*\n{why}\n<{link}|Review it>");
+        if let Err(e) = a.http().post(hook.as_str()).json(&json!({ "text": text })).send().await {
+            tracing::warn!("announcing a held run to Slack: {e}");
+        }
+    }
+    for to in a.cfg().approver_emails.clone() {
+        let Ok(link) = a.approval_link(run, &to).await else { continue };
+        let body = format!("{what}\n\nWhy it waits for you: {why}");
+        if let Err(e) = a.auth().mailer().notice(&to, "approval", "An agent's change needs your approval", &body, "Review it", &link).await {
+            tracing::warn!(%to, "emailing an approver: {}", e.message);
+        }
+    }
+}
+
+pub fn start_deliveries(a: Agents) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match a.deliver_due().await {
+                Ok(n) if n > 0 => continue,
+                Ok(_) => {}
+                Err(e) => tracing::warn!("webhook deliveries: {}", e.message),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+}
+
+pub fn start_effects(a: Agents) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match a.take_effects().await {
+                Ok(n) if n > 0 => continue,
+                Ok(_) => {}
+                Err(e) => tracing::debug!("the engine's outbox: {}", e.message),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_match_events() {
+        assert!(matches("*", "run.held"));
+        assert!(matches("run.held", "run.held"));
+        assert!(matches("run.*", "run.merged"));
+        assert!(matches("effect.*", "effect.payments"));
+        assert!(!matches("run.*", "effect.payments"));
+        assert!(!matches("run", "run.held"));
+    }
+
+    #[test]
+    fn signatures_are_hmac_sha256() {
+        // HMAC-SHA256("key", "1.{}")
+        let s = signature("key", 1, "{}");
+        assert!(s.starts_with("t=1,v1="));
+        assert_eq!(s.len(), "t=1,v1=".len() + 64);
+        assert_ne!(s, signature("other", 1, "{}"));
+    }
+}

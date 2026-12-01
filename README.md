@@ -1,8 +1,8 @@
-# Chronobase
+# Forkbase
 
 The self-hostable backend for agents and agentic apps.
 
-Chronobase gives an app, and the AI agents that work inside it, one backend: a database, sign-in for people and
+Forkbase gives an app, and the AI agents that work inside it, one backend: a database, sign-in for people and
 agents, an auto REST API, storage, realtime, an agent runtime with schedules and jobs, and the part no other backend
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
@@ -16,15 +16,15 @@ agent's change can be undone row by row.** It runs on a Postgres you already hav
 
 ```bash
 # over your Postgres 16+
-chronobase init --db postgres --database-url postgres://user:pass@127.0.0.1:5432/app
-chronobase start
+forkbase init --db postgres --database-url postgres://user:pass@127.0.0.1:5432/app
+forkbase start
 
-# or with the Chronos engine as the database (needs `chronos` on PATH or CHRONOBASE_CHRONOS_BIN)
-chronobase init --db chronos
-chronobase start
+# or with the Chronos engine as the database (needs `chronos` on PATH or FORKBASE_CHRONOS_BIN)
+forkbase init --db chronos
+forkbase start
 
-chronobase keys             # the API keys: anon (browsers), service_role (your servers only)
-chronobase status           # GET /health
+forkbase keys             # the API keys: anon (browsers), service_role (your servers only)
+forkbase status           # GET /health
 ```
 
 Docker:
@@ -42,39 +42,39 @@ docker compose -f deploy/docker-compose.chronos.yml up -d
 | Agent worlds (fork, merge, undo) | through the bundled engine, attached to your Postgres | native |
 | Apps connect with | your Postgres URL | `postgres://…@127.0.0.1:54329/main` |
 
-In chronos mode Chronobase turns the engine's `protect_main` off, so apps write `main` as they would a Postgres;
+In chronos mode Forkbase turns the engine's `protect_main` off, so apps write `main` as they would a Postgres;
 agents still work in worlds and merge.
 
 ## Configuration
 
-`chronobase.toml` (made by `chronobase init`), with any setting overridden by a variable:
+`forkbase.toml` (made by `forkbase init`), with any setting overridden by a variable:
 
 | Variable | Setting |
 |---|---|
-| `CHRONOBASE_CONFIG` | the file (default `chronobase.toml`) |
-| `CHRONOBASE_DATA` | the data folder: secrets, the engine's database, logs (default `.chronobase`) |
-| `CHRONOBASE_LISTEN` | `server.listen` (default `127.0.0.1:8000`) |
-| `CHRONOBASE_DB` | `database.mode`: `postgres` or `chronos` |
-| `CHRONOBASE_DATABASE_URL`, `CHRONOBASE_DATABASE_URL_FILE` | `database.url` (postgres mode) |
-| `CHRONOBASE_POOL_SIZE` | `database.pool_size` (default 16) |
-| `CHRONOBASE_CHRONOS_BIN` | `chronos.bin` |
-| `CHRONOBASE_CHRONOS_PG_LISTEN` | `chronos.pg_listen` (default `127.0.0.1:54329`) |
-| `CHRONOBASE_LOG` | log filter (default `info`) |
-| `CHRONOBASE_EXTERNAL_URL` | `auth.external_url`: where this server is reached (tokens name it; links point at it) |
-| `CHRONOBASE_SITE_URL` | `auth.site_url`: your app, where people return after links and social sign-in |
-| `CHRONOBASE_REDIRECT_URLS`, `CHRONOBASE_ORIGINS` | `auth.redirect_urls`, `auth.origins` (comma-separated) |
-| `CHRONOBASE_SIGNUPS`, `CHRONOBASE_PASSWORDS`, `CHRONOBASE_MAGIC_LINKS`, `CHRONOBASE_REQUIRE_VERIFIED` | `auth.*` switches |
-| `CHRONOBASE_ACCESS_TTL_S` | `auth.access_ttl_s` (default 3600) |
-| `CHRONOBASE_MAIL` | `auth.email.mode`: `log` (default), `smtp`, `file`, `off` |
-| `CHRONOBASE_MAIL_FROM`, `CHRONOBASE_SMTP_HOST`, `CHRONOBASE_SMTP_PORT`, `CHRONOBASE_SMTP_USER`, `CHRONOBASE_SMTP_PASSWORD`, `CHRONOBASE_SMTP_TLS` | `auth.email.*` |
-| `CHRONOBASE_GOOGLE_CLIENT_ID`, `CHRONOBASE_GOOGLE_CLIENT_SECRET`, `CHRONOBASE_GITHUB_CLIENT_ID`, `CHRONOBASE_GITHUB_CLIENT_SECRET` | `auth.google`, `auth.github` |
-| `CHRONOBASE_REST_SCHEMAS` | `rest.schemas`: the schemas the REST API serves (default `public`) |
-| `CHRONOBASE_MAX_ROWS` | `rest.max_rows`: the most rows one read returns (default 1000) |
-| `CHRONOBASE_REALTIME_TABLES` | `realtime.tables`: tables that send their changes (`schema.table`, comma-separated) |
-| `CHRONOBASE_STORAGE_BACKEND` | `storage.backend`: `local` (default) or `s3` |
-| `CHRONOBASE_STORAGE_PATH` | `storage.path`: the local backend's folder (default `<data>/storage`) |
-| `CHRONOBASE_FILE_SIZE_LIMIT` | `storage.file_size_limit`: the largest file in bytes (default 50 MiB; a bucket may set less) |
-| `CHRONOBASE_S3_BUCKET`, `CHRONOBASE_S3_REGION`, `CHRONOBASE_S3_ENDPOINT`, `CHRONOBASE_S3_ACCESS_KEY_ID`, `CHRONOBASE_S3_SECRET_ACCESS_KEY` | `storage.s3_*` (unset keys and region come from `AWS_*`; an endpoint is for S3-compatible services) |
+| `FORKBASE_CONFIG` | the file (default `forkbase.toml`) |
+| `FORKBASE_DATA` | the data folder: secrets, the engine's database, logs (default `.forkbase`) |
+| `FORKBASE_LISTEN` | `server.listen` (default `127.0.0.1:8000`) |
+| `FORKBASE_DB` | `database.mode`: `postgres` or `chronos` |
+| `FORKBASE_DATABASE_URL`, `FORKBASE_DATABASE_URL_FILE` | `database.url` (postgres mode) |
+| `FORKBASE_POOL_SIZE` | `database.pool_size` (default 16) |
+| `FORKBASE_CHRONOS_BIN` | `chronos.bin` |
+| `FORKBASE_CHRONOS_PG_LISTEN` | `chronos.pg_listen` (default `127.0.0.1:54329`) |
+| `FORKBASE_LOG` | log filter (default `info`) |
+| `FORKBASE_EXTERNAL_URL` | `auth.external_url`: where this server is reached (tokens name it; links point at it) |
+| `FORKBASE_SITE_URL` | `auth.site_url`: your app, where people return after links and social sign-in |
+| `FORKBASE_REDIRECT_URLS`, `FORKBASE_ORIGINS` | `auth.redirect_urls`, `auth.origins` (comma-separated) |
+| `FORKBASE_SIGNUPS`, `FORKBASE_PASSWORDS`, `FORKBASE_MAGIC_LINKS`, `FORKBASE_REQUIRE_VERIFIED` | `auth.*` switches |
+| `FORKBASE_ACCESS_TTL_S` | `auth.access_ttl_s` (default 3600) |
+| `FORKBASE_MAIL` | `auth.email.mode`: `log` (default), `smtp`, `file`, `off` |
+| `FORKBASE_MAIL_FROM`, `FORKBASE_SMTP_HOST`, `FORKBASE_SMTP_PORT`, `FORKBASE_SMTP_USER`, `FORKBASE_SMTP_PASSWORD`, `FORKBASE_SMTP_TLS` | `auth.email.*` |
+| `FORKBASE_GOOGLE_CLIENT_ID`, `FORKBASE_GOOGLE_CLIENT_SECRET`, `FORKBASE_GITHUB_CLIENT_ID`, `FORKBASE_GITHUB_CLIENT_SECRET` | `auth.google`, `auth.github` |
+| `FORKBASE_REST_SCHEMAS` | `rest.schemas`: the schemas the REST API serves (default `public`) |
+| `FORKBASE_MAX_ROWS` | `rest.max_rows`: the most rows one read returns (default 1000) |
+| `FORKBASE_REALTIME_TABLES` | `realtime.tables`: tables that send their changes (`schema.table`, comma-separated) |
+| `FORKBASE_STORAGE_BACKEND` | `storage.backend`: `local` (default) or `s3` |
+| `FORKBASE_STORAGE_PATH` | `storage.path`: the local backend's folder (default `<data>/storage`) |
+| `FORKBASE_FILE_SIZE_LIMIT` | `storage.file_size_limit`: the largest file in bytes (default 50 MiB; a bucket may set less) |
+| `FORKBASE_S3_BUCKET`, `FORKBASE_S3_REGION`, `FORKBASE_S3_ENDPOINT`, `FORKBASE_S3_ACCESS_KEY_ID`, `FORKBASE_S3_SECRET_ACCESS_KEY` | `storage.s3_*` (unset keys and region come from `AWS_*`; an endpoint is for S3-compatible services) |
 
 ## HTTP
 
@@ -141,7 +141,7 @@ exactly one row. One level of embedding follows single-column foreign keys eithe
 `note:notes(body)`, `rel!column(...)` when two keys join the same tables).
 
 Each request runs as a database role: `anon` (the anon key alone), `authenticated` (a signed-in person) or
-`service_role` (the service key, which bypasses row-level security). Chronobase makes these roles at start. A new
+`service_role` (the service key, which bypasses row-level security). Forkbase makes these roles at start. A new
 table is closed to `anon` and `authenticated` until you grant it, and row-level security decides which rows:
 
 ```sql
@@ -167,8 +167,8 @@ create policy own on notes for all to authenticated using (owner = auth.uid()) w
   a primary key sends changes to the service key only. A channel whose token expires stops getting changes: send a
   new token (`access_token`) and join again.
 - **Broadcast:** messages between the sockets joined to one topic (`self` and `ack` as in supabase-js).
-- Changes travel by `LISTEN`/`NOTIFY`, so every Chronobase on the database sends them. A row over about 8 KB is
-  sent without its values. Changes made while Chronobase is reconnecting to the database are not sent: read the
+- Changes travel by `LISTEN`/`NOTIFY`, so every Forkbase on the database sends them. A row over about 8 KB is
+  sent without its values. Changes made while Forkbase is reconnecting to the database are not sent: read the
   table again when a channel reconnects. Presence and private channels are not supported yet.
 
 ## Storage
@@ -208,9 +208,9 @@ kept by the Chronos engine), and its changes reach the data only by a merge its 
 approves. Any merged run can be undone.
 
 ```bash
-# the service key makes an agent; its cba_ token starts runs
+# the service key makes an agent; its fba_ token starts runs
 curl -X POST $URL/agents/v1/agents -H "apikey: $SERVICE" -H "authorization: Bearer $SERVICE" -d '{"name": "fixer", "policy": "careful"}'
-# a run: its world, a cbr_ token, and a database_url any Postgres driver connects to
+# a run: its world, a fbr_ token, and a database_url any Postgres driver connects to
 curl -X POST $URL/agents/v1/runs -H "authorization: Bearer $CBA" -d '{"intent": "close stale tickets"}'
 psql "$DATABASE_URL" -c "update tickets set status = 'closed' where updated_at < now() - interval '90 days'"
 curl $URL/agents/v1/runs/$RUN/changes -H "authorization: Bearer $CBR"      # row by row
@@ -218,14 +218,14 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
 #   200 {"status": "merged"} | 202 {"status": "held", "reasons": "..."} | 409 conflict
 ```
 
-- **Who:** the service key manages everything; an agent's `cba_` token starts and sees its own runs; a run's `cbr_`
+- **Who:** the service key manages everything; an agent's `fba_` token starts and sees its own runs; a run's `fbr_`
   token acts on that run only (`sql`, `changes`, `propose`, `discard`). Only the service key, or an approval link,
   approves, rejects and undoes.
 - **Runs:** `POST /runs` (`intent`, `ttl_seconds`, `meta`, `act_as: {"user_token": ...}` so row-level security
   judges the writes as that person's), `GET /runs`, `GET /runs/:id`, `POST /runs/:id/sql`, `GET /runs/:id/changes`,
   `POST /runs/:id/propose|approve|reject|undo|discard`. A run's engine agent and token expire with it
   (`agents.run_ttl_s`); a held run waits `agents.hold_ttl_s`.
-- **Policies as code:** `policies/<name>.toml` beside `chronobase.toml`, each key one of the engine's
+- **Policies as code:** `policies/<name>.toml` beside `forkbase.toml`, each key one of the engine's
   [merge-policy rules](https://github.com/2090-labs/Chronos-DB) (`max_rows`, `max_deletes`, `review_tables`,
   `review_columns`, `rows_per_hour`, `max_age`, `check_reads`, ...). Applied at every start; a file is the whole
   policy. Runs of agents with no policy keep to `agents.default_policy`, `max_deletes = 0` unless a file says more.
@@ -233,14 +233,14 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
   (`agents.approver_emails`), each with a signed link to a page that shows the rows and approves or rejects them.
   An approval merges no more than what was held.
 - **Webhooks:** `POST /webhooks` (`url`, `events`: `*`, `run.held`, `run.*`, `effect.*`) returns a `whsec_` secret;
-  every delivery is signed `chronobase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` and retried with
+  every delivery is signed `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` and retried with
   backoff. `GET /events` lists them. Side effects a merge queues (`NOTIFY ON MERGE` in the engine's outbox) arrive as
   `effect.<channel>` events once the merge lands, never before.
 - **Postgres mode:** the engine attaches to your `public` tables that have a primary key (at the first run), writes
   merges back to Postgres in one checked transaction, and refreshes from it every `agents.refresh_every_s`. A table
   made later is taken by attaching again once no run is open; merges from before that can no longer be undone.
-- **Chronos mode:** agents read Chronobase's own tables (`auth`, `storage`, `agents`, ...) masked, every policy holds
-  a change to them for review, and Chronobase never approves one. Merges can be undone for `agents.undo_window`.
+- **Chronos mode:** agents read Forkbase's own tables (`auth`, `storage`, `agents`, ...) masked, every policy holds
+  a change to them for review, and Forkbase never approves one. Merges can be undone for `agents.undo_window`.
 
 ## Jobs
 
@@ -250,14 +250,14 @@ TypeScript, Python 3), with a time limit, a memory limit, a clean environment an
 
 ```bash
 # deploy: a folder or one file; the entry's extension picks the runtime
-chronobase deploy ./welcome --name welcome --entry index.ts --env RESEND_KEY=... --max-attempts 5
-chronobase deploy ./nightly.py --cron "0 3 * * *"
-chronobase invoke welcome --payload '{"email": "ada@example.com"}' --wait 30
+forkbase deploy ./welcome --name welcome --entry index.ts --env RESEND_KEY=... --max-attempts 5
+forkbase deploy ./nightly.py --cron "0 3 * * *"
+forkbase invoke welcome --payload '{"email": "ada@example.com"}' --wait 30
 ```
 
 ```ts
 // index.ts: the default export (or `handler`) gets the payload and a context
-import { step, sleep } from "chronobase";
+import { step, sleep } from "forkbase";
 export default async function (payload: { email: string }) {
   await step("welcome", () => send(payload.email, "welcome"));  // done once, even when a later step fails and the job retries
   await sleep("a-day", 86_400);                                  // the job leaves its worker and comes back tomorrow
@@ -274,7 +274,7 @@ export default async function (payload: { email: string }) {
   `POST /jobs/:id/cancel|retry`. A failed attempt is retried after 10 s, 20 s, 40 s ... (up to an hour) until
   `max_attempts`. A job whose server stopped goes back in line when its lease runs out.
 - **Steps:** `step(name, fn)` keeps what `fn` returned, so a retry skips it; `sleep(name, seconds)` frees the worker
-  and resumes the job later without using an attempt. Both go through `/jobs/v1/self` with the job's own `cbj_` token.
+  and resumes the job later without using an attempt. Both go through `/jobs/v1/self` with the job's own `fbj_` token.
 - **Schedules:** `POST /schedules` (`function`, `cron` in UTC: five fields, `@daily`, `@every 30m`, `payload`),
   `PATCH` to pause, `POST /schedules/:id/run`. Each time is started once, however many servers share the database.
 - **Triggers:** `POST /triggers` with `table` and `ops` (the row comes as the payload, shaped like Supabase's database
@@ -285,12 +285,12 @@ export default async function (payload: { email: string }) {
 - **Agent functions:** deploy with `agent` set and each job runs as a run of that agent: `DATABASE_URL` is its own
   world, and when the job ends well the run is proposed, so the agent's merge policy decides what reaches the data
   (a held run still counts as succeeded; a conflict fails the job). A failed or canceled job discards its world.
-  `sql(query, params)` from `chronobase` runs in that world. A world lives `agents.run_ttl_s`: a job whose world expires
+  `sql(query, params)` from `forkbase` runs in that world. A world lives `agents.run_ttl_s`: a job whose world expires
   while it sleeps, after steps ran in it, fails rather than go on in a new one.
-- **Config:** `[jobs]` in `chronobase.toml`: `enabled` (this server runs jobs), `workers`, `node_bin`, `python_bin`,
+- **Config:** `[jobs]` in `forkbase.toml`: `enabled` (this server runs jobs), `workers`, `node_bin`, `python_bin`,
   default and maximum time and memory, `max_attempts`, `log_bytes`, `keep_days`. A server without a runtime leaves
   those jobs to one that has it.
-- **Not a sandbox:** a function runs as Chronobase's own user, like code you deploy yourself. Run untrusted code
+- **Not a sandbox:** a function runs as Forkbase's own user, like code you deploy yourself. Run untrusted code
   elsewhere.
 
 ## MCP
@@ -299,19 +299,19 @@ export default async function (payload: { email: string }) {
 lets an AI client work in your data **as one agent**: every change goes through a run and that agent's merge policy.
 
 ```bash
-claude mcp add --transport http chronobase https://api.example.com/mcp
+claude mcp add --transport http forkbase https://api.example.com/mcp
 ```
 
 - **Sign-in:** the client discovers OAuth from the 401 (`/.well-known/oauth-protected-resource/mcp`), registers
   itself and opens `/oauth/authorize`. You land on the dashboard's consent page, pick which agent it works as and
-  whether it may run jobs, and approve. Clients without OAuth send an agent's `cba_` token as the bearer instead.
+  whether it may run jobs, and approve. Clients without OAuth send an agent's `fba_` token as the bearer instead.
   The service key is never an MCP token.
 - **Tools:** `describe_schema`, `start_run`, `run_sql`, `run_changes`, `propose_run`, `discard_run`, `list_runs`,
   `get_run`; with the `jobs` scope also `list_functions`, `invoke_function`, `get_job`, `list_jobs`. A held proposal
   comes back as `{"status": "held", "reasons": ...}` for a person to review; nothing over MCP approves, rejects or
   undoes.
 - **OAuth:** open registration (public clients, PKCE S256), scopes `agent`, `jobs`, `offline_access`. Access tokens
-  `cbm_` last an hour; refresh tokens `cbmr_` (with `offline_access`) 30 days, rotated on use. A reused code or a
+  `fbm_` last an hour; refresh tokens `fbmr_` (with `offline_access`) 30 days, rotated on use. A reused code or a
   replayed refresh token ends the grant. Redirects: https, http on localhost, or an app's own scheme.
 - **Connected apps** (dashboard, Agents) lists grants and disconnects them; `GET /oauth/grants`,
   `DELETE /oauth/grants/{id}` with the service key.
@@ -320,24 +320,24 @@ claude mcp add --transport http chronobase https://api.example.com/mcp
 
 ## SDKs
 
-`sdk/typescript` (npm `chronobase`, no dependencies, Node 18+, browsers, Deno, Bun) and `sdk/python` (`chronobase`,
+`sdk/typescript` (npm `forkbase`, no dependencies, Node 18+, browsers, Deno, Bun) and `sdk/python` (`forkbase`,
 standard library only) cover what Supabase's clients don't: agents' runs and jobs. `client.supabase()` hands back a
 supabase-js or supabase-py client for tables, auth, storage and realtime.
 
 ```ts
-import { createClient } from "chronobase";
-const cb = createClient("https://api.example.com", process.env.CHRONOBASE_AGENT_TOKEN!);
-const { outcome } = await cb.agents.withRun("close stale carts", async (run) => {
+import { createClient } from "forkbase";
+const fb = createClient("https://api.example.com", process.env.FORKBASE_AGENT_TOKEN!);
+const { outcome } = await fb.agents.withRun("close stale carts", async (run) => {
   await run.sql("update carts set closed = true where updated_at < now() - interval '30 days'");
 });
 // "merged" | "held" (a person reviews it) | "conflict"; a block that throws discards its run
-await cb.jobs.invoke("send-digest", { day: "monday" }, { wait: 30 }); // with the service key
+await fb.jobs.invoke("send-digest", { day: "monday" }, { wait: 30 }); // with the service key
 ```
 
 ```python
-from chronobase import create_client
-cb = create_client("https://api.example.com", agent_token)
-with cb.agents.with_run("close stale carts") as run:
+from forkbase import create_client
+fb = create_client("https://api.example.com", agent_token)
+with fb.agents.with_run("close stale carts") as run:
     run.sql("update carts set closed = true where updated_at < now() - interval '30 days'")
 ```
 
@@ -345,7 +345,7 @@ The same module is what a job imports (`step`, `sleep`, `sql`, `context`): the r
 
 ## Dashboard
 
-`/dashboard/` is built into the binary. Sign in with the `service_role` key (`chronobase keys`); it stays in that
+`/dashboard/` is built into the binary. Sign in with the `service_role` key (`forkbase keys`); it stays in that
 browser tab unless "remember" is ticked. Pages: an overview, the table editor (rows, filters, insert and edit
 through `/rest/v1`), the SQL editor (runs as the database owner, a result per statement, snippets kept in the
 browser), users, storage (upload, download, signed links), agents (the approvals inbox with each held run's rows,
@@ -358,14 +358,14 @@ settings (keys, signing keys). ⌘K searches pages and tables.
   1,000 requests in memory, paths only). Service key only.
 - The pages hold no data, send a strict CSP, and call only this origin.
 - Build it with Node 20+: `cd dashboard && npm ci && npm run build` (through `ctest exec --` on the shared machine),
-  then build Chronobase. A binary built without it serves a page saying so. `CHRONOBASE_DASHBOARD_OUT` points the
+  then build Forkbase. A binary built without it serves a page saying so. `FORKBASE_DASHBOARD_OUT` points the
   build at another export folder.
 
 ## Build and test
 
 Through `ctest` on the shared build machine (see the parent CLAUDE.md): `ctest check` while coding, `ctest` to build
-and run the related tests. The end-to-end tests need a Postgres (`CHRONOBASE_TEST_PG`, else the reference server on
-port 5416) and the `chronos` engine; without them they say SKIPPED, unless `CHRONOBASE_E2E_REQUIRED=1`.
+and run the related tests. The end-to-end tests need a Postgres (`FORKBASE_TEST_PG`, else the reference server on
+port 5416) and the `chronos` engine; without them they say SKIPPED, unless `FORKBASE_E2E_REQUIRED=1`.
 
 ## Licence
 

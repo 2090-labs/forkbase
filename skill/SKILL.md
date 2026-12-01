@@ -1,11 +1,11 @@
 ---
-name: chronobase
-description: How to work in a Chronobase database as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `chronobase` MCP server is connected, or a task reads or changes data on a Chronobase server (an agent's `cba_` token, a run's `database_url`, or the `chronobase` SDK).
+name: forkbase
+description: How to work in a Forkbase database as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `forkbase` MCP server is connected, or a task reads or changes data on a Forkbase server (an agent's `fba_` token, a run's `database_url`, or the `forkbase` SDK).
 ---
 
-# Chronobase
+# Forkbase
 
-Chronobase is a self-hosted backend (Postgres tables, auth, storage, realtime, jobs) where agents never write to live
+Forkbase is a self-hosted backend (Postgres tables, auth, storage, realtime, jobs) where agents never write to live
 data directly. You always work as one agent, and every change goes through a **run**:
 
 1. **Read the schema.** `describe_schema` (MCP) lists tables, columns, types and keys.
@@ -35,26 +35,26 @@ policy: a job can end `held` too.
 
 - **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
   Writes there are part of the run; propose through the API or MCP when done.
-- **SDK.** `npm i chronobase` or `pip install chronobase`:
+- **SDK.** `npm i forkbase` or `pip install forkbase`:
 
   ```ts
-  import { createClient } from "chronobase";
-  const cb = createClient(process.env.CHRONOBASE_URL, process.env.CHRONOBASE_AGENT_TOKEN);
-  const { outcome } = await cb.agents.withRun("archive stale carts", async (run) => {
+  import { createClient } from "forkbase";
+  const fb = createClient(process.env.FORKBASE_URL, process.env.FORKBASE_AGENT_TOKEN);
+  const { outcome } = await fb.agents.withRun("archive stale carts", async (run) => {
     await run.sql("update carts set archived = true where updated_at < now() - interval '90 days'");
   });
   // outcome.status: "merged" | "held" | "conflict"
   ```
 
   ```python
-  from chronobase import create_client
-  cb = create_client(url, agent_token)
-  with cb.agents.with_run("archive stale carts") as run:
+  from forkbase import create_client
+  fb = create_client(url, agent_token)
+  with fb.agents.with_run("archive stale carts") as run:
       run.sql("update carts set archived = true where updated_at < now() - interval '90 days'")
   ```
 
 - **HTTP.** `POST /agents/v1/runs`, `POST /agents/v1/runs/{id}/sql`, `GET .../changes`, `POST .../propose`,
-  `POST .../discard`, with `Authorization: Bearer <cba_ token>`.
+  `POST .../discard`, with `Authorization: Bearer <fba_ token>`.
 
 ## Rules
 

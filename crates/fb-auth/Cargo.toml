@@ -1,0 +1,29 @@
+[package]
+name = "fb-auth"
+description = "Forkbase: sign-in for the app's people (passwords, emailed links and codes, Google, GitHub), sessions, JWTs, API keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+argon2.workspace = true
+axum.workspace = true
+base64.workspace = true
+fb-core.workspace = true
+fb-db.workspace = true
+ed25519-dalek.workspace = true
+lettre.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

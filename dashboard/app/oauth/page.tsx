@@ -32,7 +32,7 @@ export default function Consent() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    document.title = "Connect an app · Chronobase";
+    document.title = "Connect an app · Forkbase";
   }, []);
   useEffect(() => {
     if (!p.data) return;
@@ -54,7 +54,7 @@ export default function Consent() {
   return (
     <main className="signin">
       <div className="box">
-        <span className="logo" role="img" aria-label="Chronobase">
+        <span className="logo" role="img" aria-label="Forkbase">
           <Icon name="logo" />
         </span>
         {!request && <Callout tone="bad" title="Nothing to approve">Open this page from the app that is connecting.</Callout>}

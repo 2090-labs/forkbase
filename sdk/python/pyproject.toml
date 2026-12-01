@@ -1,7 +1,7 @@
 [project]
-name = "chronobase"
+name = "forkbase"
 version = "0.1.0"
-description = "Chronobase for Python: agents' runs (worlds, propose, review), jobs, and the job runtime's helpers."
+description = "Forkbase for Python: agents' runs (worlds, propose, review), jobs, and the job runtime's helpers."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "FSL-1.1-ALv2" }
@@ -15,4 +15,4 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["chronobase"]
+packages = ["forkbase"]
