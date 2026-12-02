@@ -103,8 +103,8 @@ starts, the engine **attaches** to your `public` tables that have a primary key:
 refreshed from Postgres every `agents.refresh_every_s`. Merges are written back to Postgres in one checked
 transaction. Tables made later are picked up by attaching again, once no run is open.
 
-**chronos**: the bundled Chronos engine is the database. Apps connect to `postgres://127.0.0.1:54329/main` with any
-Postgres driver. Worlds are native. Forkbase switches off the engine's `protect_main`, so apps write `main` as they
+**chronos**: the bundled Chronos engine is the database. Apps connect to `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` with any
+Postgres driver (`engine_token` is in `secrets.json`). Worlds are native. Forkbase switches off the engine's `protect_main`, so apps write `main` as they
 would any Postgres; agents still go through worlds. Agents see Forkbase's own tables (`auth`, `storage`, `agents`,
 `jobs`, `mcp`) masked, and every policy holds changes to them for a person.
 

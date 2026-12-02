@@ -96,7 +96,8 @@ alter table tickets enable row level security;
 create policy read_all on tickets for select using (true);
 ```
 
-Where to connect `psql`: your Postgres URL in postgres mode; `postgres://127.0.0.1:54329/main` in chronos mode.
+Where to connect `psql`: your Postgres URL in postgres mode. In chronos mode `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require`, where `<engine_token>` is
+`engine_token` in the data folder's `secrets.json` (`jq -r .engine_token data/secrets.json`; keep it secret).
 
 Read it over REST:
 
@@ -271,8 +272,8 @@ starts, the engine **attaches** to your `public` tables that have a primary key:
 refreshed from Postgres every `agents.refresh_every_s`. Merges are written back to Postgres in one checked
 transaction. Tables made later are picked up by attaching again, once no run is open.
 
-**chronos**: the bundled Chronos engine is the database. Apps connect to `postgres://127.0.0.1:54329/main` with any
-Postgres driver. Worlds are native. Forkbase switches off the engine's `protect_main`, so apps write `main` as they
+**chronos**: the bundled Chronos engine is the database. Apps connect to `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` with any
+Postgres driver (`engine_token` is in `secrets.json`). Worlds are native. Forkbase switches off the engine's `protect_main`, so apps write `main` as they
 would any Postgres; agents still go through worlds. Agents see Forkbase's own tables (`auth`, `storage`, `agents`,
 `jobs`, `mcp`) masked, and every policy holds changes to them for a person.
 
@@ -444,7 +445,7 @@ All in `[auth]` in `forkbase.toml` (see [Configuration](configuration.md#auth)):
 [auth]
 external_url = "https://api.myapp.com"   # where this server is reached; tokens name it, links point at it
 site_url = "https://myapp.com"           # your app: where people come back to
-redirect_urls = ["https://myapp.com/auth", "myapp://callback"]
+redirect_urls = ["https://myapp.com/auth", "http://localhost:3000/auth"]   # http:// or https:// only
 origins = ["https://admin.myapp.com"]    # extra browser origins (site_url's is always allowed)
 signups = true
 passwords = true
@@ -509,7 +510,8 @@ People live in `auth.users`. Don't write that table by hand; use the routes abov
 Your data is Postgres. Connect with any Postgres driver, ORM or `psql`:
 
 - postgres mode: your own database URL;
-- chronos mode: `postgres://127.0.0.1:54329/main` (`chronos.pg_listen`).
+- chronos mode: `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (`chronos.pg_listen`). The password is
+  `engine_token` from the data folder's `secrets.json`; any login name works except `forkbase`, the engine's own.
 
 On top of it, `/rest/v1/<table>` serves the tables and views of `rest.schemas` over HTTP, the way PostgREST does. So
 supabase-js works as is:
@@ -2552,7 +2554,8 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 
 - Server: `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
   `service_role`). Dashboard: `/dashboard/` (sign in with the service key).
-- Database URL for apps: the user's Postgres URL (postgres mode) or `postgres://127.0.0.1:54329/main` (chronos mode).
+- Database URL for apps: the user's Postgres URL (postgres mode) or `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (chronos mode;
+  the password is `engine_token` in the data folder's `secrets.json`).
 - Headers: `apikey: <key>` on `/rest`, `/auth`, `/storage`; `Authorization: Bearer <token or service key>` on
   `/agents`, `/jobs`, `/platform`, `/mcp`.
 - Token prefixes: `fba_` agent, `fbr_` run, `fbj_` job, `fbm_`/`fbmr_` MCP, `whsec_` webhook secret.
@@ -2693,14 +2696,14 @@ Otherwise ask:
    - Postgres: `forkbase init --db postgres`. Ask the user to write the database URL into `forkbase/database-url`
      themselves (it has a password; `chmod 600` it, and git-ignore it). Forkbase doesn't read `.env` files: it reads
      `forkbase.toml` and its own environment.
-4. Start it in the background, logs to `forkbase/forkbase.log`:
-   - Chronos: `forkbase start`
-   - Postgres: `FORKBASE_DATABASE_URL_FILE="$PWD/database-url" forkbase start`
+4. Postgres only: `export FORKBASE_DATABASE_URL_FILE="$PWD/database-url"` in the shell you use for the next steps:
+   every `forkbase` command (`start`, `keys`, `status`) loads the config and needs it.
+5. Start it in the background, logs to `forkbase/forkbase.log`: `forkbase start`.
 
    Wait for `curl -s http://127.0.0.1:8000/health` to say ok.
-5. `forkbase keys` prints the keys as JSON. Write them into the app's env file without echoing them:
+6. `forkbase keys` prints the keys as JSON. Write them into the app's env file without echoing them:
    `FORKBASE_URL=http://127.0.0.1:8000`, `FORKBASE_ANON_KEY=...`, `FORKBASE_SERVICE_KEY=...`.
-6. Tell the user the dashboard is at http://127.0.0.1:8000/dashboard/ and they sign in with the service key from the
+7. Tell the user the dashboard is at http://127.0.0.1:8000/dashboard/ and they sign in with the service key from the
    env file.
 
 ### 2b. On a server

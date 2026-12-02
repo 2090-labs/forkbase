@@ -88,7 +88,8 @@ alter table tickets enable row level security;
 create policy read_all on tickets for select using (true);
 ```
 
-Where to connect `psql`: your Postgres URL in postgres mode; `postgres://127.0.0.1:54329/main` in chronos mode.
+Where to connect `psql`: your Postgres URL in postgres mode. In chronos mode `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require`, where `<engine_token>` is
+`engine_token` in the data folder's `secrets.json` (`jq -r .engine_token data/secrets.json`; keep it secret).
 
 Read it over REST:
 

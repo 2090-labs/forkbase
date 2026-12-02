@@ -5,7 +5,8 @@
 Your data is Postgres. Connect with any Postgres driver, ORM or `psql`:
 
 - postgres mode: your own database URL;
-- chronos mode: `postgres://127.0.0.1:54329/main` (`chronos.pg_listen`).
+- chronos mode: `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (`chronos.pg_listen`). The password is
+  `engine_token` from the data folder's `secrets.json`; any login name works except `forkbase`, the engine's own.
 
 On top of it, `/rest/v1/<table>` serves the tables and views of `rest.schemas` over HTTP, the way PostgREST does. So
 supabase-js works as is:

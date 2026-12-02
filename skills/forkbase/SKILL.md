@@ -70,7 +70,8 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 
 - Server: `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
   `service_role`). Dashboard: `/dashboard/` (sign in with the service key).
-- Database URL for apps: the user's Postgres URL (postgres mode) or `postgres://127.0.0.1:54329/main` (chronos mode).
+- Database URL for apps: the user's Postgres URL (postgres mode) or `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (chronos mode;
+  the password is `engine_token` in the data folder's `secrets.json`).
 - Headers: `apikey: <key>` on `/rest`, `/auth`, `/storage`; `Authorization: Bearer <token or service key>` on
   `/agents`, `/jobs`, `/platform`, `/mcp`.
 - Token prefixes: `fba_` agent, `fbr_` run, `fbj_` job, `fbm_`/`fbmr_` MCP, `whsec_` webhook secret.

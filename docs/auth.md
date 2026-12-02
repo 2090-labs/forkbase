@@ -75,7 +75,7 @@ All in `[auth]` in `forkbase.toml` (see [Configuration](configuration.md#auth)):
 [auth]
 external_url = "https://api.myapp.com"   # where this server is reached; tokens name it, links point at it
 site_url = "https://myapp.com"           # your app: where people come back to
-redirect_urls = ["https://myapp.com/auth", "myapp://callback"]
+redirect_urls = ["https://myapp.com/auth", "http://localhost:3000/auth"]   # http:// or https:// only
 origins = ["https://admin.myapp.com"]    # extra browser origins (site_url's is always allowed)
 signups = true
 passwords = true

@@ -251,7 +251,7 @@ async fn flow(mode: DbMode) {
     // a durable sleep: the attempt ends, the job starts again after it, the step before it isn't run again
     t.deploy(json!({
         "name": "napper",
-        "files": { "index.js": "import { step, sleep } from \"forkbase\";\n\
+        "files": { "index.js": "import { step, sleep } from \"@chronosdb/forkbase\";\n\
                    export default async (p, ctx) => {\n\
                      const first = await step(\"first\", () => Date.now());\n\
                      await sleep(\"nap\", 1);\n\

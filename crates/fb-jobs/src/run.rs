@@ -470,19 +470,25 @@ impl Jobs {
         }
         match f.runtime.as_str() {
             "node" => {
-                // The SDK as published (`@chronosdb/forkbase`), and as `forkbase` for functions written before it was.
-                for name in ["@chronosdb/forkbase", "forkbase"] {
-                    let m = dir.join("node_modules").join(name);
-                    std::fs::create_dir_all(&m)?;
-                    std::fs::write(m.join("index.mjs"), NODE_SDK)?;
-                    std::fs::write(m.join("index.d.ts"), NODE_TYPES)?;
-                    std::fs::write(
-                        m.join("package.json"),
-                        format!(
-                            r#"{{"name":"{name}","type":"module","exports":{{".":{{"types":"./index.d.ts","default":"./index.mjs"}}}}}}"#
-                        ),
-                    )?;
-                }
+                // The SDK lives once, as `forkbase` (the runner imports it there). `@chronosdb/forkbase`, the name it is
+                // published under, re-exports that same module: two copies would make two `Suspend` classes, and a
+                // `sleep` from one would not be recognised by the runner as a suspension.
+                let m = dir.join("node_modules").join("forkbase");
+                std::fs::create_dir_all(&m)?;
+                std::fs::write(m.join("index.mjs"), NODE_SDK)?;
+                std::fs::write(m.join("index.d.ts"), NODE_TYPES)?;
+                std::fs::write(
+                    m.join("package.json"),
+                    r#"{"name":"forkbase","type":"module","exports":{".":{"types":"./index.d.ts","default":"./index.mjs"}}}"#,
+                )?;
+                let scoped = dir.join("node_modules").join("@chronosdb").join("forkbase");
+                std::fs::create_dir_all(&scoped)?;
+                std::fs::write(scoped.join("index.mjs"), "export * from \"../../forkbase/index.mjs\";\n")?;
+                std::fs::write(scoped.join("index.d.ts"), NODE_TYPES)?;
+                std::fs::write(
+                    scoped.join("package.json"),
+                    r#"{"name":"@chronosdb/forkbase","type":"module","exports":{".":{"types":"./index.d.ts","default":"./index.mjs"}}}"#,
+                )?;
                 std::fs::write(dir.join("runner.mjs"), NODE_RUNNER)?;
                 // .js files are ES modules unless the deploy says otherwise
                 if !files.contains_key("package.json") {

@@ -56,14 +56,14 @@ Otherwise ask:
    - Postgres: `forkbase init --db postgres`. Ask the user to write the database URL into `forkbase/database-url`
      themselves (it has a password; `chmod 600` it, and git-ignore it). Forkbase doesn't read `.env` files: it reads
      `forkbase.toml` and its own environment.
-4. Start it in the background, logs to `forkbase/forkbase.log`:
-   - Chronos: `forkbase start`
-   - Postgres: `FORKBASE_DATABASE_URL_FILE="$PWD/database-url" forkbase start`
+4. Postgres only: `export FORKBASE_DATABASE_URL_FILE="$PWD/database-url"` in the shell you use for the next steps:
+   every `forkbase` command (`start`, `keys`, `status`) loads the config and needs it.
+5. Start it in the background, logs to `forkbase/forkbase.log`: `forkbase start`.
 
    Wait for `curl -s http://127.0.0.1:8000/health` to say ok.
-5. `forkbase keys` prints the keys as JSON. Write them into the app's env file without echoing them:
+6. `forkbase keys` prints the keys as JSON. Write them into the app's env file without echoing them:
    `FORKBASE_URL=http://127.0.0.1:8000`, `FORKBASE_ANON_KEY=...`, `FORKBASE_SERVICE_KEY=...`.
-6. Tell the user the dashboard is at http://127.0.0.1:8000/dashboard/ and they sign in with the service key from the
+7. Tell the user the dashboard is at http://127.0.0.1:8000/dashboard/ and they sign in with the service key from the
    env file.
 
 ### 2b. On a server
