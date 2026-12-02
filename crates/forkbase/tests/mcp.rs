@@ -369,11 +369,134 @@ async fn flow(mode: DbMode) {
     let (_, d) = t.svc(M::POST, "/oauth/consent", Some(json!({ "request": req, "approve": false }))).await;
     assert_eq!(query_of(d["redirect"].as_str().unwrap())["error"], "access_denied", "{d}");
 
+    members(&t).await;
     sdks(&t, &cba).await;
     assert_eq!(body_of(2).await.as_deref(), Some("TWO"), "the SDKs' merge");
 
     r.stop().await;
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Connects a client as the member with `key` ("as me"), with `extra` in the consent: the access token, or the
+/// consent's refusal (status, body).
+async fn as_member(t: &T, key: &str, extra: Value) -> Result<String, (u16, Value)> {
+    let redirect = "http://127.0.0.1:33418/callback";
+    let (_, c) = t.call(M::POST, "/oauth/register", None, Some(json!({ "client_name": "Member client", "redirect_uris": [redirect] }))).await;
+    let client = c["client_id"].as_str().unwrap().to_string();
+    let verifier = b64(&rand_bytes());
+    let challenge = b64(&sha2::Sha256::digest(verifier.as_bytes()));
+    let res = t
+        .http
+        .get(format!(
+            "{}/oauth/authorize?response_type=code&client_id={client}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256",
+            t.base,
+            urlencode(redirect)
+        ))
+        .send()
+        .await
+        .unwrap();
+    let request = query_of(res.headers()["location"].to_str().unwrap())["request"].clone();
+    // a member of any role reads the request and answers it with their own sign-in
+    let (s, p) = t.call(M::GET, &format!("/oauth/request?request={}", urlencode(&request)), Some(key), None).await;
+    assert_eq!(s, 200, "{p}");
+    assert_eq!(p["me"]["kind"], if key.starts_with("fbtm_") { "member" } else { "service" }, "{p}");
+    let mut body = json!({ "request": request, "approve": true });
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let (s, d) = t.call(M::POST, "/oauth/consent", Some(key), Some(body)).await;
+    if s != 200 {
+        return Err((s, d));
+    }
+    let code = query_of(d["redirect"].as_str().unwrap())["code"].clone();
+    let (s, tok) = t
+        .form("/oauth/token", &[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", redirect), ("client_id", &client), ("code_verifier", &verifier)])
+        .await;
+    assert_eq!(s, 200, "{tok}");
+    Ok(tok["access_token"].as_str().unwrap().to_string())
+}
+
+/// The names of the tools `token` sees.
+async fn tool_names(t: &T, token: &str) -> Vec<String> {
+    let (s, v) = t.rpc(token, "tools/list", json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    v["result"]["tools"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// Grants people make for themselves: the client works with their role (or less), checked on every call, through the
+/// same gate and audit log as the dashboard.
+async fn members(t: &T) {
+    let add = |email: &str, role: &str| json!({ "email": email, "role": role });
+    let (s, v) = t.svc(M::POST, "/platform/v1/members", Some(add("mv@example.com", "viewer"))).await;
+    assert_eq!(s, 201, "{v}");
+    let viewer = v["key"].as_str().unwrap().to_string();
+    let (_, o) = t.svc(M::POST, "/platform/v1/members", Some(add("mo@example.com", "operator"))).await;
+    let operator = o["key"].as_str().unwrap().to_string();
+    let (_, a) = t.svc(M::POST, "/platform/v1/members", Some(add("ma@example.com", "admin"))).await;
+    let admin = a["key"].as_str().unwrap().to_string();
+    let admin_id = a["id"].as_str().unwrap().to_string();
+
+    // a viewer may connect only as themself, never above their role, never as an agent
+    assert_eq!(as_member(t, &viewer, json!({ "as": "member", "role": "admin" })).await.unwrap_err().0, 403);
+    assert_eq!(as_member(t, &viewer, json!({ "agent": "writer" })).await.unwrap_err().0, 403);
+    let vt = as_member(t, &viewer, json!({ "as": "member" })).await.unwrap();
+    let names = tool_names(t, &vt).await;
+    assert!(names.contains(&"api_request".into()) && !names.contains(&"execute_sql".into()) && !names.contains(&"start_run".into()), "{names:?}");
+    let (err, me) = t.tool(&vt, "whoami", json!({})).await;
+    assert!(!err && me["role"] == "viewer" && me["member"] == "mv@example.com", "{me}");
+    let (err, v) = t.tool(&vt, "api_request", json!({ "method": "GET", "path": "/rest/v1/notes", "query": { "select": "id", "order": "id" } })).await;
+    assert!(!err && v["status"] == 200 && v["body"].as_array().unwrap().len() == 3, "{v}");
+    let (err, v) = t.tool(&vt, "api_request", json!({ "method": "POST", "path": "/rest/v1/notes", "body": { "id": 9, "body": "nine" } })).await;
+    assert!(err && v.as_str().unwrap().contains("viewers only read"), "{v}");
+    let (err, v) = t.tool(&vt, "api_request", json!({ "method": "GET", "path": "/platform/v1/members" })).await;
+    assert!(err && v.as_str().unwrap().contains("for admins"), "{v}");
+    let (err, v) = t.tool(&vt, "api_request", json!({ "method": "GET", "path": "/oauth/grants" })).await;
+    assert!(err && v.as_str().unwrap().contains("isn't reachable"), "{v}");
+    assert!(t.tool(&vt, "describe_schema", json!({})).await.1.to_string().contains("notes"));
+    let (err, r) = t.tool(&vt, "api_reference", json!({})).await;
+    assert!(!err && r["reference"].as_str().unwrap().contains("/rest/v1"), "{r}");
+
+    // an operator: reads, but no table writes
+    let ot = as_member(t, &operator, json!({ "as": "member" })).await.unwrap();
+    let (err, v) = t.tool(&ot, "api_request", json!({ "method": "DELETE", "path": "/rest/v1/notes", "query": { "id": "eq.1" } })).await;
+    assert!(err && v.as_str().unwrap().contains("for admins"), "{v}");
+
+    // an admin: everything, with each change in the audit log under their name
+    let at = as_member(t, &admin, json!({ "as": "member" })).await.unwrap();
+    let names = tool_names(t, &at).await;
+    assert!(names.contains(&"execute_sql".into()), "{names:?}");
+    let (err, v) = t.tool(&at, "api_request", json!({ "method": "POST", "path": "/rest/v1/notes", "body": { "id": 9, "body": "nine" } })).await;
+    assert!(!err && v["status"] == 201, "{v}");
+    let (err, v) = t.tool(&at, "execute_sql", json!({ "sql": "select count(*)::int as n from public.notes" })).await;
+    assert!(!err, "{v}");
+    let (_, log) = t.svc(M::GET, "/platform/v1/audit", None).await;
+    assert!(log.to_string().contains("ma@example.com") && log.to_string().contains("/rest/v1/notes"), "{log}");
+
+    // the admin's read-only connection and a lower role they chose
+    let ro = as_member(t, &admin, json!({ "as": "member", "read_only": true })).await.unwrap();
+    assert!(!tool_names(t, &ro).await.contains(&"execute_sql".into()));
+    let (err, v) = t.tool(&ro, "api_request", json!({ "method": "DELETE", "path": "/rest/v1/notes", "query": { "id": "eq.9" } })).await;
+    assert!(err && v.as_str().unwrap().contains("only reads"), "{v}");
+    let capped = as_member(t, &admin, json!({ "as": "member", "role": "viewer" })).await.unwrap();
+    assert_eq!(t.tool(&capped, "whoami", json!({})).await.1["role"], "viewer");
+
+    // a role taken down reaches the connection on its next call; a member turned off ends it
+    assert_eq!(t.svc(M::PATCH, &format!("/platform/v1/members/{admin_id}"), Some(json!({ "role": "operator" }))).await.0, 200);
+    assert_eq!(t.tool(&at, "whoami", json!({})).await.1["role"], "operator");
+    assert!(!tool_names(t, &at).await.contains(&"execute_sql".into()));
+    assert_eq!(t.svc(M::PATCH, &format!("/platform/v1/members/{admin_id}"), Some(json!({ "disabled": true }))).await.0, 200);
+    let (err, v) = t.tool(&at, "whoami", json!({})).await;
+    assert!(err && v.as_str().unwrap().contains("removed or turned off"), "{v}");
+
+    // the owner (service key) connects as themself with the admin role
+    let own = as_member(t, &t.service.clone(), json!({ "as": "member" })).await.unwrap();
+    assert_eq!(t.tool(&own, "whoami", json!({})).await.1["member"], "owner");
+    let (err, v) = t.tool(&own, "api_request", json!({ "method": "DELETE", "path": "/rest/v1/notes", "query": { "id": "eq.9" } })).await;
+    assert!(!err, "{v}");
+
+    // the dashboard's list shows who each connection works as
+    let (_, g) = t.svc(M::GET, "/oauth/grants", None).await;
+    assert!(g["grants"].as_array().unwrap().iter().any(|x| x["member"] == "mv@example.com" && x["role"] == "viewer"), "{g}");
 }
 
 fn have(bin: &str) -> bool {

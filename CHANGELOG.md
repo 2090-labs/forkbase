@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **MCP with your team role**: connect an MCP client (Claude Code, Cursor, Codex, claude.ai, ChatGPT) over OAuth "as
+  me" and it works with your role: a viewer reads, an operator also decides agents' runs and jobs, an admin does
+  everything, through every route of the HTTP API (`api_request`) and SQL (`execute_sql`, admins). Pick a lower role
+  or read-only on the consent page. The role is checked on every call, so taking it down or turning a member off
+  reaches the app at once; changes go in the audit log under your name. Connecting as an agent is now for admins.
+
 ## 0.2.2 (2026-12-03)
 
 - **Runs in the background**: `forkbase start --background` keeps the server running after the terminal closes

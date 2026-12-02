@@ -130,6 +130,10 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
     if *method == Method::POST && path == "/agents/v1/policies/check" {
         return Ok(());
     }
+    // any member may connect an app as themself; `oauth::consent` keeps agent grants for admins
+    if *method == Method::POST && path == "/oauth/consent" {
+        return Ok(());
+    }
     if role == Role::Operator && *method == Method::POST {
         let run = action_on(path, "/agents/v1/runs/");
         if matches!(run.as_deref(), Some("approve" | "reject" | "undo" | "discard")) {
