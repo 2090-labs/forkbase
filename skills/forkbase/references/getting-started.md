@@ -55,7 +55,7 @@ forkbase init --db postgres --database-url postgres://user:pass@127.0.0.1:5432/a
 # or on the engine
 forkbase init --db chronos
 
-forkbase start
+forkbase start        # or: forkbase start --background, then forkbase stop to stop it
 ```
 
 `init` writes `forkbase.toml` and makes a data folder, `.forkbase/`, with the server's secrets. `start` runs the

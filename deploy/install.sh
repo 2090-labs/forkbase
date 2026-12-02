@@ -303,12 +303,28 @@ setup_project() {
     fi
     mkdir -p "$project/.forkbase"
     log="$project/.forkbase/forkbase.log"
-    (cd "$project" && exec "$fb" start) </dev/null >>"$log" 2>&1 &
-    srv=$!
+    # a forkbase with `start --background` keeps running after the installer ends (and the terminal closes)
+    bg=
+    "$fb" start --help 2>/dev/null | grep -q -- --background && bg=1
+    if [ -n "$bg" ]; then
+        (cd "$project" && exec "$fb" start --background) </dev/null >"$tmp/bgstart" 2>&1 &
+        starter=$!
+        srv=
+    else
+        (cd "$project" && exec "$fb" start) </dev/null >>"$log" 2>&1 &
+        srv=$!
+    fi
     spin_start "Starting Forkbase (the first start sets up the database)"
     waited=0
     until curl -fsS -m 2 "$url/health" >/dev/null 2>&1; do
-        if ! kill -0 "$srv" 2>/dev/null; then
+        if [ -n "$bg" ] && ! kill -0 "$starter" 2>/dev/null; then
+            wait "$starter" 2>/dev/null && continue
+            spin_stop
+            say ""
+            { cat "$tmp/bgstart"; tail -n 8 "$log"; } 2>/dev/null | sed 's/^/    /' >&2
+            fail "Forkbase stopped while starting (above: the end of $(tilde "$log")). Fix it, then: cd $(tilde "$project") && forkbase start --background"
+        fi
+        if [ -z "$bg" ] && ! kill -0 "$srv" 2>/dev/null; then
             spin_stop
             srv=
             say ""
@@ -359,6 +375,17 @@ setup_project() {
     say ""
     say "  ${B}Later${R}"
     [ -n "$path_hint" ] && say "    ${C}$path_hint${R}"
+    if [ -n "$bg" ]; then
+        say "    ${C}cd $(tilde "$project")${R}"
+        say "    ${C}forkbase stop${R}                    ${D}# stop it${R}"
+        say "    ${C}forkbase start --background${R}      ${D}# start it again${R}"
+        say "    ${C}forkbase keys${R}                    ${D}# print the keys${R}"
+        say "    ${C}forkbase uninstall${R}               ${D}# remove Forkbase (add --purge to delete this project too)${R}"
+        say ""
+        say "  ${G}${OK}${R} Forkbase keeps running in the background, also after you close this terminal. ${D}Logs: $(tilde "$log")${R}"
+        say ""
+        return 0
+    fi
     say "    ${C}cd $(tilde "$project") && forkbase start${R}   ${D}# start it again${R}"
     say "    ${C}forkbase keys${R}                    ${D}# print the keys${R}"
     say ""

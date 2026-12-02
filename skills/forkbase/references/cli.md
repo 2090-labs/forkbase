@@ -33,6 +33,20 @@ step that runs before the servers.
 
 Prints the API keys written at the last start, as JSON: `{"anon": "...", "service_role": "..."}`.
 
+## `forkbase start --background`, `forkbase stop`
+
+`forkbase start --background` (`-b`) starts the server as a process of its own: it keeps running after the command
+returns and after the terminal closes, writes its output to `<data>/forkbase.log` and its process id to
+`<data>/forkbase.pid`, and returns once `/health` answers. `forkbase stop` stops the one started in this folder
+(SIGTERM, then up to 30 seconds for it to stop the engine). A second `start` in the same folder says it is running
+already.
+
+## `forkbase uninstall`
+
+Stops the Forkbase started in this folder, then deletes the `forkbase` binary and the `chronos` engine beside it,
+after asking (`--yes` doesn't ask). Projects stay; `--purge` also deletes this folder's data folder (database, files,
+keys) and `forkbase.toml`.
+
 ## `forkbase owner --email <address>`
 
 Lets someone sign in to the dashboard with an email and a password. The password is read from standard input (one
