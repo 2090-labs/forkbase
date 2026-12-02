@@ -143,13 +143,19 @@ export type Project = {
   mode: "postgres" | "chronos";
   instance: string;
   uptime_s: number;
-  keys: { anon: string; service_role: string };
+  /** null for a member below admin: the service key is for admins */
+  keys: { anon: string; service_role: string | null };
+  /** who signed in: the service key (the owner) or a member, with their role */
+  me: Me;
   database: { kind: string; version: string; ok: boolean };
   engine: { version: string | null; ok: boolean } | null;
   agents: boolean;
   schemas: string[];
   counts: { tables: number; users: number | null; buckets: number | null; agents: number | null; held: number | null; functions: number | null };
 };
+
+export type Role = "owner" | "admin" | "operator" | "viewer";
+export type Me = { kind: "service" | "member"; role: Role; email?: string; id?: string };
 
 export type Column = { name: string; type: string; nullable: boolean; has_default: boolean; pk: boolean };
 export type Table = {

@@ -145,21 +145,30 @@ async fn propose(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) 
     Ok((status, Json(v)).into_response())
 }
 
+/// Who decided: the dashboard member who made the request (its team gate names them), else the service key.
+fn by(h: &HeaderMap) -> String {
+    h.get(fb_core::MEMBER_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|m| m["email"].as_str().map(String::from))
+        .unwrap_or_else(|| "service".to_string())
+}
+
 async fn approve(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
     service(&a.who(&h).await?)?;
-    ok(a.approve(&id, "service").await?)
+    ok(a.approve(&id, &by(&h)).await?)
 }
 
 async fn reject(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
     service(&a.who(&h).await?)?;
     let req = body(&b)?;
-    ok(a.reject(&id, "service", req["reason"].as_str()).await?)
+    ok(a.reject(&id, &by(&h), req["reason"].as_str()).await?)
 }
 
 async fn undo(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
     service(&a.who(&h).await?)?;
     let req = body(&b)?;
-    ok(a.undo(&id, req["skip_changed"] == true, "service").await?)
+    ok(a.undo(&id, req["skip_changed"] == true, &by(&h)).await?)
 }
 
 async fn discard(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {

@@ -600,6 +600,7 @@ impl Jobs {
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(f.timeout_s as u64);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let (mut ticks, mut shown) = (0u64, 0usize);
         let stop = |pid: Option<u32>| {
             #[cfg(unix)]
             if let Some(p) = pid {
@@ -618,6 +619,15 @@ impl Jobs {
                     break None;
                 }
                 _ = tick.tick() => {
+                    // the output so far, for the dashboard while the attempt runs (every 2 s, when it grew)
+                    ticks += 1;
+                    if ticks % 2 == 0 {
+                        let (len, text) = { let t = tail.lock().unwrap(); (t.buf.len() + t.dropped as usize, t.text()) };
+                        if len != shown {
+                            shown = len;
+                            self.live_logs(id, n, &text).await;
+                        }
+                    }
                     if self.canceled(id).await {
                         stop(pid);
                         let _ = child.wait().await;
@@ -659,6 +669,14 @@ impl Jobs {
             }
         };
         Ok((ended, code, logs))
+    }
+
+    /// A running attempt's output so far (the attempt's end writes the whole tail again).
+    async fn live_logs(&self, id: &str, n: i32, logs: &str) {
+        let Ok(c) = self.db().conn().await else { return };
+        let _ = c
+            .execute("update jobs.attempts set logs = $3 where job_id = $1 and n = $2 and status = 'running'", &[&id, &n, &logs])
+            .await;
     }
 
     async fn canceled(&self, id: &str) -> bool {

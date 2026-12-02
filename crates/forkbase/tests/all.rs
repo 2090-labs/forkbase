@@ -10,6 +10,7 @@ mod daily;
 mod e2e;
 mod jobs;
 mod mcp;
+mod ops;
 mod rest;
 mod storage;
 mod studio;

@@ -16,7 +16,14 @@ export function useProject(): Ctx {
   return c;
 }
 
-/** Signs in with the service key, then shows the dashboard. */
+/** What the signed-in person may do: `admin` (the service key or an admin member), `operate` (decide runs and jobs). */
+export function useCan() {
+  const { project } = useProject();
+  const role = project.me?.role ?? "owner";
+  return { role, admin: role === "owner" || role === "admin", operate: role !== "viewer" };
+}
+
+/** Signs in with the service key or a member key, then shows the dashboard. */
 export function Gate({ children }: { children: ReactNode }) {
   const [project, setProject] = useState<Project | null>(null);
   const [state, setState] = useState<"loading" | "out" | "in">("loading");
@@ -30,7 +37,7 @@ export function Gate({ children }: { children: ReactNode }) {
       return true;
     } catch (e) {
       const err = e as ApiError;
-      setError(err.status === 401 || err.status === 403 ? "That is not this server's service_role key." : err.message);
+      setError(err.status === 401 || err.status === 403 ? "That is neither this server's service_role key nor a member key." : err.message);
       setState("out");
       return false;
     }
@@ -100,13 +107,13 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
             Sign in to <span className="g">Forkbase.</span>
           </h1>
           <p>
-            Paste this server&apos;s <code className="inline">service_role</code> key. It stays in this browser tab.
+            Paste your member key (<code className="inline">fbtm_…</code>, from an admin), or this server&apos;s <code className="inline">service_role</code> key. It stays in this browser tab.
           </p>
         </div>
         <pre className="code" tabIndex={0}><span className="cm"># on the server</span>{"\nforkbase keys"}</pre>
         <label className="fl">
-          <span>Service role key</span>
-          <input className="in mono" name="key" autoComplete="off" spellCheck={false} value={k} onChange={(e) => setK(e.target.value)} placeholder="eyJhbGciOi..." required autoFocus />
+          <span>Member key or service role key</span>
+          <input className="in mono" name="key" autoComplete="off" spellCheck={false} value={k} onChange={(e) => setK(e.target.value)} placeholder="fbtm_… or eyJhbGciOi…" required autoFocus />
           {error && <small className="err" role="alert">{error}</small>}
         </label>
         {other && (
@@ -185,13 +192,15 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 }
 
 // ---- frame ----
-type Section = "home" | "tables" | "sql" | "auth" | "storage" | "agents" | "jobs" | "logs" | "api" | "settings";
+type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "api" | "settings";
 const RAIL: { s: Section; href: string; icon: string; label: string; split?: boolean }[] = [
   { s: "home", href: "/", icon: "home", label: "Project overview" },
   { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
-  { s: "sql", href: "/sql/", icon: "sql", label: "SQL editor", split: true },
+  { s: "sql", href: "/sql/", icon: "sql", label: "SQL editor" },
+  { s: "database", href: "/database/", icon: "db", label: "Database", split: true },
   { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
   { s: "storage", href: "/storage/", icon: "folder", label: "Storage" },
+  { s: "realtime", href: "/realtime/", icon: "radio", label: "Realtime" },
   { s: "agents", href: "/agents/approvals/", icon: "bot", label: "Agents" },
   { s: "jobs", href: "/jobs/", icon: "zap", label: "Jobs" },
   { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
@@ -275,6 +284,9 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
     setDark(next === "dark");
   };
   const host = typeof window === "undefined" ? "" : new URL(apiBase()).host;
+  const me = project.me ?? { kind: "service", role: "owner" };
+  const who = me.kind === "member" ? `${me.email} · ${me.role}` : "Service role key";
+  const initials = me.kind === "member" ? (me.email ?? "?").slice(0, 2).toUpperCase() : "SR";
   return (
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
@@ -298,6 +310,7 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
         Connect
       </Btn>
       <span className="sp" />
+      {me.kind === "member" && me.role !== "admin" && <span className="pill hide-sm" title="What your role lets you do: Project settings, Team">{me.role}</span>}
       <button className="search" aria-label="Search (Command K)" onClick={onSearch}>
         <Icon name="search" size={14} />
         <span>Search…</span>
@@ -306,12 +319,12 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
       <Menu
         label="Account"
         trigger={
-          <button className="avatar" aria-label="Account and theme">
-            SR
+          <button className="avatar" aria-label={`Account and theme: ${who}`}>
+            {initials}
           </button>
         }
         items={[
-          { group: "Service role key" },
+          { group: who },
           { label: dark ? "Light theme" : "Dark theme", icon: dark ? "sun" : "moon", onSelect: flip },
           { label: "Connect to your project", icon: "plug", onSelect: onConnect },
           { label: "API keys", icon: "key2", onSelect: () => router.push("/settings/?tab=keys") },
@@ -396,7 +409,7 @@ const forkbase = createClient(
         <span className="label">Anon key · browsers and phones</span>
         <Secret value={project.keys.anon} label="the anon key" />
         <span className="label">Service role key · servers only</span>
-        <Secret value={project.keys.service_role} label="the service_role key" />
+        {project.keys.service_role ? <Secret value={project.keys.service_role} label="the service_role key" /> : <span className="muted">Admins only.</span>}
       </div>
       <Callout tone="warn" title="Keep the service key on servers">
         It bypasses row level security. Browsers and apps use the anon key.
@@ -442,6 +455,18 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Triggers", href: "/jobs/triggers/", g: "Jobs" },
   { label: "API logs", href: "/logs/", g: "Logs" },
   { label: "Agent events", href: "/logs/?src=agents", g: "Logs" },
+  { label: "Schema diagram", href: "/database/?tab=diagram", g: "Database" },
+  { label: "Indexes", href: "/database/?tab=indexes", g: "Database" },
+  { label: "Views", href: "/database/?tab=views", g: "Database" },
+  { label: "Functions (SQL)", href: "/database/?tab=functions", g: "Database" },
+  { label: "Database triggers", href: "/database/?tab=triggers", g: "Database" },
+  { label: "Enums", href: "/database/?tab=enums", g: "Database" },
+  { label: "Database roles", href: "/database/?tab=roles", g: "Database" },
+  { label: "Backups and restore", href: "/database/backups/", g: "Database" },
+  { label: "Connection string", href: "/database/connection/", g: "Database" },
+  { label: "Realtime clients and channels", href: "/realtime/", g: "Realtime" },
+  { label: "Team members", href: "/settings/team/", g: "Settings" },
+  { label: "Audit log", href: "/settings/audit/", g: "Settings" },
   { label: "API keys", href: "/settings/?tab=keys", g: "Settings" },
   { label: "Signing keys", href: "/settings/?tab=signing", g: "Settings" },
   { label: "General settings", href: "/settings/", g: "Settings" },

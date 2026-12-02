@@ -7,6 +7,10 @@ pub mod secrets;
 pub use config::{Agents as AgentsConfig, Auth as AuthConfig, Jobs as JobsConfig, Config, ConfigError, DbMode, MailMode, Realtime as RealtimeConfig, Rest as RestConfig, Secret, Storage as StorageConfig, StorageBackend};
 pub use secrets::Secrets;
 
+/// Set by the dashboard's team gate (never by a client: it is removed from every request) on a request a member made:
+/// `{"id", "email", "role"}` as JSON. Routes that record who decided something read it.
+pub const MEMBER_HEADER: &str = "x-forkbase-member";
+
 /// Forkbase's version, as built.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

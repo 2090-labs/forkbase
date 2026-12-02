@@ -374,21 +374,24 @@ The same module is what a job imports (`step`, `sleep`, `sql`, `context`): the r
 
 ## Dashboard
 
-`/dashboard/` is built into the binary. Sign in with the `service_role` key (`forkbase keys`); it stays in that
+`/dashboard/` is built into the binary. Sign in with the `service_role` key (`forkbase keys`) or a team member's own key; it stays in that
 browser tab unless "remember" is ticked. Pages: an overview (requests, errors, latency and agent runs over an hour,
 a day or a week; database and storage size), the table editor (rows, several filters, a cell edited in place, JSON
 values in a viewer, foreign keys followed to their row, columns sized by dragging, CSV import and export, all
 through `/rest/v1`), the SQL editor (runs as the database owner, a result per statement, snippets kept in the
-browser), new tables and columns without SQL (types, defaults, keys, foreign keys, unique, not null, rename, delete,
+browser), the database's objects (a schema diagram; indexes, views, functions, triggers, enums, roles), backups
+(checkpoints, restore main to a checkpoint or a time, engine backups while it serves; a `pg_dump` download in postgres
+mode), the connection string, new tables and columns without SQL (types, defaults, keys, foreign keys, unique, not null, rename, delete,
 API access: each change shown as the SQL it runs, in one transaction), row level security policies (on or off per
 table, policies from templates, edit, delete), users, auth settings (sign-in methods, URLs, Google and GitHub,
 email and SMTP with a test send, email templates), API docs for every table, auth and storage (supabase-js,
-supabase-py and curl, with the project's URL and keys; a table's realtime switch), storage (upload, download, signed links), agents (the approvals inbox, the run under review beside the list
+supabase-py and curl, with the project's URL and keys; a table's realtime switch), storage (upload, download, signed links), realtime (connected clients, channels, recent messages, tables sending
+changes), agents (the approvals inbox, the run under review beside the list
 with the rows it changes before and after; runs; worlds and undo; agents; merge policies edited as their files and tried
-against a run before saving; webhooks; connected MCP apps; the OAuth consent page), jobs (jobs with their attempts and steps,
+against a run before saving; webhooks; connected MCP apps; the OAuth consent page), jobs (jobs with each attempt's live output and a timeline of steps,
 functions with deploy and run, schedules, triggers), logs (API requests with a time range, status and method facets,
 a histogram, each request's detail and a live tail; auth and agent events) and
-settings (keys, signing keys). ⌘K searches pages and tables.
+settings (keys, signing keys, the team with viewer, operator and admin roles, the audit log). ⌘K searches pages and tables.
 
 - `/platform/v1`: `GET /project`, `GET /tables`, `POST /sql` (`{"query": "..."}`: up to 1,000 rows a statement,
   60 s, on a connection of its own; errors keep Postgres's code and position), `GET /logs?after=&limit=` (the last

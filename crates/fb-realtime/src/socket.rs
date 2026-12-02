@@ -36,6 +36,8 @@ struct Binding {
 }
 
 struct Topic {
+    /// What it listens to, as the join's reply said (for the inspector).
+    listens: Vec<Value>,
     join_ref: Value,
     caller: Caller,
     bindings: Vec<Binding>,
@@ -141,8 +143,23 @@ fn end_expired(topics: &mut HashMap<String, Topic>, out: &tokio::sync::mpsc::Sen
     });
 }
 
+/// The socket's topics, as the inspector shows them.
+fn described(topics: &HashMap<String, Topic>) -> Vec<Value> {
+    let mut v: Vec<Value> = topics
+        .iter()
+        .map(|(n, t)| {
+            json!({ "name": n, "role": t.caller.role.as_str(),
+                    "user": t.caller.claims["email"].as_str().or(t.caller.claims["sub"].as_str()),
+                    "listens": t.listens })
+        })
+        .collect();
+    v.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    v
+}
+
 pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Caller) {
     let me = rt.socket_id();
+    let sent = rt.opened(me, &base);
     let (mut sink, mut stream) = ws.split();
     let (out, mut out_rx) = tokio::sync::mpsc::channel::<String>(256);
     let writer = tokio::spawn(async move {
@@ -180,6 +197,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                         Ok((t, response)) => {
                             send(reply(&topic, &r, &jr, true, response));
                             topics.insert(topic, Topic { join_ref: jr, ..t });
+                            rt.set_topics(me, described(&topics));
                         }
                         Err(reason) => send(reply(&topic, &r, &jr, false, json!({"reason": reason}))),
                     },
@@ -191,6 +209,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                                 Err(e) => {
                                     send(msg(&topic, "system", json!({"status": "error", "message": e.message, "extension": "system"}), &Value::Null, &t.join_ref));
                                     topics.remove(&topic);
+                                    rt.set_topics(me, described(&topics));
                                 }
                             }
                         }
@@ -206,6 +225,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     "presence" => send(reply(&topic, &r, &jr, true, json!({}))),
                     "phx_leave" => {
                         topics.remove(&topic);
+                        rt.set_topics(me, described(&topics));
                         send(reply(&topic, &r, &jr, true, json!({})));
                     }
                     _ => {}
@@ -220,7 +240,11 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     }
                     Err(_) => break,
                 };
+                let before = topics.len();
                 end_expired(&mut topics, &out);
+                if topics.len() != before {
+                    rt.set_topics(me, described(&topics));
+                }
                 for (name, t) in &topics {
                     if !t.bindings.iter().any(|b| b.covers(&c)) {
                         continue;
@@ -228,25 +252,32 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     let Some((data, row)) = shown(&rt, &t.caller, &c).await else { continue };
                     let ids: Vec<u64> =
                         t.bindings.iter().filter(|b| b.covers(&c) && b.passes(row.as_ref())).map(|b| b.id).collect();
-                    if !ids.is_empty() {
-                        let _ = out.try_send(msg(name, "postgres_changes", json!({"ids": ids, "data": data}), &Value::Null, &t.join_ref));
+                    if !ids.is_empty() && out.try_send(msg(name, "postgres_changes", json!({"ids": ids, "data": data}), &Value::Null, &t.join_ref)).is_ok() {
+                        sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
             }
             s = shouts.recv() => {
                 let Ok(s) = s else { continue };
-                if s.from != me && let Some(t) = topics.get(&s.topic) {
-                    let _ = out.try_send(msg(&s.topic, "broadcast", s.payload.clone(), &Value::Null, &t.join_ref));
+                if s.from != me && let Some(t) = topics.get(&s.topic)
+                    && out.try_send(msg(&s.topic, "broadcast", s.payload.clone(), &Value::Null, &t.join_ref)).is_ok()
+                {
+                    sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             _ = tick.tick() => {
                 if heard.elapsed() > SILENCE {
                     break;
                 }
+                let before = topics.len();
                 end_expired(&mut topics, &out);
+                if topics.len() != before {
+                    rt.set_topics(me, described(&topics));
+                }
             }
         }
     }
+    rt.closed(me);
     drop(out);
     let _ = writer.await;
 }
@@ -308,6 +339,7 @@ async fn join(
         bindings.push(Binding { id, event, schema, table, parsed });
     }
     let t = Topic {
+        listens: echoed.clone(),
         join_ref: Value::Null,
         caller,
         bindings,

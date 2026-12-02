@@ -52,6 +52,10 @@ const P: Record<string, ReactNode> = {
   key2: <path d="M7 17 3 21M14 4l6 6-7 7-6-6z" />,
   zap: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
   clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>),
+  db: (<><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" /><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>),
+  radio: (<><circle cx="12" cy="12" r="2" /><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5" /></>),
+  users: (<><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20c.6-3.4 3.3-5.5 6.5-5.5s5.9 2.1 6.5 5.5" /><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.2 2.6 3.5 5.2" /></>),
+  archive: (<><rect x="3" y="4" width="18" height="5" rx="1" /><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4" /></>),
   code: <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />,
 };
 
@@ -357,7 +361,7 @@ export function Toggle({ checked, onChange, children, disabled }: { checked: boo
 }
 
 // ---- dropdown menu ----
-export type MenuItem = { label: ReactNode; icon?: string; onSelect: () => void; danger?: boolean; hint?: ReactNode } | "sep" | { group: string };
+export type MenuItem = { label: ReactNode; icon?: string; onSelect: () => void; danger?: boolean; disabled?: boolean; hint?: ReactNode } | "sep" | { group: string };
 /** Animate UI's dropdown menu: the items open from the trigger, the highlight glides from item to item. */
 export function Menu({ trigger, items, align = "end", label }: { trigger: React.ReactElement; items: MenuItem[]; align?: "start" | "end"; label?: string }) {
   return (
@@ -373,7 +377,7 @@ export function Menu({ trigger, items, align = "end", label }: { trigger: React.
                 {it.group}
               </DM.Label>
             ) : (
-              <DM.Item key={i} className={`pop-item ${it.danger ? "danger" : ""}`} onSelect={it.onSelect}>
+              <DM.Item key={i} className={`pop-item ${it.danger ? "danger" : ""}`} disabled={it.disabled} onSelect={it.onSelect}>
                 {it.icon && <Icon name={it.icon} size={14} />}
                 <span>{it.label}</span>
                 {it.hint && <span className="pop-hint">{it.hint}</span>}

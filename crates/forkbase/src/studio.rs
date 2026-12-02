@@ -109,6 +109,7 @@ async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     let keys = app.auth.keys().api_keys().await?;
     Ok(Json(json!({
         "name": "forkbase",
+        "me": crate::team::me(&h),
         "keys": { "anon": keys.anon, "service_role": keys.service_role },
         "version": fb_core::VERSION,
         "mode": app.mode.as_str(),

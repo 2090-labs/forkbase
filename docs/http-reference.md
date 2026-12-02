@@ -58,6 +58,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET (WebSocket) | `/websocket?apikey=&vsn=1.0.0` | A, U, S |
 | GET, POST | `/tables` | S |
 | DELETE | `/tables/{schema.table}` | S |
+| GET | `/inspect` | S |
 
 ## `/storage/v1`
 
@@ -135,8 +136,18 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 
 | Method | Path | Key |
 |---|---|---|
-| GET | `/project`, `/tables`, `/logs`, `/stats?range=1h\|24h\|7d` | S |
-| POST | `/sql` | S |
+| GET | `/project`, `/tables`, `/logs`, `/stats?range=1h\|24h\|7d`, `/me` | S, T |
+| POST | `/sql` | S, T admin |
+| GET | `/database?schema=`, `/connection`, `/backups` | S, T |
+| POST | `/backups`, `/backups/checkpoints`, `/backups/restore` (chronos mode) | S, T admin |
+| GET | `/backups/dump` (postgres mode) | S, T admin |
+| GET, POST | `/members` | S, T admin |
+| PATCH, DELETE | `/members/{id}` | S, T admin |
+| POST | `/members/{id}/key` | S, T admin |
+| GET | `/audit?limit=&before=&actor=` | S, T |
+
+T is a [team member's key](dashboard.md#team) (`fbtm_`): viewers read, operators also decide runs and jobs, admins do
+everything S does.
 
 ## Errors
 
