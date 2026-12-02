@@ -20,6 +20,7 @@ pub mod store;
 
 pub use error::{Fail, Res};
 pub use keys::ApiKeys;
+pub use routes::{check_password, dummy_hash, hash_password};
 
 use axum::Router;
 use axum::extract::{Request, State};

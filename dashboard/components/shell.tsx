@@ -37,7 +37,14 @@ export function Gate({ children }: { children: ReactNode }) {
       return true;
     } catch (e) {
       const err = e as ApiError;
-      setError(err.status === 401 || err.status === 403 ? "That is neither this server's service_role key nor a member key." : err.message);
+      const k = key ?? getKey() ?? "";
+      setError(
+        err.status === 401 || err.status === 403
+          ? k.startsWith("fbts_")
+            ? "Your sign-in has ended. Sign in again."
+            : "That is neither this server's service_role key nor a member key."
+          : err.message,
+      );
       setState("out");
       return false;
     }
@@ -53,6 +60,8 @@ export function Gate({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, [state, load]);
   const signOut = useCallback(() => {
+    // a password sign-in ends on the server too
+    if (getKey()?.startsWith("fbts_")) void api("/platform/v1/logout", { method: "POST" }).catch(() => {});
     setKey(null);
     setProject(null);
     setState("out");
@@ -77,10 +86,17 @@ export function Gate({ children }: { children: ReactNode }) {
 
 function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, remember: boolean, base: string | null) => Promise<void> }) {
   const [k, setK] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [other, setOther] = useState(false);
   const [base, setBase] = useState("");
+  // "password" once the server says someone has one; the key form otherwise, or when asked for
+  const [mode, setMode] = useState<"checking" | "password" | "key">("checking");
+  const [hasPassword, setHasPassword] = useState(false);
+  const [own, setOwn] = useState<string | null>(null);
+  const server = other && base.trim() ? base.trim() : null;
   useEffect(() => {
     document.title = "Sign in · Forkbase";
     const b = localStorage.getItem("fb.api");
@@ -89,16 +105,52 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
       setBase(b);
     }
   }, []);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(async () => {
+      try {
+        const r = await fetch((server || window.location.origin).replace(/\/+$/, "") + "/platform/v1/login");
+        const v = r.ok ? await r.json() : { password: false };
+        if (!live) return;
+        setHasPassword(!!v.password);
+        setMode((m) => (m === "checking" ? (v.password ? "password" : "key") : m));
+      } catch {
+        if (live) setMode((m) => (m === "checking" ? "key" : m));
+      }
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [server]);
+  const shown = own ?? error;
   return (
     <main className="signin split">
       <section className="si-main">
       <Lockup size={26} />
       <form
         className="box"
+        aria-busy={mode === "checking"}
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
-          await onKey(k.trim(), remember, other && base.trim() ? base.trim() : null);
+          setOwn(null);
+          if (mode === "password") {
+            setApiBase(server);
+            try {
+              const r = await api<{ token: string }>("/platform/v1/login", {
+                method: "POST",
+                key: "",
+                body: { email: email.trim(), password, remember },
+              });
+              setPassword("");
+              await onKey(r.token, remember, server);
+            } catch (err) {
+              setOwn((err as ApiError).status === 400 ? "Wrong email or password." : (err as ApiError).message);
+            }
+          } else {
+            await onKey(k.trim(), remember, server);
+          }
           setBusy(false);
         }}
       >
@@ -106,16 +158,38 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           <h1>
             Sign in to <span className="g">Forkbase.</span>
           </h1>
-          <p>
-            Paste your member key (<code className="inline">fbtm_…</code>, from an admin), or this server&apos;s <code className="inline">service_role</code> key. It stays in this browser tab.
-          </p>
+          {mode === "password" ? (
+            <p>With the email and password you chose when you set up Forkbase, or the ones an admin gave you.</p>
+          ) : (
+            <p>
+              Paste your member key (<code className="inline">fbtm_…</code>, from an admin), or this server&apos;s <code className="inline">service_role</code> key. It stays in this browser tab.
+            </p>
+          )}
         </div>
-        <pre className="code" tabIndex={0}><span className="cm"># on the server</span>{"\nforkbase keys"}</pre>
-        <label className="fl">
-          <span>Member key or service role key</span>
-          <input className="in mono" name="key" autoComplete="off" spellCheck={false} value={k} onChange={(e) => setK(e.target.value)} placeholder="fbtm_… or eyJhbGciOi…" required autoFocus />
-          {error && <small className="err" role="alert">{error}</small>}
-        </label>
+        {mode === "password" ? (
+          <>
+            <label className="fl">
+              <span>Email</span>
+              <input className="in" type="email" name="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" required autoFocus />
+            </label>
+            <label className="fl">
+              <span>Password</span>
+              <input className="in" type="password" name="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required aria-describedby={shown ? "si-err" : undefined} />
+              {shown && <small className="err" id="si-err" role="alert">{shown}</small>}
+            </label>
+          </>
+        ) : (
+          <>
+            {!hasPassword && mode === "key" && (
+              <pre className="code" tabIndex={0}><span className="cm"># on the server: sign in with an email next time</span>{"\nforkbase owner --email you@company.com"}</pre>
+            )}
+            <label className="fl">
+              <span>Member key or service role key</span>
+              <input className="in mono" name="key" autoComplete="off" spellCheck={false} value={k} onChange={(e) => setK(e.target.value)} placeholder="fbtm_… or eyJhbGciOi…" required autoFocus />
+              {shown && <small className="err" role="alert">{shown}</small>}
+            </label>
+          </>
+        )}
         {other && (
           <label className="fl">
             <span>Server URL</span>
@@ -131,9 +205,27 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
             {other ? "This server" : "Another server"}
           </Btn>
         </div>
-        <Btn type="submit" kind="primary" disabled={busy || !k.trim()} style={{ height: 32, justifyContent: "center" }}>
+        <Btn
+          type="submit"
+          kind="primary"
+          disabled={busy || mode === "checking" || (mode === "password" ? !email.trim() || !password : !k.trim())}
+          style={{ height: 32, justifyContent: "center" }}
+        >
           {busy ? "Checking…" : "Sign in"}
         </Btn>
+        {hasPassword && (
+          <Btn
+            kind="ghost"
+            small
+            style={{ justifyContent: "center" }}
+            onClick={() => {
+              setOwn(null);
+              setMode(mode === "password" ? "key" : "password");
+            }}
+          >
+            {mode === "password" ? "Use a key instead" : "Use email and password"}
+          </Btn>
+        )}
       </form>
       <p className="si-foot">Built on the Chronos engine</p>
       </section>
