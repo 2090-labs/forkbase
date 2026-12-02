@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-02)
 
 - **Run ledger**: every step of every agent run (its SQL, tool calls, proposal, the policy's decision, approvals,
   undo, its jobs' attempts) at `GET /agents/v1/runs/{id}/ledger`, as JSON or JSON lines, a page at a time. The
@@ -11,6 +11,12 @@
 - **Docker**: images carry Node 22, so TypeScript and JavaScript jobs run in the container. `deploy/Dockerfile.release`
   builds the multi-arch image from the signed release tarballs.
 - **Example**: `examples/claims`, an insurance claims desk with two agents and two policies, on `docker compose up`.
+- **Dashboard, daily use**: the table editor takes several filters (kept in the URL), inline edits, CSV and JSON
+  export and foreign-key links; approvals show the run's diff beside the policy's reasons; policies are editable as
+  TOML (`PUT/DELETE /agents/v1/policies/{name}`, with a dry-run check); a logs explorer; overview charts.
+- **Dashboard, operations**: team members with viewer, operator and admin roles and an audit log; database objects
+  (functions, triggers, indexes, extensions); connection details; backups, checkpoints and restore; a realtime
+  inspector; live job logs.
 
 ## 0.1.0 (2026-12-02)
 
