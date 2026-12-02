@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "FSL-1.1-ALv2"
 publish = false
-repository = "https://github.com/Abhishekxdg/forkbase"
+repository = "https://github.com/2090-labs/forkbase"
 
 [workspace.dependencies]
 fb-core = { path = "crates/fb-core" }

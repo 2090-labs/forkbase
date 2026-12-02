@@ -1,6 +1,6 @@
 # Forkbase with the Chronos engine beside it (chronos mode runs it; postgres mode will use it for agent worlds).
 #
-#   docker build -f deploy/Dockerfile --build-arg ENGINE_VERSION=0.9.1 -t forkbase .
+#   docker build -f deploy/Dockerfile --build-arg ENGINE_VERSION=0.9.2 -t forkbase .
 #
 # The engine comes from its signed GitHub release; its checksum is checked against the release's SHA256SUMS.
 
@@ -18,7 +18,7 @@ COPY --from=dashboard /src/dashboard/out dashboard/out
 RUN cargo build --profile dist --locked -p forkbase && cp target/dist/forkbase /forkbase
 
 FROM debian:bookworm-slim AS engine
-ARG ENGINE_VERSION=0.9.1
+ARG ENGINE_VERSION=0.9.2
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
