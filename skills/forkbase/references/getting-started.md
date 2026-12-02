@@ -18,6 +18,9 @@ curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/instal
 ```
 
 `FORKBASE_ENGINE=1` also installs the engine. Without it you get Forkbase alone: everything works except agents.
+In a terminal the installer then offers to set up a project: it asks for a folder, the database, and your dashboard
+sign-in (an email and a password), starts Forkbase and opens the dashboard. It also asks whether to share that email
+with the Forkbase team; it sends nothing unless you say yes, and never the password.
 
 **With Docker**: see [Self-hosting](self-hosting.md).
 
@@ -70,7 +73,9 @@ forkbase keys      # {"anon": "...", "service_role": "..."}
   signed-in people do.
 - **service_role** bypasses row-level security. Keep it on your servers. Never ship it to a browser.
 
-Open **http://127.0.0.1:8000/dashboard/** and sign in with the service_role key.
+Open **http://127.0.0.1:8000/dashboard/** and sign in with the email and password you gave the installer. Without
+one, make it now (`forkbase owner --email you@company.com`, then type the password), or sign in with the
+service_role key.
 
 ## 4. Make a table
 
