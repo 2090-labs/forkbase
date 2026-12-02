@@ -694,6 +694,7 @@ dependencies = [
  "fb-core",
  "fb-db",
  "fb-engine",
+ "fb-observe",
  "hex",
  "hmac 0.12.1",
  "reqwest",
@@ -787,6 +788,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fb-observe"
+version = "0.1.0"
+dependencies = [
+ "fb-core",
+ "fb-db",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "fb-realtime"
 version = "0.1.0"
 dependencies = [
@@ -872,6 +888,7 @@ dependencies = [
  "fb-db",
  "fb-engine",
  "fb-jobs",
+ "fb-observe",
  "fb-realtime",
  "fb-rest",
  "fb-storage",

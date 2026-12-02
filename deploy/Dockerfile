@@ -28,12 +28,14 @@ RUN set -eu; \
     grep " chronos-$t.tar.gz\$" SHA256SUMS | sha256sum -c -; \
     tar -xzf "chronos-$t.tar.gz"; install -m 755 chronos /chronos; mkdir -p /data
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+# Node 22 is in it, so TypeScript and JavaScript jobs run in the container.
+FROM gcr.io/distroless/nodejs22-debian12:nonroot
 COPY --from=build /forkbase /usr/local/bin/forkbase
 COPY --from=engine /chronos /usr/local/bin/chronos
 # The data folder belongs to the image's nonroot user (65532), so a fresh named volume starts writable.
 COPY --from=engine --chown=65532:65532 /data /data
-ENV FORKBASE_DATA=/data FORKBASE_LISTEN=0.0.0.0:8000 FORKBASE_CHRONOS_BIN=/usr/local/bin/chronos
+ENV FORKBASE_DATA=/data FORKBASE_LISTEN=0.0.0.0:8000 FORKBASE_CHRONOS_BIN=/usr/local/bin/chronos \
+    FORKBASE_NODE_BIN=/nodejs/bin/node
 VOLUME /data
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/forkbase"]

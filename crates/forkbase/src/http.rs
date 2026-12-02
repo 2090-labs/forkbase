@@ -102,5 +102,6 @@ async fn metrics(State(app): State<App>) -> impl IntoResponse {
     if let Some(e) = &app.engine {
         gauge("forkbase_engine_up", "1 when the bundled engine answers.", (e.healthy().await as u8).to_string());
     }
+    out.push_str(&app.observe.prometheus());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out)
 }

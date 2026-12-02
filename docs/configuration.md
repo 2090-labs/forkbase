@@ -128,6 +128,19 @@ A provider is on when it has both an id and a secret.
 | `log_bytes` | | `65536` | output kept per attempt (at least 1024) |
 | `keep_days` | | `30` | finished jobs are deleted after this (0: kept) |
 
+## `[observe]`
+
+The [run ledger and OpenTelemetry export](observability.md).
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `retention_days` | `FORKBASE_LEDGER_DAYS` | `30` | ledger entries older than this are deleted, daily (0: kept) |
+| `sql_text_bytes` | | `4000` | SQL text kept per entry; longer is cut and marked |
+| `otlp_endpoint` | `FORKBASE_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT` | | OTLP/HTTP base URL (`/v1/traces`, `/v1/metrics` are added); unset: nothing is exported |
+| `otlp_headers` | `OTEL_EXPORTER_OTLP_HEADERS` (commas) | `[]` | `name=value` headers sent with every export |
+| `service_name` | `OTEL_SERVICE_NAME` | `forkbase` | the exported `service.name` |
+| `metrics_every_s` | | `60` | how often metrics are exported (at least 1) |
+
 ## Other variables
 
 | Variable | |

@@ -17,6 +17,7 @@
 //! Postgres (its `public` tables with a primary key): merges are written back there, in one checked transaction. A
 //! table made later is taken by attaching again, once no run is open (`workspace`).
 
+mod ledger;
 mod notify;
 mod policies;
 mod routes;
@@ -39,7 +40,7 @@ use std::sync::Arc;
 pub const PREFIX: &str = "/agents/v1";
 
 /// Forkbase's own schemas: an agent never changes them, and in chronos mode never reads their values.
-pub const SYSTEM_SCHEMAS: [&str; 6] = ["auth", "storage", "forkbase", "agents", "jobs", "mcp"];
+pub const SYSTEM_SCHEMAS: [&str; 7] = ["auth", "storage", "forkbase", "agents", "jobs", "mcp", "observe"];
 
 /// An error as the API sends it: `{"code", "message", ...}`.
 #[derive(Debug, Clone)]
@@ -161,6 +162,8 @@ struct Inner {
     ws: Option<workspace::Workspace>,
     /// Chronos mode: Forkbase's own tables, which every policy holds for review.
     system_tables: tokio::sync::RwLock<Vec<String>>,
+    /// The run ledger.
+    observe: fb_observe::Observe,
 }
 
 /// What `Agents::new` needs beside the database and auth.
@@ -178,6 +181,8 @@ pub struct Setup {
     pub spec: Option<fb_engine::Spec>,
     /// Postgres mode: the app's database URL, written for the engine to a mode-600 file.
     pub database_url: Option<String>,
+    /// The run ledger, where every step of every run is recorded.
+    pub observe: fb_observe::Observe,
 }
 
 impl Agents {
@@ -211,6 +216,7 @@ impl Agents {
                 external: s.external_url.trim_end_matches('/').to_string(),
                 ws,
                 system_tables: tokio::sync::RwLock::new(vec![]),
+                observe: s.observe,
             }),
         })
     }
@@ -244,6 +250,9 @@ impl Agents {
     }
     pub(crate) fn ws(&self) -> Option<&workspace::Workspace> {
         self.inner.ws.as_ref()
+    }
+    pub fn observe(&self) -> &fb_observe::Observe {
+        &self.inner.observe
     }
 
     /// Readies the engine for agents. Chronos mode: masks Forkbase's own tables from agents, sets how far back
@@ -285,7 +294,7 @@ impl Agents {
         let rows = c
             .query(
                 "select table_schema, table_name, column_name from information_schema.columns \
-                 where table_schema in ('auth', 'storage', 'forkbase', 'agents', 'jobs', 'mcp') order by 1, 2, 3",
+                 where table_schema in ('auth', 'storage', 'forkbase', 'agents', 'jobs', 'mcp', 'observe') order by 1, 2, 3",
                 &[],
             )
             .await
@@ -402,6 +411,17 @@ impl Agents {
     pub async fn stop(&self) {
         if let Some(ws) = self.ws() {
             ws.stop().await;
+        }
+    }
+}
+
+impl Who {
+    /// Who, as the ledger names them: `service`, `agent:<name>`, `run`.
+    pub fn actor(&self) -> String {
+        match self {
+            Who::Service => "service".into(),
+            Who::Agent(a) => format!("agent:{}", a.name),
+            Who::Run(id) => format!("run:{id}"),
         }
     }
 }

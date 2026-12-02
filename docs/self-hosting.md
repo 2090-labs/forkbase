@@ -56,12 +56,22 @@ There is no published image yet: build it from the release you want.
 git clone --branch v0.1.0 https://github.com/2090-labs/forkbase && cd forkbase
 ```
 
-The image holds `forkbase` and the engine, runs as a non-root user, keeps its state in `/data`, and listens on
-`0.0.0.0:8000`.
+The image holds `forkbase`, the engine and Node 22 (so TypeScript and JavaScript [jobs](jobs.md) run in it), runs
+as a non-root user, keeps its state in `/data`, and listens on `0.0.0.0:8000`.
 
 ```bash
 docker build -f deploy/Dockerfile -t forkbase .
 ```
+
+That compiles Forkbase (it wants 8 GB of memory). `deploy/Dockerfile.release` makes the same image from a release's
+signed tarballs instead, in a minute, for both architectures:
+
+```bash
+docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
+  --build-arg VERSION=0.1.0 --build-arg ENGINE_VERSION=0.9.2 -t forkbase:0.1.0 .
+```
+
+Python jobs need `python3` in the image: build `FROM` it, or run jobs on a server that has it (`jobs.enabled`).
 
 Over your own Postgres:
 
@@ -169,5 +179,7 @@ Read the release's notes first: [releases](https://github.com/2090-labs/forkbase
 
 - `GET /health`: 200 when the database (and the engine) answer, 503 otherwise. The body has `status`, `version`,
   `mode`, `uptime_s`, `database` (pool) and `engine`.
-- `GET /metrics`: Prometheus text.
+- `GET /metrics`: Prometheus text, with agent runs' counters and tool durations.
+- Each agent run's steps: `GET /agents/v1/runs/{id}/ledger`, and as OpenTelemetry traces with
+  `FORKBASE_OTLP_ENDPOINT`. See [Observability](observability.md).
 - Logs on stderr; `FORKBASE_LOG=debug` for more.

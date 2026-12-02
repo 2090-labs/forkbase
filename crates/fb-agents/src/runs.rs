@@ -296,11 +296,14 @@ impl Agents {
         let sql = req["sql"].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| Fail::bad("sql is required"))?;
         let params = req["params"].as_array().cloned().unwrap_or_default();
         let token = self.engine_token(&run)?;
-        let v = self
-            .engine()
-            .op("sql", json!({ "sql": sql, "params": params, "branch": run.world }), Some(&token))
-            .await?;
-        Ok(v)
+        let n = params.len();
+        let t = std::time::Instant::now();
+        let v = self.engine().op("sql", json!({ "sql": sql, "params": params, "branch": run.world }), Some(&token)).await;
+        match &v {
+            Ok(v) => self.ledger_sql(id, who, sql, n, t.elapsed(), Ok(v)),
+            Err(e) => self.ledger_sql(id, who, sql, n, t.elapsed(), Err(&e.message)),
+        }
+        Ok(v?)
     }
 
     /// `GET /runs/:id/changes`: what the run's world changes, row by row (`key`, `before`, `after`, `columns`);
@@ -339,6 +342,17 @@ impl Agents {
         if !self.set_status(id, &[status::OPEN], status::MERGING, None, None).await? {
             return Err(Fail::conflict("not_open", format!("run {id} is being decided by another request")));
         }
+        let policy = run.policy.clone().unwrap_or_else(|| self.cfg().default_policy.clone());
+        self.observe().record(
+            id,
+            "run.proposed",
+            true,
+            None,
+            Some(&who.actor()),
+            format!("Proposed its changes to main, under policy {policy}"),
+            json!({ "policy": policy }),
+        );
+        let t = std::time::Instant::now();
         let merged = self.engine().op("merge", json!({ "branch": run.world }), Some(&token)).await;
         if !matches!(&merged, Ok(_)) && !matches!(&merged, Err(e) if e.held()) {
             self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
@@ -376,7 +390,18 @@ impl Agents {
                 self.emit("run.conflict", Some(id), json!({ "run": id, "message": e.message })).await;
                 Err(Fail::conflict(code, e.message.clone()).with(json!({ "conflicts": e.conflicts })))
             }
-            Err(e) => Err(e.into()),
+            Err(e) => {
+                self.observe().record(
+                    id,
+                    "run.propose_failed",
+                    false,
+                    Some(t.elapsed()),
+                    Some(&who.actor()),
+                    format!("The merge failed: {}", e.message),
+                    json!({ "error": e.message, "status": e.status }),
+                );
+                Err(e.into())
+            }
         }
     }
 
@@ -425,6 +450,15 @@ impl Agents {
             Ok(v) => v,
             Err(e) => {
                 self.set_status(id, &[status::MERGING], status::HELD, None, None).await?;
+                self.observe().record(
+                    id,
+                    "run.approve_refused",
+                    false,
+                    None,
+                    Some(by),
+                    format!("Approval by {by} refused: {}", e.message),
+                    json!({ "by": by, "error": e.message }),
+                );
                 if e.status == 409 || e.code.as_deref() == Some("55000") {
                     return Err(Fail::conflict("changed", e.message.clone()).with(json!({ "conflicts": e.conflicts })));
                 }

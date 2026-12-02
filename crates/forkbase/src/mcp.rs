@@ -154,10 +154,27 @@ async fn one(app: &App, who: &Granted, m: Value) -> Option<Value> {
             if !tools(who).iter().any(|t| t["name"] == name) {
                 return Some(rpc_error(id, -32602, &format!("no tool {name}")));
             }
-            let (ok, value) = match call(app, who, name, &args).await {
+            let t = std::time::Instant::now();
+            // what the tool records in a run's ledger is marked as coming through MCP
+            let (ok, value) = match fb_observe::via("mcp", call(app, who, name, &args)).await {
                 Ok(v) => (true, v),
                 Err(e) => (false, e),
             };
+            // reads of a run record nothing themselves: the ledger notes them as tool calls
+            if ok
+                && matches!(name, "run_changes" | "get_run")
+                && let (Some(run), Some(agents)) = (args["run"].as_str(), app.agents.as_ref())
+            {
+                agents.observe().record(
+                    run,
+                    "tool",
+                    ok,
+                    Some(t.elapsed()),
+                    Some(&format!("agent:{}", who.agent)),
+                    format!("{name} over MCP"),
+                    json!({ "tool": name, "via": "mcp" }),
+                );
+            }
             let text = if ok { serde_json::to_string_pretty(&value).unwrap_or_default() } else { value["message"].as_str().unwrap_or("failed").to_string() };
             let mut result = json!({ "content": [{ "type": "text", "text": text }], "isError": !ok });
             if ok && value.is_object() {

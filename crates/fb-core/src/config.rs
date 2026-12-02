@@ -414,6 +414,38 @@ impl Default for Jobs {
     }
 }
 
+/// Observability: the run ledger (`observe.ledger`, every step of every agent run) and OpenTelemetry export.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Observe {
+    /// Ledger entries are deleted after this many days (0: kept).
+    pub retention_days: u64,
+    /// How much of each SQL statement an agent runs is kept in the ledger, in bytes (0: none, only its length).
+    pub sql_text_bytes: usize,
+    /// Where OpenTelemetry traces and metrics go: an OTLP/HTTP endpoint such as `http://127.0.0.1:4318`
+    /// (`/v1/traces` and `/v1/metrics` are added). Unset: nothing is exported. `OTEL_EXPORTER_OTLP_ENDPOINT` sets it too.
+    pub otlp_endpoint: Option<String>,
+    /// Headers sent with every export, `name=value` each (an API key, say). `OTEL_EXPORTER_OTLP_HEADERS` sets them too.
+    pub otlp_headers: Vec<Secret>,
+    /// `service.name` on what is exported. `OTEL_SERVICE_NAME` sets it too.
+    pub service_name: String,
+    /// How often metrics are exported, in seconds.
+    pub metrics_every_s: u64,
+}
+
+impl Default for Observe {
+    fn default() -> Self {
+        Observe {
+            retention_days: 30,
+            sql_text_bytes: 4000,
+            otlp_endpoint: None,
+            otlp_headers: vec![],
+            service_name: "forkbase".into(),
+            metrics_every_s: 60,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -427,6 +459,7 @@ struct File {
     storage: Storage,
     agents: Agents,
     jobs: Jobs,
+    observe: Observe,
 }
 
 impl Default for File {
@@ -442,6 +475,7 @@ impl Default for File {
             storage: Storage::default(),
             agents: Agents::default(),
             jobs: Jobs::default(),
+            observe: Observe::default(),
         }
     }
 }
@@ -478,6 +512,7 @@ pub struct Config {
     /// `[agents]` (`policies` absolute).
     pub agents: Agents,
     pub jobs: Jobs,
+    pub observe: Observe,
 }
 
 impl Config {
@@ -507,6 +542,7 @@ impl Config {
             None => File::default(),
         };
         let mut url_file = None;
+        let mut otlp_endpoint: Option<String> = None;
         for (k, v) in env {
             match k.as_str() {
                 "FORKBASE_DATA" => f.data = PathBuf::from(v),
@@ -583,9 +619,29 @@ impl Config {
                 }
                 "FORKBASE_NODE_BIN" => f.jobs.node_bin = Some(PathBuf::from(v)),
                 "FORKBASE_PYTHON_BIN" => f.jobs.python_bin = Some(PathBuf::from(v)),
+                "FORKBASE_LEDGER_DAYS" => {
+                    f.observe.retention_days =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of days")))?
+                }
+                "FORKBASE_OTLP_ENDPOINT" | "OTEL_EXPORTER_OTLP_ENDPOINT" => {
+                    // FORKBASE_OTLP_ENDPOINT wins over the standard variable when both are set
+                    if k == "FORKBASE_OTLP_ENDPOINT" || otlp_endpoint.is_none() {
+                        otlp_endpoint = Some(v);
+                    }
+                }
+                "OTEL_EXPORTER_OTLP_HEADERS" => {
+                    f.observe.otlp_headers = list(&v).into_iter().map(Secret).collect();
+                }
+                "OTEL_SERVICE_NAME" => f.observe.service_name = v,
                 _ => {}
             }
         }
+        if let Some(e) = otlp_endpoint {
+            f.observe.otlp_endpoint = Some(e);
+        }
+        let mut observe = f.observe;
+        observe.otlp_endpoint =
+            observe.otlp_endpoint.take().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
         if let Some(file) = url_file {
             let url = std::fs::read_to_string(&file).map_err(|e| ConfigError::Read(file.clone(), e))?;
             f.database.url = Some(url.trim().to_string());
@@ -614,6 +670,7 @@ impl Config {
         let cfg = Config {
             agents,
             jobs: f.jobs,
+            observe,
             listen,
             mode: f.database.mode,
             database_url: f.database.url.filter(|u| !u.trim().is_empty()),
@@ -649,7 +706,7 @@ impl Config {
         if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
             return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
         }
-        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "forkbase" | "agents" | "jobs" | "mcp" | "pg_catalog" | "information_schema")) {
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "forkbase" | "agents" | "jobs" | "mcp" | "observe" | "pg_catalog" | "information_schema")) {
             return Err(ConfigError::Invalid("rest.schemas: Forkbase's own and the system's schemas are not served".into()));
         }
         if self.rest.max_rows == 0 {
@@ -701,6 +758,16 @@ impl Config {
         };
         if let Some(u) = &a.external_url {
             web("auth.external_url", u)?;
+        }
+        let o = &self.observe;
+        if let Some(u) = &o.otlp_endpoint {
+            web("observe.otlp_endpoint", u)?;
+        }
+        if o.otlp_headers.iter().any(|h| !h.as_str().split_once('=').is_some_and(|(k, _)| !k.trim().is_empty())) {
+            return Err(ConfigError::Invalid("observe.otlp_headers: name=value each".into()));
+        }
+        if o.service_name.trim().is_empty() || o.metrics_every_s == 0 {
+            return Err(ConfigError::Invalid("observe: service_name not empty, metrics_every_s at least 1".into()));
         }
         if let Some(s) = &a.site_url {
             web("auth.site_url", s)?;
@@ -759,7 +826,10 @@ impl Config {
              # slack_webhook_url: set FORKBASE_SLACK_WEBHOOK_URL\n\n\
              [jobs]\nenabled = true\nworkers = 4\n# node_bin = \"/usr/local/bin/node\"   # default: node on PATH\n\
              # python_bin = \"/usr/bin/python3\"   # default: python3 on PATH\n\
-             timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n"
+             timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n\n\
+             [observe]\nretention_days = 30   # the run ledger\nsql_text_bytes = 4000\n\
+             # otlp_endpoint = \"http://127.0.0.1:4318\"   # or OTEL_EXPORTER_OTLP_ENDPOINT; headers: OTEL_EXPORTER_OTLP_HEADERS\n\
+             service_name = \"forkbase\"\nmetrics_every_s = 60\n"
         )
     }
 }

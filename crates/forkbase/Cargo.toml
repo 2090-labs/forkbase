@@ -32,6 +32,7 @@ fb-rest.workspace = true
 fb-core.workspace = true
 fb-db.workspace = true
 fb-engine.workspace = true
+fb-observe.workspace = true
 clap.workspace = true
 reqwest.workspace = true
 serde.workspace = true

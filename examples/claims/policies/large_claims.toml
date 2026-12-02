@@ -1,0 +1,5 @@
+# Large claims: every decision waits for a person.
+tables = ["claims"]
+review_tables = ["claims"]
+max_rows = 1
+max_deletes = 0

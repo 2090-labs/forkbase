@@ -7,8 +7,8 @@ agents, an auto REST API, storage, realtime, an agent runtime with schedules and
 has: **every agent run works on its own fork of the data, policy decides what merges, people review the rest, and any
 agent's change can be undone row by row.** It runs on a Postgres you already have, or on the Chronos engine.
 
-> Status: **M7**. Everything below works: both database modes, auth, REST, realtime, storage, agents, the dashboard,
-> jobs, MCP with OAuth and the SDKs. The release comes in M8 (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> Status: **M8**. Everything below works: both database modes, auth, REST, realtime, storage, agents, the dashboard,
+> jobs, MCP with OAuth, the SDKs, and each run's ledger with OpenTelemetry export (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 **Docs:** [docs/](docs/README.md), starting with [Getting started](docs/getting-started.md). For language models:
 [llms.txt](llms.txt) and [docs/llms-full.txt](docs/llms-full.txt) (also served by every server at `/llms.txt` and
@@ -346,6 +346,24 @@ claude mcp add --transport http forkbase https://api.example.com/mcp
 - **The skills:** `curl -fsSL <forkbase>/skills/install.sh | sh` puts the whole manual into `.claude/skills` as three
   skills (`skills/` in this repo): `forkbase` (every doc and recipe), `forkbase-agent` (the run, propose, held flow)
   and `forkbase-setup`. See [docs/skills.md](docs/skills.md).
+
+## Observability
+
+Every agent run keeps a **ledger**: each SQL statement and tool call it made, its proposal, the policy's decision, who
+approved it, an undo. `GET /agents/v1/runs/{id}/ledger` (or `?format=jsonl`), and the dashboard's run sheet as a
+timeline.
+
+- **OpenTelemetry:** `FORKBASE_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) sends one trace per run, the run as
+  `invoke_agent <agent>` and each statement as `execute_tool run_sql`, under the GenAI semantic conventions, plus
+  metrics. OTLP/HTTP JSON, so any collector takes it.
+- **`/metrics`** adds `forkbase_ledger_entries_total`, `forkbase_runs_total{outcome}` and
+  `forkbase_agent_tool_duration_seconds`.
+- Kept `observe.retention_days` (30). See [docs/observability.md](docs/observability.md).
+
+## Example: a claims desk
+
+[examples/claims](examples/claims) is an insurance app on Forkbase: claims under $1,000 are decided by one agent and
+land on their own; larger ones are decided by another and wait for a person. `docker compose up` in that folder.
 
 ## SDKs
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Run ledger**: every step of every agent run (its SQL, tool calls, proposal, the policy's decision, approvals,
+  undo, its jobs' attempts) at `GET /agents/v1/runs/{id}/ledger`, as JSON or JSON lines, a page at a time. The
+  dashboard's run sheet shows it as a timeline. Kept `observe.retention_days` (30).
+- **OpenTelemetry**: with `FORKBASE_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`, one trace per run (`invoke_agent`,
+  `execute_tool run_sql`, GenAI semantic conventions) and metrics, over OTLP/HTTP JSON.
+- **Metrics**: `/metrics` adds ledger, run-outcome and tool-duration series.
+- **Docker**: images carry Node 22, so TypeScript and JavaScript jobs run in the container. `deploy/Dockerfile.release`
+  builds the multi-arch image from the signed release tarballs.
+- **Example**: `examples/claims`, an insurance claims desk with two agents and two policies, on `docker compose up`.
+
 ## 0.1.0 (2026-12-02)
 
 The first release. Forkbase is a self-hosted backend for apps where AI agents write data: what Supabase gives you,
