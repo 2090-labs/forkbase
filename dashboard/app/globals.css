@@ -610,3 +610,43 @@ fieldset.fl>legend{padding:0;margin-bottom:var(--space-2);font-size:var(--text-x
 .grid-prev{max-height:240px;border:1px solid var(--border);border-radius:var(--radius-md)}
 .grid-prev td.null{color:var(--fg-muted)}
 pre.json{white-space:pre-wrap;word-break:break-word}
+
+/* ---- schema diagram ---- */
+.diagram{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg);background-image:radial-gradient(var(--border) 1px,transparent 1px);background-size:16px 16px;overflow:auto;max-height:calc(100vh - 260px)}
+.diagram svg{display:block}
+.dg-card{fill:var(--bg-surface-100);stroke:var(--border-strong);stroke-width:1}
+.dg-box.on .dg-card{stroke:var(--brand);stroke-width:1.5}
+.dg-rule{stroke:var(--border);stroke-width:1}
+.dg-name{display:flex;align-items:center;height:100%;padding:0 12px;font-family:var(--font-mono);font-size:12px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dg-name:hover{color:var(--brand)}
+.dg-col{font-family:var(--font-mono);font-size:11px;fill:var(--fg-light)}
+.dg-col.pk{fill:var(--fg);font-weight:600}
+.dg-col.more{fill:var(--fg-lighter);font-style:italic}
+.dg-type{font-family:var(--font-mono);font-size:10px;fill:var(--fg-lighter)}
+.dg-edge{fill:none;stroke:var(--fg-lighter);stroke-width:1.25;opacity:.55;transition:stroke .15s var(--ease),opacity .15s var(--ease)}
+.dg-edge.on{stroke:var(--brand);opacity:1;stroke-width:2}
+.dg-arrow{fill:var(--fg-lighter)}
+
+/* ---- team ---- */
+.role-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--space-3)}
+.role-grid .panel p{margin:0;font-size:var(--text-xs)}
+tr.muted td{opacity:.6}
+
+/* ---- job logs and step timeline ---- */
+.log-tail{position:relative}
+.log-live{position:absolute;top:8px;right:12px;display:inline-flex;align-items:center;gap:6px;font-size:var(--text-2xs);color:var(--success);text-transform:uppercase;letter-spacing:.04em;z-index:1}
+.log-live .dot{--c:var(--success);border-radius:var(--radius-full);animation:pulse 1.4s var(--ease) infinite}
+@keyframes pulse{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.log-live .dot{animation:none}}
+.timeline,.timeline ol{list-style:none;margin:0;padding:0}
+.tl-group{display:flex;flex-direction:column;gap:var(--space-2)}
+.tl-group+.tl-group{margin-top:var(--space-4)}
+.tl-head{display:flex;align-items:center;gap:var(--space-2)}
+.tl-group>ol{border-left:1px solid var(--border-strong);margin-left:5px;padding-left:var(--space-4);display:flex;flex-direction:column;gap:var(--space-2)}
+.tl-step{position:relative}
+.tl-dot{position:absolute;left:calc(-1 * var(--space-4) - 5px);top:9px;width:9px;height:9px;border-radius:var(--radius-full);background:var(--bg);border:2px solid var(--brand)}
+.tl-step summary{display:flex;align-items:center;gap:var(--space-2);cursor:pointer;padding:4px 0;list-style:none}
+.tl-step summary::-webkit-details-marker{display:none}
+.tl-step summary .sp{flex:1}
+.tl-step summary:hover .mono{color:var(--brand)}
+.tl-step details[open] pre{margin-top:var(--space-2)}

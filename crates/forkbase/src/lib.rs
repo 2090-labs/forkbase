@@ -14,6 +14,8 @@ pub mod mcp;
 pub mod oauth;
 pub mod skills;
 pub mod studio;
+pub mod team;
+pub mod ops;
 
 use fb_auth::{ApiKeys, Auth};
 use fb_core::{Config, DbMode, Secrets};
@@ -43,6 +45,14 @@ pub struct App {
     pub oauth_secret: String,
     /// The last requests answered, for the dashboard's logs.
     pub requests: std::sync::Arc<studio::Requests>,
+    /// Dashboard members looked up recently (see `team`).
+    pub team: std::sync::Arc<team::Team>,
+    /// The data folder: backups go in its `backups/`.
+    pub data: std::path::PathBuf,
+    /// postgres mode: the database URL, for `pg_dump` (its password is never shown).
+    pub(crate) database_url: Option<String>,
+    /// Where apps reach the database, as the dashboard shows it (no secrets).
+    pub connection: serde_json::Value,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -235,6 +245,10 @@ async fn bring_up(
         external: auth_cfg.external_url.clone().unwrap_or_default().trim_end_matches('/').to_string(),
         oauth_secret: secrets.jwt_secret.clone(),
         requests: Default::default(),
+        team: Default::default(),
+        data: cfg.data.clone(),
+        database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
+        connection: ops::connection(cfg, url, addr),
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());

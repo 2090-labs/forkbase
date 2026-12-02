@@ -63,7 +63,7 @@ function ApiKeys() {
       <div className="panel">
         <div className="gap2"><h2>service_role</h2><Pill tone="bad-p">secret</Pill></div>
         <p>For your servers and this dashboard. Bypasses row level security and manages users, buckets and agents.</p>
-        <Secret value={project.keys.service_role} label="the service_role key" />
+        {project.keys.service_role ? <Secret value={project.keys.service_role} label="the service_role key" /> : <span className="muted">Admins only: ask an admin, or read it on the server with <code className="inline">forkbase keys</code>.</span>}
       </div>
       <Callout title="Leaked a key?">Rotate the signing key, then retire the old one: every key and session it signed stops working.</Callout>
     </>

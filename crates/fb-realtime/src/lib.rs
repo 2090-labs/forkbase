@@ -83,6 +83,28 @@ struct Inner {
     /// The tables with the trigger, as `(schema, table)`.
     enabled: RwLock<BTreeSet<(String, String)>>,
     next_socket: std::sync::atomic::AtomicU64,
+    /// The sockets open on this server, for the inspector.
+    sockets: std::sync::Mutex<HashMap<u64, SocketInfo>>,
+    /// The last `RECENT` changes heard and broadcasts sent: what and where, never the rows or payloads.
+    recent: std::sync::Mutex<std::collections::VecDeque<Value>>,
+    /// Changes heard since start.
+    heard: std::sync::atomic::AtomicU64,
+}
+
+/// How many recent messages the inspector keeps.
+const RECENT: usize = 200;
+
+/// An open socket, as the inspector shows it.
+pub(crate) struct SocketInfo {
+    role: &'static str,
+    user: Option<String>,
+    since: i64,
+    topics: Vec<Value>,
+    sent: Arc<std::sync::atomic::AtomicU64>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 impl Realtime {
@@ -95,6 +117,9 @@ impl Realtime {
                 shouts: broadcast::channel(1024).0,
                 enabled: RwLock::new(BTreeSet::new()),
                 next_socket: std::sync::atomic::AtomicU64::new(1),
+                sockets: Default::default(),
+                recent: Default::default(),
+                heard: Default::default(),
             }),
         }
     }
@@ -128,6 +153,9 @@ impl Realtime {
                 wait = Duration::from_secs(1);
                 match Change::parse(&n.payload) {
                     Some(c) => {
+                        self.inner.heard.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.note(json!({ "at": now_ms(), "kind": "change", "table": format!("{}.{}", c.schema, c.table),
+                                          "op": c.op, "too_big": c.too_big }));
                         let _ = self.inner.changes.send(Arc::new(c));
                     }
                     None => tracing::warn!("realtime: a change that doesn't read: {}", n.payload),
@@ -221,6 +249,7 @@ impl Realtime {
         Router::new()
             .route(&format!("{PREFIX}/websocket"), get(upgrade))
             .route(&format!("{PREFIX}/tables"), get(list).post(add))
+            .route(&format!("{PREFIX}/inspect"), get(inspect))
             .route(&format!("{PREFIX}/tables/{{name}}"), delete(remove))
             .with_state(self.clone())
             .layer(axum::middleware::from_fn_with_state(self.inner.rest.auth().clone(), fb_auth::cors))
@@ -239,7 +268,70 @@ impl Realtime {
     }
 
     pub(crate) fn shout(&self, s: Shout) {
+        self.note(json!({ "at": now_ms(), "kind": "broadcast", "topic": s.topic, "event": s.payload["event"],
+                          "bytes": s.payload.to_string().len() }));
         let _ = self.inner.shouts.send(Arc::new(s));
+    }
+
+    fn note(&self, v: Value) {
+        let mut r = self.inner.recent.lock().unwrap();
+        if r.len() >= RECENT {
+            r.pop_back();
+        }
+        r.push_front(v);
+    }
+
+    /// A socket opened: the counter of messages sent to it.
+    pub(crate) fn opened(&self, id: u64, c: &Caller) -> Arc<std::sync::atomic::AtomicU64> {
+        let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let user = c.claims["email"].as_str().or(c.claims["sub"].as_str()).map(String::from);
+        let info = SocketInfo { role: c.role.as_str(), user, since: now_ms(), topics: vec![], sent: sent.clone() };
+        self.inner.sockets.lock().unwrap().insert(id, info);
+        sent
+    }
+
+    /// A socket's topics now: `[{name, role, user, listens}]`.
+    pub(crate) fn set_topics(&self, id: u64, topics: Vec<Value>) {
+        if let Some(s) = self.inner.sockets.lock().unwrap().get_mut(&id) {
+            s.topics = topics;
+        }
+    }
+
+    pub(crate) fn closed(&self, id: u64) {
+        self.inner.sockets.lock().unwrap().remove(&id);
+    }
+
+    /// What the dashboard's realtime inspector shows: this server's sockets and their topics, the tables that send
+    /// changes, and the last messages (where they went, not what they said).
+    pub async fn inspect(&self) -> Res<Value> {
+        self.refresh().await?;
+        let sockets: Vec<Value> = {
+            let s = self.inner.sockets.lock().unwrap();
+            let mut v: Vec<Value> = s
+                .iter()
+                .map(|(id, i)| {
+                    json!({ "id": id, "role": i.role, "user": i.user, "since": i.since, "topics": i.topics,
+                            "sent": i.sent.load(std::sync::atomic::Ordering::Relaxed) })
+                })
+                .collect();
+            v.sort_by_key(|x| x["since"].as_i64());
+            v
+        };
+        let mut channels: std::collections::BTreeMap<String, u64> = Default::default();
+        for s in &sockets {
+            for t in s["topics"].as_array().into_iter().flatten() {
+                *channels.entry(t["name"].as_str().unwrap_or_default().to_string()).or_default() += 1;
+            }
+        }
+        let tables: Vec<String> = self.inner.enabled.read().await.iter().map(|(s, t)| format!("{s}.{t}")).collect();
+        let recent: Vec<Value> = self.inner.recent.lock().unwrap().iter().cloned().collect();
+        Ok(json!({
+            "sockets": sockets,
+            "channels": channels.into_iter().map(|(n, c)| json!({ "name": n, "sockets": c })).collect::<Vec<_>>(),
+            "tables": tables,
+            "recent": recent,
+            "heard": self.inner.heard.load(std::sync::atomic::Ordering::Relaxed),
+        }))
     }
 
     /// Who `apikey` (and an access token, if any) is.
@@ -287,6 +379,11 @@ async fn list(State(rt): State<Realtime>, h: HeaderMap) -> Res<Json<Value>> {
     rt.refresh().await?;
     let t: Vec<String> = rt.inner.enabled.read().await.iter().map(|(s, t)| format!("{s}.{t}")).collect();
     Ok(Json(json!({ "tables": t })))
+}
+
+async fn inspect(State(rt): State<Realtime>, h: HeaderMap) -> Res<Json<Value>> {
+    service(&rt, &h).await?;
+    Ok(Json(rt.inspect().await?))
 }
 
 async fn add(State(rt): State<Realtime>, h: HeaderMap, body: axum::body::Bytes) -> Res<Response> {

@@ -153,7 +153,12 @@ are signed with.
 
 - **postgres mode**: back up your Postgres as you do now (it holds your data and Forkbase's state), plus the data
   folder.
-- **chronos mode**: stop Forkbase and copy the data folder, or back up with the engine's tools.
+- **chronos mode**: the dashboard's **Database, Backups** (or `POST /platform/v1/backups`) copies the engine's folder
+  into `<data>/backups/<time>` while it serves; copy that off the server. main also keeps its history: restore it to
+  a checkpoint or a time from the same page. To start from a backup, stop Forkbase, put the backup in place of
+  `<data>/chronos/db`, and start it.
+- **a dump**: in postgres mode, **Database, Backups** downloads a `pg_dump` (custom format, for `pg_restore`); it needs
+  the Postgres client tools on the server (`FORKBASE_PG_DUMP` names the binary).
 - **storage**: the local folder or your S3 bucket.
 
 ## Upgrades

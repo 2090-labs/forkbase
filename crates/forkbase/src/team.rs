@@ -1,0 +1,529 @@
+//! Team access to the dashboard: named people instead of one shared service key, each with a role, and an audit log
+//! of who changed what.
+//!
+//! A member signs in with a personal key (`fbtm_...`, shown once, kept as its SHA-256). `gate` (a middleware around
+//! every route) checks the member's role against the method and path, then lets the request through as the service
+//! key, with the member named in the `x-forkbase-member` header for the routes that record who decided (an approved
+//! run's `decided_by`). That header is always removed from what a client sends, so only `gate` can set it.
+//!
+//! - `viewer` reads everything the dashboard shows, and can try a merge policy against a run;
+//! - `operator` also approves, rejects, undoes and discards agents' runs, and cancels, retries or runs jobs;
+//! - `admin` does everything the service key does, members included.
+//!
+//! The SQL editor, member management, a database dump and the signing keys are for admins. A viewer's or operator's
+//! `/platform/v1/project` leaves out the service key.
+//!
+//! The audit log keeps every change a member makes (allowed or refused), and the service key's changes to members,
+//! backups, policies, auth settings and agents' runs. Members are looked up at most every `CACHE` per key on each
+//! server, so taking a key back reaches every server within that.
+
+use crate::App;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post};
+use axum::{Router, body::Bytes};
+use fb_auth::{Fail, Res, Role as AuthRole};
+use fb_core::MEMBER_HEADER;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const PREFIX: &str = crate::studio::PREFIX;
+/// How long a member looked up stays trusted on this server.
+const CACHE: Duration = Duration::from_secs(5);
+/// A member's `last_seen_at` is written at most this often.
+const SEEN_EVERY: i64 = 60_000;
+pub const KEY_PREFIX: &str = "fbtm_";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Viewer,
+    Operator,
+    Admin,
+}
+
+impl Role {
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "viewer" => Some(Role::Viewer),
+            "operator" => Some(Role::Operator),
+            "admin" => Some(Role::Admin),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Operator => "operator",
+            Role::Admin => "admin",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub id: String,
+    pub email: String,
+    pub role: Role,
+    seen: i64,
+}
+
+/// What this server remembers between requests.
+#[derive(Default)]
+pub struct Team {
+    /// key hash -> the member (None: no such key), and when it was looked up
+    members: Mutex<HashMap<String, (Option<Member>, Instant)>>,
+}
+
+impl Team {
+    fn forget_all(&self) {
+        self.members.lock().unwrap().clear();
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Paths only an admin reaches, whatever the method.
+fn admin_only(path: &str) -> bool {
+    path.starts_with(&format!("{PREFIX}/members"))
+        || path == format!("{PREFIX}/sql")
+        || path == format!("{PREFIX}/backups/dump")
+        || path.starts_with("/auth/v1/admin/keys")
+        || path.starts_with("/mcp")
+}
+
+/// The last segment of `/agents/v1/runs/<id>/<what>` or `/jobs/v1/jobs/<id>/<what>`, when the path is one.
+fn action_on(path: &str, base: &str) -> Option<String> {
+    let rest = path.strip_prefix(base)?;
+    let mut parts = rest.split('/');
+    let (id, what) = (parts.next()?, parts.next()?);
+    (parts.next().is_none() && !id.is_empty()).then(|| what.to_string())
+}
+
+/// Whether `role` may make this request; the reason when not.
+pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
+    if role == Role::Admin {
+        return Ok(());
+    }
+    if admin_only(path) {
+        return Err(format!("{} is for admins; you are a {}", path, role.as_str()));
+    }
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return Ok(());
+    }
+    if *method == Method::POST && path == "/agents/v1/policies/check" {
+        return Ok(());
+    }
+    if role == Role::Operator && *method == Method::POST {
+        let run = action_on(path, "/agents/v1/runs/");
+        if matches!(run.as_deref(), Some("approve" | "reject" | "undo" | "discard")) {
+            return Ok(());
+        }
+        let job = action_on(path, "/jobs/v1/jobs/");
+        if matches!(job.as_deref(), Some("cancel" | "retry")) {
+            return Ok(());
+        }
+        if action_on(path, "/jobs/v1/schedules/").as_deref() == Some("run") {
+            return Ok(());
+        }
+    }
+    Err(match role {
+        Role::Viewer => "viewers only read: ask an admin to make you an operator or admin".to_string(),
+        _ => "operators decide agents' runs and jobs; this change is for admins".to_string(),
+    })
+}
+
+/// The service key's changes that go in the audit log (a member's always do).
+fn audited(path: &str) -> bool {
+    path.starts_with(&format!("{PREFIX}/members"))
+        || path.starts_with(&format!("{PREFIX}/backups"))
+        || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
+        || path.starts_with("/agents/v1/approvals/")
+        || path.starts_with("/auth/v1/admin/settings")
+        || matches!(action_on(path, "/agents/v1/runs/").as_deref(), Some("approve" | "reject" | "undo" | "discard"))
+}
+
+/// What a path is about, for the audit log: the id or name after the collection.
+fn target_of(path: &str) -> Option<String> {
+    for base in ["/agents/v1/runs/", "/jobs/v1/jobs/", "/agents/v1/policies/", &format!("{PREFIX}/members/"), "/rest/v1/"] {
+        if let Some(rest) = path.strip_prefix(base) {
+            let t = rest.split('/').next().unwrap_or("");
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn member_key(h: &HeaderMap) -> Option<String> {
+    let bearer = h
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::trim);
+    let apikey = h.get("apikey").and_then(|v| v.to_str().ok()).map(str::trim);
+    [apikey, bearer].into_iter().flatten().find(|k| k.starts_with(KEY_PREFIX)).map(String::from)
+}
+
+async fn find(app: &App, key: &str) -> Res<Option<Member>> {
+    let hash = fb_core::sha256_hex(key);
+    if let Some((m, at)) = app.team.members.lock().unwrap().get(&hash).cloned()
+        && at.elapsed() < CACHE
+    {
+        return Ok(m);
+    }
+    let c = app.db.conn().await.map_err(|e| Fail::internal(e.to_string()))?;
+    let row = c
+        .query_opt("select id, email, role, last_seen_at from forkbase.members where key_hash = $1 and not disabled", &[&hash])
+        .await
+        .map_err(|e| Fail::internal(e.to_string()))?;
+    let m = row.and_then(|r| {
+        Some(Member { id: r.get(0), email: r.get(1), role: Role::parse(r.get::<_, &str>(2))?, seen: r.get::<_, Option<i64>>(3).unwrap_or(0) })
+    });
+    if let Some(m) = &m
+        && now_ms() - m.seen > SEEN_EVERY
+    {
+        let _ = c.execute("update forkbase.members set last_seen_at = $2 where id = $1", &[&m.id, &now_ms()]).await;
+    }
+    let keep = m.clone().map(|mut m| {
+        m.seen = now_ms();
+        m
+    });
+    let mut cache = app.team.members.lock().unwrap();
+    if cache.len() > 10_000 {
+        cache.clear();
+    }
+    cache.insert(hash, (keep, Instant::now()));
+    Ok(m)
+}
+
+async fn audit(app: &App, actor: &str, role: &str, method: &Method, path: &str, status: u16) {
+    let Ok(c) = app.db.conn().await else { return };
+    let r = c
+        .execute(
+            "insert into forkbase.audit (id, at, actor, role, method, path, status, target) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+            &[&fb_core::id("aud_"), &now_ms(), &actor, &role, &method.as_str(), &path, &(status as i32), &target_of(path)],
+        )
+        .await;
+    if let Err(e) = r {
+        tracing::warn!("audit log: {e}");
+    }
+}
+
+/// Around every route: members' keys checked and swapped for the service key; changes written to the audit log.
+pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response {
+    req.headers_mut().remove(MEMBER_HEADER);
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let writes = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
+    let Some(key) = member_key(req.headers()) else {
+        if !(writes && audited(&path)) {
+            return next.run(req).await;
+        }
+        let approval_link = path.starts_with("/agents/v1/approvals/");
+        let res = next.run(req).await;
+        // these routes take the service key (or an approval link's token): a success means it was that
+        if res.status().is_success() {
+            let actor = if approval_link { "approval link" } else { "service key" };
+            audit(&app, actor, "owner", &method, &path, res.status().as_u16()).await;
+        }
+        return res;
+    };
+    let m = match find(&app, &key).await {
+        Ok(Some(m)) => m,
+        Ok(None) => return Fail::unauthorized("that member key is not valid, or was taken back").into_response(),
+        Err(e) => return e.into_response(),
+    };
+    if let Err(why) = allowed(m.role, &method, &path) {
+        if writes || admin_only(&path) {
+            audit(&app, &m.email, m.role.as_str(), &method, &path, 403).await;
+        }
+        return Fail::new(StatusCode::FORBIDDEN, "role", why).into_response();
+    }
+    let service = match app.auth.keys().api_keys().await {
+        Ok(k) => k.service_role,
+        Err(e) => return e.into_response(),
+    };
+    let h = req.headers_mut();
+    let as_service = HeaderValue::from_str(&service).expect("a JWT is a header value");
+    h.insert("apikey", as_service);
+    h.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {service}")).expect("a JWT is a header value"));
+    let who = json!({ "id": m.id, "email": m.email, "role": m.role.as_str() }).to_string();
+    if let Ok(v) = HeaderValue::from_str(&who) {
+        h.insert(MEMBER_HEADER, v);
+    }
+    let res = next.run(req).await;
+    if writes && res.status().as_u16() < 500 {
+        audit(&app, &m.email, m.role.as_str(), &method, &path, res.status().as_u16()).await;
+    }
+    if m.role != Role::Admin && path == format!("{PREFIX}/project") && res.status().is_success() {
+        return without_service_key(res).await;
+    }
+    res
+}
+
+/// `/platform/v1/project` with the service key left out, for members below admin.
+async fn without_service_key(res: Response) -> Response {
+    let (mut parts, body) = res.into_parts();
+    let Ok(b) = axum::body::to_bytes(body, 1 << 20).await else {
+        return Fail::internal("the project answer was too big").into_response();
+    };
+    let mut v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+    if v["keys"].is_object() {
+        v["keys"]["service_role"] = Value::Null;
+    }
+    let out = serde_json::to_vec(&v).unwrap_or_default();
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(out))
+}
+
+/// Who is calling, as the dashboard shows it: a member, or the service key itself (the owner).
+pub fn me(h: &HeaderMap) -> Value {
+    h.get(MEMBER_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .map(|mut m| {
+            m["kind"] = "member".into();
+            m
+        })
+        .unwrap_or_else(|| json!({ "kind": "service", "role": "owner" }))
+}
+
+// ---- /platform/v1/members, /platform/v1/audit, /platform/v1/me ----
+
+pub fn router(app: App) -> Router {
+    Router::new()
+        .route(&format!("{PREFIX}/me"), get(whoami))
+        .route(&format!("{PREFIX}/members"), get(list).post(add))
+        .route(&format!("{PREFIX}/members/{{id}}"), axum::routing::patch(change).delete(remove))
+        .route(&format!("{PREFIX}/members/{{id}}/key"), post(new_key))
+        .route(&format!("{PREFIX}/audit"), get(log))
+        .with_state(app.clone())
+        .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
+}
+
+async fn service(app: &App, h: &HeaderMap) -> Res<()> {
+    match app.auth.caller(h).await?.role {
+        AuthRole::Service => Ok(()),
+        _ => Err(Fail::forbidden("the dashboard's API needs the service_role key or a member key")),
+    }
+}
+
+fn body(b: &Bytes) -> Res<Value> {
+    if b.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(b).map_err(|e| Fail::bad(format!("the body is not JSON: {e}")))
+}
+
+fn db_err(e: impl std::fmt::Display) -> Fail {
+    Fail::internal(e.to_string())
+}
+
+async fn whoami(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    Ok(Json(me(&h)))
+}
+
+fn show(r: &fb_db::tokio_postgres::Row) -> Value {
+    json!({
+        "id": r.get::<_, String>(0), "email": r.get::<_, String>(1), "name": r.get::<_, Option<String>>(2),
+        "role": r.get::<_, String>(3), "disabled": r.get::<_, bool>(4), "created_by": r.get::<_, String>(5),
+        "created_at": r.get::<_, i64>(6), "last_seen_at": r.get::<_, Option<i64>>(7),
+    })
+}
+const COLS: &str = "id, email, name, role, disabled, created_by, created_at, last_seen_at";
+
+async fn list(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let c = app.db.conn().await.map_err(db_err)?;
+    let rows = c.query(&format!("select {COLS} from forkbase.members order by created_at"), &[]).await.map_err(db_err)?;
+    Ok(Json(json!({ "members": rows.iter().map(show).collect::<Vec<_>>(), "roles": ["viewer", "operator", "admin"] })))
+}
+
+fn actor(h: &HeaderMap) -> String {
+    me(h)["email"].as_str().map(String::from).unwrap_or_else(|| "service key".into())
+}
+
+fn plain_email(e: &str) -> bool {
+    let e = e.trim();
+    e.len() <= 254 && e.split_once('@').is_some_and(|(a, d)| !a.is_empty() && d.contains('.') && !d.starts_with('.')) && !e.contains(char::is_whitespace)
+}
+
+async fn add(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
+    service(&app, &h).await?;
+    let req = body(&b)?;
+    let email = req["email"].as_str().map(|e| e.trim().to_lowercase()).filter(|e| plain_email(e)).ok_or_else(|| Fail::bad("email: the person's email address"))?;
+    let role = req["role"].as_str().and_then(Role::parse).ok_or_else(|| Fail::bad("role: viewer, operator or admin"))?;
+    let name = req["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(|n| n.chars().take(120).collect::<String>());
+    let key = fb_core::token(KEY_PREFIX);
+    let id = fb_core::id("mem_");
+    let c = app.db.conn().await.map_err(db_err)?;
+    let r = c
+        .execute(
+            "insert into forkbase.members (id, email, name, role, key_hash, created_by, created_at) values ($1, $2, $3, $4, $5, $6, $7)",
+            &[&id, &email, &name, &role.as_str(), &fb_core::sha256_hex(&key), &actor(&h), &now_ms()],
+        )
+        .await;
+    if let Err(e) = r {
+        if e.code().is_some_and(|c| c.code() == "23505") {
+            return Err(Fail::new(StatusCode::CONFLICT, "exists", format!("{email} is a member already")));
+        }
+        return Err(db_err(e));
+    }
+    let row = c.query_one(&format!("select {COLS} from forkbase.members where id = $1"), &[&id]).await.map_err(db_err)?;
+    let mut v = show(&row);
+    v["key"] = key.into();
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+async fn change(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, b: Bytes) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let req = body(&b)?;
+    let role = match &req["role"] {
+        Value::Null => None,
+        v => Some(v.as_str().and_then(Role::parse).ok_or_else(|| Fail::bad("role: viewer, operator or admin"))?),
+    };
+    let disabled = match &req["disabled"] {
+        Value::Null => None,
+        v => Some(v.as_bool().ok_or_else(|| Fail::bad("disabled: true or false"))?),
+    };
+    if role.is_none() && disabled.is_none() {
+        return Err(Fail::bad("send role or disabled"));
+    }
+    let me = me(&h);
+    if me["id"].as_str() == Some(id.as_str()) && (role.is_some_and(|r| r != Role::Admin) || disabled == Some(true)) {
+        return Err(Fail::bad("you can't lower or turn off your own access: ask another admin, or use the service key"));
+    }
+    let c = app.db.conn().await.map_err(db_err)?;
+    // one statement per field: the engine can't type a parameter that is only ever null
+    let mut n = 0;
+    if let Some(r) = role {
+        n = c.execute("update forkbase.members set role = $2 where id = $1", &[&id, &r.as_str()]).await.map_err(db_err)?;
+    }
+    if let Some(d) = disabled {
+        n = c.execute("update forkbase.members set disabled = $2 where id = $1", &[&id, &d]).await.map_err(db_err)?;
+    }
+    if n == 0 {
+        return Err(Fail::not_found(format!("no member {id}")));
+    }
+    app.team.forget_all();
+    let row = c.query_one(&format!("select {COLS} from forkbase.members where id = $1"), &[&id]).await.map_err(db_err)?;
+    Ok(Json(show(&row)))
+}
+
+async fn new_key(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let key = fb_core::token(KEY_PREFIX);
+    let c = app.db.conn().await.map_err(db_err)?;
+    let n = c.execute("update forkbase.members set key_hash = $2 where id = $1", &[&id, &fb_core::sha256_hex(&key)]).await.map_err(db_err)?;
+    if n == 0 {
+        return Err(Fail::not_found(format!("no member {id}")));
+    }
+    app.team.forget_all();
+    let row = c.query_one(&format!("select {COLS} from forkbase.members where id = $1"), &[&id]).await.map_err(db_err)?;
+    let mut v = show(&row);
+    v["key"] = key.into();
+    Ok(Json(v))
+}
+
+async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Res<StatusCode> {
+    service(&app, &h).await?;
+    if me(&h)["id"].as_str() == Some(id.as_str()) {
+        return Err(Fail::bad("you can't remove yourself: ask another admin, or use the service key"));
+    }
+    let c = app.db.conn().await.map_err(db_err)?;
+    let n = c.execute("delete from forkbase.members where id = $1", &[&id]).await.map_err(db_err)?;
+    if n == 0 {
+        return Err(Fail::not_found(format!("no member {id}")));
+    }
+    app.team.forget_all();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /audit?limit=&before=&actor=`: newest first; `before` (an entry's `at`) pages back.
+async fn log(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let limit: i64 = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100).clamp(1, 1000);
+    let before: i64 = q.get("before").and_then(|l| l.parse().ok()).unwrap_or(i64::MAX);
+    let actor = q.get("actor").map(String::as_str).filter(|a| !a.is_empty());
+    let c = app.db.conn().await.map_err(db_err)?;
+    let rows = c
+        .query(
+            "select id, at, actor, role, method, path, status, target from forkbase.audit \
+             where at < $1 and ($2::text is null or actor = $2) order by at desc, id desc limit $3",
+            &[&before, &actor, &limit],
+        )
+        .await
+        .map_err(db_err)?;
+    let entries: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({ "id": r.get::<_, String>(0), "at": r.get::<_, i64>(1), "actor": r.get::<_, String>(2), "role": r.get::<_, String>(3),
+                    "method": r.get::<_, String>(4), "path": r.get::<_, String>(5), "status": r.get::<_, i32>(6),
+                    "target": r.get::<_, Option<String>>(7) })
+        })
+        .collect();
+    Ok(Json(json!({ "entries": entries })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_reach_what_they_should() {
+        let (g, p, d) = (Method::GET, Method::POST, Method::DELETE);
+        // viewers read, and try policies
+        assert!(allowed(Role::Viewer, &g, "/agents/v1/runs").is_ok());
+        assert!(allowed(Role::Viewer, &g, "/rest/v1/orders").is_ok());
+        assert!(allowed(Role::Viewer, &p, "/agents/v1/policies/check").is_ok());
+        assert!(allowed(Role::Viewer, &p, "/agents/v1/runs/run_1/approve").is_err());
+        assert!(allowed(Role::Viewer, &p, "/rest/v1/orders").is_err());
+        // operators decide runs and jobs, nothing else
+        for ok in ["/agents/v1/runs/run_1/approve", "/agents/v1/runs/run_1/undo", "/jobs/v1/jobs/job_1/retry", "/jobs/v1/schedules/s_1/run"] {
+            assert!(allowed(Role::Operator, &p, ok).is_ok(), "{ok}");
+        }
+        for no in ["/agents/v1/runs", "/agents/v1/runs/run_1/sql", "/agents/v1/agents", "/rest/v1/orders", "/jobs/v1/functions"] {
+            assert!(allowed(Role::Operator, &p, no).is_err(), "{no}");
+        }
+        assert!(allowed(Role::Operator, &d, "/agents/v1/policies/careful").is_err());
+        assert!(allowed(Role::Operator, &p, "/agents/v1/runs/run_1/approve/x").is_err(), "only the action itself");
+        // admin-only, even to read
+        for no in ["/platform/v1/members", "/platform/v1/sql", "/platform/v1/backups/dump", "/auth/v1/admin/keys", "/mcp"] {
+            assert!(allowed(Role::Operator, &g, no).is_err(), "{no}");
+            assert!(allowed(Role::Admin, &g, no).is_ok(), "{no}");
+        }
+        assert!(allowed(Role::Admin, &d, "/rest/v1/orders").is_ok());
+    }
+
+    #[test]
+    fn the_log_names_what_changed() {
+        assert_eq!(target_of("/agents/v1/runs/run_1/approve").as_deref(), Some("run_1"));
+        assert_eq!(target_of("/platform/v1/members/mem_1/key").as_deref(), Some("mem_1"));
+        assert_eq!(target_of("/platform/v1/backups"), None);
+        assert!(audited("/agents/v1/runs/run_1/approve"));
+        assert!(!audited("/agents/v1/runs/run_1/sql"));
+        assert!(!audited("/agents/v1/policies/check"));
+        assert!(audited("/agents/v1/policies/careful"));
+    }
+
+    #[test]
+    fn member_keys_come_from_either_header() {
+        let mut h = HeaderMap::new();
+        h.insert("apikey", HeaderValue::from_static("fbtm_abc"));
+        assert_eq!(member_key(&h).as_deref(), Some("fbtm_abc"));
+        let mut h = HeaderMap::new();
+        h.insert("apikey", HeaderValue::from_static("eyJ.anon"));
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer fbtm_xyz"));
+        assert_eq!(member_key(&h).as_deref(), Some("fbtm_xyz"));
+        h.remove(header::AUTHORIZATION);
+        assert_eq!(member_key(&h), None);
+    }
+}

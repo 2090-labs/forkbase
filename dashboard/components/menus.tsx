@@ -66,13 +66,53 @@ export function LogsMenu() {
 
 export function SettingsMenu() {
   const [q] = useQuery();
-  const tab = q.get("tab") || "general";
+  const path = usePathname();
+  const tab = path === "/settings/" || path === "/settings" ? q.get("tab") || "general" : null;
   return (
-    <MenuSec label="Project">
-      <MenuLink href="/settings/" on={tab === "general"}>General</MenuLink>
-      <MenuLink href="/settings/?tab=keys" on={tab === "keys"}>API keys</MenuLink>
-      <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
-    </MenuSec>
+    <>
+      <MenuSec label="Project">
+        <MenuLink href="/settings/" on={tab === "general"}>General</MenuLink>
+        <MenuLink href="/settings/?tab=keys" on={tab === "keys"}>API keys</MenuLink>
+        <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
+        <MenuLink href="/database/connection/">Connection</MenuLink>
+      </MenuSec>
+      <MenuSec label="Access">
+        <MenuLink href="/settings/team/">Team</MenuLink>
+        <MenuLink href="/settings/audit/">Audit log</MenuLink>
+      </MenuSec>
+    </>
+  );
+}
+
+export const DB_TABS = [
+  ["diagram", "Schema diagram"],
+  ["indexes", "Indexes"],
+  ["views", "Views"],
+  ["functions", "Functions"],
+  ["triggers", "Triggers"],
+  ["enums", "Enums"],
+  ["roles", "Roles"],
+] as const;
+
+export function DatabaseMenu() {
+  const [q] = useQuery();
+  const path = usePathname();
+  const onDb = path === "/database/" || path === "/database";
+  const tab = onDb ? q.get("tab") || "diagram" : null;
+  const schema = q.get("schema");
+  return (
+    <>
+      <MenuSec label="Schema">
+        {DB_TABS.map(([id, label]) => (
+          <MenuLink key={id} href={`/database/?tab=${id}${schema ? `&schema=${schema}` : ""}`} on={tab === id}>{label}</MenuLink>
+        ))}
+      </MenuSec>
+      <MenuSec label="Operations">
+        <MenuLink href="/database/backups/">Backups</MenuLink>
+        <MenuLink href="/database/connection/">Connection</MenuLink>
+        <MenuLink href="/realtime/" on={false}>Realtime</MenuLink>
+      </MenuSec>
+    </>
   );
 }
 

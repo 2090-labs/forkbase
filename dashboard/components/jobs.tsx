@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Btn, Callout, Cli, Failed, Kv, Pill, Sheet, StatusPill, Tabs, useConfirm, useToast } from "./ui";
 import { api, Job } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
@@ -123,7 +123,7 @@ export function JobSheet({ id, onClose, onChanged }: { id: string | null; onClos
                     <span className="muted num" title={when(a.started_at)}>{ago(a.started_at)} · {took(a.started_at, a.ended_at ?? (a.status === "running" ? Date.now() : null))}</span>
                   </div>
                   {a.error && <p className="mono" style={{ color: "var(--destructive)" }}>{a.error}</p>}
-                  <pre className="code" tabIndex={0} style={{ maxHeight: 360 }}>{a.logs || (a.status === "running" ? "Output shows here when the attempt ends." : "No output.")}</pre>
+                  <LogTail text={a.logs} live={a.status === "running"} />
                 </div>
               ))}
             </div>
@@ -131,20 +131,77 @@ export function JobSheet({ id, onClose, onChanged }: { id: string | null; onClos
           {tab === "steps" && (
             <div className="stack">
               {!j.steps?.length && <p className="muted">No steps. A function&apos;s <code className="inline">step(name, fn)</code> keeps what <code className="inline">fn</code> returned, so a retry doesn&apos;t run it again.</p>}
-              {(j.steps ?? []).map((s) => (
-                <div key={s.name} className="stack">
-                  <div className="sec-head">
-                    <h3 className="sec mono">{s.name}</h3>
-                    <span className="sp" />
-                    <span className="muted">attempt {s.attempt} · {ago(s.created_at)}</span>
-                  </div>
-                  <pre className="code" tabIndex={0}>{pretty(s.result)}</pre>
-                </div>
-              ))}
+              {!!j.steps?.length && <StepTimeline steps={j.steps} attempts={attempts} />}
             </div>
           )}
         </>
       )}
     </Sheet>
+  );
+}
+
+/** An attempt's output, following the end while it runs (the server writes it every couple of seconds). */
+function LogTail({ text, live }: { text: string | null | undefined; live: boolean }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const stuck = useRef(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && live && stuck.current) el.scrollTop = el.scrollHeight;
+  }, [text, live]);
+  return (
+    <div className="log-tail">
+      {live && <span className="log-live"><span className="dot" />live</span>}
+      <pre
+        ref={ref}
+        className="code"
+        tabIndex={0}
+        style={{ maxHeight: 360 }}
+        onScroll={(e) => { const el = e.currentTarget; stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
+      >{text || (live ? "Waiting for output…" : "No output.")}</pre>
+    </div>
+  );
+}
+
+type Step = NonNullable<Job["steps"]>[number];
+type Attempt = NonNullable<Job["attempt_log"]>[number];
+
+/** The step journal in time order, under the attempt that wrote each step. A retry skips the steps already kept. */
+function StepTimeline({ steps, attempts }: { steps: Step[]; attempts: Attempt[] }) {
+  const sorted = [...steps].sort((a, b) => a.created_at - b.created_at);
+  const groups = new Map<number, Step[]>();
+  for (const s of sorted) groups.set(s.attempt, [...(groups.get(s.attempt) ?? []), s]);
+  return (
+    <ol className="timeline">
+      {[...groups.entries()].map(([n, list]) => {
+        const a = attempts.find((x) => x.n === n);
+        return (
+          <li key={n} className="tl-group">
+            <div className="tl-head">
+              <b>Attempt {n}</b>
+              {a && <StatusPill status={a.status} />}
+              {a && <span className="muted num" title={when(a.started_at)}>{ago(a.started_at)}</span>}
+            </div>
+            <ol>
+              {list.map((s, i) => {
+                const prev = i ? list[i - 1].created_at : a?.started_at;
+                return (
+                  <li key={s.name} className="tl-step">
+                    <span className="tl-dot" aria-hidden />
+                    <details>
+                      <summary>
+                        <span className="mono">{s.name}</span>
+                        <span className="sp" />
+                        <span className="muted num" title={when(s.created_at)}>{prev ? `+${took(prev, s.created_at)}` : ago(s.created_at)}</span>
+                      </summary>
+                      <pre className="code" tabIndex={0}>{pretty(s.result)}</pre>
+                    </details>
+                  </li>
+                );
+              })}
+            </ol>
+          </li>
+        );
+      })}
+    </ol>
   );
 }

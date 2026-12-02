@@ -27,6 +27,9 @@ pub fn router(app: App) -> Router {
         .merge(crate::mcp::router(app.clone()))
         .merge(crate::skills::router(app.clone()))
         .merge(crate::studio::router(app.clone()))
+        .merge(crate::team::router(app.clone()))
+        .merge(crate::ops::router(app.clone()))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), crate::team::gate))
         .layer(axum::middleware::from_fn_with_state(app, crate::studio::record))
 }
 

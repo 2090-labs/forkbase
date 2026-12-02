@@ -42,7 +42,7 @@ const pyObj = (o: Record<string, any>) => `{${Object.entries(o).map(([k, v]) => 
 function useSnippets(lang: Lang, keyShown: KeyShown) {
   const { project } = useProject();
   const url = typeof window === "undefined" ? "" : apiBase();
-  const key = keyShown === "anon" ? project.keys.anon : keyShown === "service" ? project.keys.service_role : "$FORKBASE_ANON_KEY";
+  const key = keyShown === "anon" ? project.keys.anon : keyShown === "service" ? project.keys.service_role ?? "$FORKBASE_SERVICE_ROLE_KEY" : "$FORKBASE_ANON_KEY";
   const jsKey = keyShown === "env" ? "process.env.FORKBASE_ANON_KEY" : `'${key}'`;
   const pyKey = keyShown === "env" ? 'os.environ["FORKBASE_ANON_KEY"]' : `"${key}"`;
   const h = `-H "apikey: ${key}" \\\n  -H "Authorization: Bearer ${key}"`;
@@ -156,7 +156,7 @@ function Intro({ s }: { s: S }) {
           <span className="label">Anon key</span>
           <Secret value={project.keys.anon} label="the anon key" />
           <span className="label">Service key · servers only</span>
-          <Secret value={project.keys.service_role} label="the service key" />
+          {project.keys.service_role ? <Secret value={project.keys.service_role} label="the service key" /> : <span className="muted">Admins only.</span>}
         </div>
       </div>
       <Doc
