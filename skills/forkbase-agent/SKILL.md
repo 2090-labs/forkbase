@@ -1,5 +1,5 @@
 ---
-name: forkbase
+name: forkbase-agent
 description: How to work in a Forkbase database as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `forkbase` MCP server is connected, or a task reads or changes data on a Forkbase server (an agent's `fba_` token, a run's `database_url`, or the `forkbase` SDK).
 ---
 
@@ -35,10 +35,10 @@ policy: a job can end `held` too.
 
 - **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
   Writes there are part of the run; propose through the API or MCP when done.
-- **SDK.** `npm i forkbase` or `pip install forkbase`:
+- **SDK.** `npm i @chronosdb/forkbase`, or `pip install forkbase`:
 
   ```ts
-  import { createClient } from "forkbase";
+  import { createClient } from "@chronosdb/forkbase";
   const fb = createClient(process.env.FORKBASE_URL, process.env.FORKBASE_AGENT_TOKEN);
   const { outcome } = await fb.agents.withRun("archive stale carts", async (run) => {
     await run.sql("update carts set archived = true where updated_at < now() - interval '90 days'");

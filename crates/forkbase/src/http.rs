@@ -25,6 +25,7 @@ pub fn router(app: App) -> Router {
         .merge(app.jobs.router())
         .merge(crate::oauth::router(app.clone()))
         .merge(crate::mcp::router(app.clone()))
+        .merge(crate::skills::router(app.clone()))
         .merge(crate::studio::router(app.clone()))
         .layer(axum::middleware::from_fn_with_state(app, crate::studio::record))
 }

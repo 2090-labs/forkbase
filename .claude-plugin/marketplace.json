@@ -1,0 +1,11 @@
+{
+  "name": "forkbase",
+  "owner": { "name": "2090 Labs" },
+  "plugins": [
+    {
+      "name": "forkbase",
+      "source": "./",
+      "description": "Forkbase skills: every doc and recipe, the agent loop, and guided setup."
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+# Forkbase documentation
+
+Forkbase is a backend for apps where AI agents write data. It gives you what Supabase gives you (Postgres
+tables over REST, sign-in, storage, realtime, functions) and adds the part agents need: **every agent run works on
+its own fork of your data, a merge policy decides what reaches the real data, a person reviews the rest, and any
+merged change can be undone.**
+
+One binary. It runs over a Postgres you already have, or on the bundled Chronos engine. Free to self-host under
+[FSL-1.1-ALv2](../LICENSE).
+
+## Start here
+
+| Page | What it covers |
+|---|---|
+| [Getting started](getting-started.md) | Install, start a server, make a table, run your first agent |
+| [Concepts](concepts.md) | Runs, worlds, merge policies, held runs, undo, keys and tokens, the two database modes |
+| [Set up with an AI agent](agent-setup.md) | One prompt for Claude Code, Codex or Cursor that installs Forkbase or connects your app |
+
+## Build with it
+
+| Page | What it covers |
+|---|---|
+| [Auth](auth.md) | Sign-up, passwords, emailed links and codes, Google and GitHub, sessions, admin |
+| [Database and REST](rest.md) | `/rest/v1`: PostgREST-style reads and writes under row-level security |
+| [Realtime](realtime.md) | Table changes and broadcast over WebSocket |
+| [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies |
+| [Agents](agents.md) | Runs, policies as code, approvals, webhooks, undo |
+| [Jobs](jobs.md) | TypeScript and Python functions: retries, steps, sleeps, schedules, triggers |
+| [MCP](mcp.md) | Connect Claude, Cursor or any MCP client, with OAuth 2.1 |
+| [SDKs](sdks.md) | `forkbase` for TypeScript and Python, and supabase-js |
+| [Dashboard](dashboard.md) | The built-in studio at `/dashboard` |
+
+## Run it
+
+| Page | What it covers |
+|---|---|
+| [Configuration](configuration.md) | Every `forkbase.toml` setting and `FORKBASE_*` variable, with defaults |
+| [CLI](cli.md) | `init`, `start`, `migrate`, `keys`, `status`, `deploy`, `invoke` |
+| [Self-hosting](self-hosting.md) | Docker, a TLS proxy, production checklist, backups, upgrades |
+| [HTTP reference](http-reference.md) | Every route, who may call it, and the error shapes |
+| [Troubleshooting](troubleshooting.md) | Common errors and what to do |
+| [Skills](skills.md) | The whole manual as skills for coding agents, and how to install them |
+
+## For AI agents and LLMs
+
+- [`/llms.txt`](../llms.txt): a short map of these docs, in the [llms.txt](https://llmstxt.org) format.
+- [`llms-full.txt`](llms-full.txt): every page above in one file, for a model's context.
+- [Skills for coding agents](skills.md): the whole of these docs as installable skills, so any coding agent knows
+  Forkbase: `curl -fsSL <your forkbase>/skills/install.sh | sh`.

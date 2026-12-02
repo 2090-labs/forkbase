@@ -30,14 +30,8 @@ new run). `discard_run` drops a world you don't want. Read the schema first with
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/mcp", post(handle).get(no_stream).delete(no_stream))
-        .route("/skill/SKILL.md", axum::routing::get(skill))
         .layer(axum::middleware::from_fn(oauth::open_cors))
         .with_state(app)
-}
-
-/// The agent skill: how to work here, for agents and their people.
-async fn skill() -> Response {
-    ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], include_str!("../../../skill/SKILL.md")).into_response()
 }
 
 /// No server-sent stream and no sessions: this server only answers POSTs.

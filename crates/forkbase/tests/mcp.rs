@@ -172,6 +172,27 @@ async fn flow(mode: DbMode) {
     assert!(md["registration_endpoint"].as_str().unwrap().ends_with("/oauth/register"), "{md}");
     let (s, skill) = t.call(M::GET, "/skill/SKILL.md", None, None).await;
     assert!(s == 200 && skill.as_str().unwrap().contains("propose_run"), "{s}");
+    let (s, setup) = t.call(M::GET, "/skill/setup.md", None, None).await;
+    assert!(s == 200 && setup.as_str().unwrap().contains("Ask one question at a time"), "{s}");
+    let (s, llms) = t.call(M::GET, "/llms.txt", None, None).await;
+    assert!(s == 200 && llms.as_str().unwrap().starts_with("# Forkbase"), "{s}");
+    let (s, full) = t.call(M::GET, "/llms-full.txt", None, None).await;
+    assert!(s == 200 && full.as_str().unwrap().contains("merge policy"), "{s}");
+    let (s, index) = t.call(M::GET, "/skills/index.json", None, None).await;
+    assert_eq!(s, 200, "{index}");
+    let names: Vec<&str> = index["skills"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["forkbase", "forkbase-agent", "forkbase-setup"], "{index}");
+    for sk in index["skills"].as_array().unwrap() {
+        for f in sk["files"].as_array().unwrap() {
+            let (s, body) = t.call(M::GET, &format!("/skills/{}/{}", sk["name"].as_str().unwrap(), f.as_str().unwrap()), None, None).await;
+            assert!(s == 200 && !body.as_str().unwrap().is_empty(), "{sk} {f}: {s}");
+        }
+    }
+    let (s, sh) = t.call(M::GET, "/skills/install.sh", None, None).await;
+    let sh = sh.as_str().unwrap();
+    assert!(s == 200 && sh.starts_with("#!/bin/sh") && sh.contains("forkbase/references/recipes.md"), "{s}");
+    assert!(sh.contains(&format!("base='{}/skills'", t.base)), "the script fetches from this server");
+    assert_eq!(t.call(M::GET, "/skills/forkbase/nope.md", None, None).await.0, 404);
     let res = t.http.post(format!("{}/mcp", t.base)).json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).send().await.unwrap();
     assert_eq!(res.status().as_u16(), 401);
     let www = res.headers()["www-authenticate"].to_str().unwrap().to_string();

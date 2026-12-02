@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { ConnectAgent } from "@/components/connect";
 import { Frame, useProject } from "@/components/shell";
 import { Callout, Icon, PageHead, Pill, StatusPill, Num } from "@/components/ui";
 import { useApi } from "@/lib/hooks";
@@ -59,6 +60,8 @@ export default function Home() {
           A merge policy held {c.held === 1 ? "it" : "them"}. Nothing has touched <code>main</code> yet. <Link href="/agents/approvals/" style={{ textDecoration: "underline" }}>Review</Link>
         </Callout>
       ) : null}
+
+      <ConnectAgent />
 
       <div className="cols3">
         <Link className="panel" href="/tables/">
