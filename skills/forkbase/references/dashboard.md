@@ -2,9 +2,14 @@
 
 # Dashboard
 
-`/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with the
-`service_role` key (`forkbase keys`), or with a team member's own key (below). The key stays in that browser tab
-unless you tick **Remember**.
+`/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with your email and
+password: the installer asks for them, or make them with `forkbase owner --email you@company.com` (the password is
+read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
+someone has a password the page asks for a key instead: the `service_role` key (`forkbase keys`), or a team member's
+own key (below). A key stays in that browser tab unless you tick **Remember**.
+
+An admin sets or changes anyone's password under **Settings, Team** (or `PUT /platform/v1/members/{id}/password`);
+it ends that person's other sign-ins. Ten wrong passwords lock an address for 15 minutes.
 
 | Page | What you do there |
 |---|---|

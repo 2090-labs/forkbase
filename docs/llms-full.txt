@@ -24,6 +24,9 @@ curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/instal
 ```
 
 `FORKBASE_ENGINE=1` also installs the engine. Without it you get Forkbase alone: everything works except agents.
+In a terminal the installer then offers to set up a project: it asks for a folder, the database, and your dashboard
+sign-in (an email and a password), starts Forkbase and opens the dashboard. It also asks whether to share that email
+with the Forkbase team; it sends nothing unless you say yes, and never the password.
 
 **With Docker**: see [Self-hosting](self-hosting.md).
 
@@ -76,7 +79,9 @@ forkbase keys      # {"anon": "...", "service_role": "..."}
   signed-in people do.
 - **service_role** bypasses row-level security. Keep it on your servers. Never ship it to a browser.
 
-Open **http://127.0.0.1:8000/dashboard/** and sign in with the service_role key.
+Open **http://127.0.0.1:8000/dashboard/** and sign in with the email and password you gave the installer. Without
+one, make it now (`forkbase owner --email you@company.com`, then type the password), or sign in with the
+service_role key.
 
 ## 4. Make a table
 
@@ -1516,9 +1521,14 @@ broadcast. Not yet: `rpc` (Postgres functions over REST), presence, edge functio
 
 # Dashboard
 
-`/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with the
-`service_role` key (`forkbase keys`), or with a team member's own key (below). The key stays in that browser tab
-unless you tick **Remember**.
+`/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with your email and
+password: the installer asks for them, or make them with `forkbase owner --email you@company.com` (the password is
+read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
+someone has a password the page asks for a key instead: the `service_role` key (`forkbase keys`), or a team member's
+own key (below). A key stays in that browser tab unless you tick **Remember**.
+
+An admin sets or changes anyone's password under **Settings, Team** (or `PUT /platform/v1/members/{id}/password`);
+it ends that person's other sign-ins. Ten wrong passwords lock an address for 15 minutes.
 
 | Page | What you do there |
 |---|---|
@@ -1836,6 +1846,14 @@ step that runs before the servers.
 ## `forkbase keys`
 
 Prints the API keys written at the last start, as JSON: `{"anon": "...", "service_role": "..."}`.
+
+## `forkbase owner --email <address>`
+
+Lets someone sign in to the dashboard with an email and a password. The password is read from standard input (one
+line), so it stays out of the shell's history: `printf '%s\n' "$PASSWORD" | forkbase owner --email you@company.com`.
+A new address becomes a team member (`--role admin` by default; `viewer` or `operator` otherwise); an existing one
+gets the new password, and its other sign-ins end. Needs a running Forkbase (`--url`, `--service-key` as for
+`deploy`).
 
 ## `forkbase status`
 

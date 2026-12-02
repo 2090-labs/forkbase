@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-03)
 
 - **Sign in with an email and a password**: the dashboard asks for them once anyone has one, instead of a key.
   `forkbase owner --email` makes or changes one (an admin by default), admins set them under Settings, Team, and

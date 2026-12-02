@@ -33,6 +33,14 @@ step that runs before the servers.
 
 Prints the API keys written at the last start, as JSON: `{"anon": "...", "service_role": "..."}`.
 
+## `forkbase owner --email <address>`
+
+Lets someone sign in to the dashboard with an email and a password. The password is read from standard input (one
+line), so it stays out of the shell's history: `printf '%s\n' "$PASSWORD" | forkbase owner --email you@company.com`.
+A new address becomes a team member (`--role admin` by default; `viewer` or `operator` otherwise); an existing one
+gets the new password, and its other sign-ins end. Needs a running Forkbase (`--url`, `--service-key` as for
+`deploy`).
+
 ## `forkbase status`
 
 `GET /health` on a running server; exits non-zero unless it's healthy.

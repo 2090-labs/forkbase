@@ -687,7 +687,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fb-agents"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "fb-auth",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "fb-auth"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "fb-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "rand 0.9.5",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "fb-db"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "deadpool-postgres",
  "fb-core",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "fb-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fb-core",
  "libc",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "fb-jobs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "fb-agents",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "fb-observe"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fb-core",
  "fb-db",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "fb-realtime"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "fb-auth",
@@ -819,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "fb-rest"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "fb-auth",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "fb-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "bytes",
@@ -876,7 +876,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "forkbase"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
