@@ -100,6 +100,12 @@ Write one file per policy in `agents.policies` (default `policies/` beside `fork
 policy name. Forkbase applies every file when it starts: new files make policies, changed files change them, and a
 rule removed from a file is removed from the policy. Policies the engine has that no file names are left alone.
 
+The dashboard's **Agents, Policies** page edits the same files: saving writes `<name>.toml` and applies it at once (a
+file the engine refuses is put back as it was), and **Try** checks an open or held run's world against the text in
+the editor without merging anything. From a server: `PUT /agents/v1/policies/<name> {"toml": "..."}`,
+`POST /agents/v1/policies/check {"run": "<id>", "toml": "..."}` (or `"name"` for a policy as it is), and
+`DELETE /agents/v1/policies/<name>` (not the default policy, nor one an agent keeps to).
+
 ```toml
 # policies/support.toml: a support bot fixing tickets
 tables = ["tickets", "ticket_notes"]   # it may change nothing else

@@ -4,7 +4,7 @@ use crate::{AgentRow, Agents, Fail, Res, Who, now_ms, plain_name};
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -28,6 +28,8 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/webhooks/{{id}}"), delete(delete_webhook))
         .route(&format!("{p}/events"), get(events))
         .route(&format!("{p}/policies"), get(policies))
+        .route(&format!("{p}/policies/check"), post(check_policy))
+        .route(&format!("{p}/policies/{{name}}"), put(save_policy).delete(drop_policy))
         .with_state(a)
 }
 
@@ -328,5 +330,124 @@ async fn policies(State(a): State<Agents>, h: HeaderMap) -> Out {
         ws.ensure(&a).await?;
     }
     let rows = a.engine().sql("show merge policies", vec![], None).await?;
-    ok(json!({ "policies": rows, "default": a.cfg().default_policy }))
+    let files = crate::policies::files(a.cfg());
+    ok(json!({ "policies": rows, "default": a.cfg().default_policy, "files": files, "folder": a.cfg().policies.display().to_string() }))
+}
+
+/// The largest policy file the dashboard writes.
+const POLICY_MAX: usize = 64 * 1024;
+
+fn policy_path(a: &Agents, name: &str) -> Res<std::path::PathBuf> {
+    if !plain_name(name) {
+        return Err(Fail::bad("a policy's name is letters, digits and _"));
+    }
+    Ok(a.cfg().policies.join(format!("{name}.toml")))
+}
+
+/// Puts `text` (or, None, no file) at `path`, by a rename so a reader never sees half a file.
+fn put_file(path: &std::path::Path, text: Option<&str>) -> std::io::Result<()> {
+    match text {
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        },
+        Some(t) => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = path.with_extension("toml.part");
+            std::fs::write(&tmp, t)?;
+            std::fs::rename(&tmp, path)
+        }
+    }
+}
+
+/// `PUT /policies/:name {toml}`: writes `policies/<name>.toml` and applies it at once. A file the engine refuses is
+/// put back as it was.
+async fn save_policy(State(a): State<Agents>, h: HeaderMap, Path(name): Path<String>, b: axum::body::Bytes) -> Out {
+    service(&a.who(&h).await?)?;
+    let path = policy_path(&a, &name)?;
+    let req = body(&b)?;
+    let text = req["toml"].as_str().ok_or_else(|| Fail::bad("toml: the policy file's text"))?;
+    if text.len() > POLICY_MAX {
+        return Err(Fail::bad(format!("a policy file is at most {} KB", POLICY_MAX / 1024)));
+    }
+    crate::policies::parse(text).map_err(|e| Fail::bad(format!("{name}.toml: {e}")))?;
+    if let Some(ws) = a.ws() {
+        ws.ensure(&a).await?;
+    }
+    let before = std::fs::read_to_string(&path).ok();
+    put_file(&path, Some(text)).map_err(|e| Fail::internal(format!("{}: {e}", path.display())))?;
+    if let Err(e) = a.sync_policies().await {
+        if let Err(e2) = put_file(&path, before.as_deref()) {
+            tracing::warn!("putting back {}: {e2}", path.display());
+        }
+        let _ = a.sync_policies().await;
+        return Err(Fail::bad(e));
+    }
+    ok(json!({ "name": name, "saved": true, "created": before.is_none() }))
+}
+
+/// `DELETE /policies/:name`: drops the policy and its file. The default policy, and one an agent keeps to, stay.
+async fn drop_policy(State(a): State<Agents>, h: HeaderMap, Path(name): Path<String>) -> Out {
+    service(&a.who(&h).await?)?;
+    let path = policy_path(&a, &name)?;
+    if name == a.cfg().default_policy {
+        return Err(Fail::bad(format!("{name} is the default policy: runs without one use it")));
+    }
+    let c = a.db().conn().await?;
+    let users: Vec<String> = c
+        .query("select name from agents.agents where policy = $1 and not disabled order by name", &[&name])
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    if !users.is_empty() {
+        return Err(Fail::conflict("in_use", format!("agents keep to {name}: {}. Give them another policy first", users.join(", "))));
+    }
+    let Ok(before) = std::fs::read_to_string(&path) else {
+        return Err(Fail::not_found(format!("no file {name}.toml: only policies made from files are deleted here")));
+    };
+    if let Some(ws) = a.ws() {
+        ws.ensure(&a).await?;
+    }
+    put_file(&path, None).map_err(|e| Fail::internal(format!("{}: {e}", path.display())))?;
+    if let Err(e) = a.engine().sql(&format!("drop merge policy {}", crate::ident(&name)), vec![], None).await {
+        if let Err(e2) = put_file(&path, Some(&before)) {
+            tracing::warn!("putting back {}: {e2}", path.display());
+        }
+        return Err(e.into());
+    }
+    ok(json!({ "name": name, "deleted": true }))
+}
+
+/// `POST /policies/check {run, name | toml}`: whether the run's merge would go through on its own under a policy (by
+/// name, as it is) or under a policy file's text (as if it were the whole policy), and the rules it would break.
+async fn check_policy(State(a): State<Agents>, h: HeaderMap, b: axum::body::Bytes) -> Out {
+    service(&a.who(&h).await?)?;
+    let req = body(&b)?;
+    let id = req["run"].as_str().ok_or_else(|| Fail::bad("run: the id of an open or held run"))?;
+    let run = a.run(id).await?;
+    if run.status != crate::runs::status::OPEN && run.status != crate::runs::status::HELD {
+        return Err(Fail::conflict("no_world", format!("run {id} is {}: only an open or held run still has its world", run.status)));
+    }
+    let mut args = json!({ "branch": run.world });
+    match (req["toml"].as_str(), req["name"].as_str()) {
+        (Some(text), _) => {
+            if text.len() > POLICY_MAX {
+                return Err(Fail::bad(format!("a policy file is at most {} KB", POLICY_MAX / 1024)));
+            }
+            args["rules"] = crate::policies::rules_json(text, &a.system_tables().await).map_err(Fail::bad)?;
+        }
+        (None, Some(name)) if plain_name(name) => args["name"] = name.into(),
+        (None, _) => return Err(Fail::bad("name or toml: the policy to try")),
+    }
+    if let Some(ws) = a.ws() {
+        ws.ensure(&a).await?;
+    }
+    // as the run's own engine agent: its world, and the engine's MCP takes agents' tokens only
+    let token = a.engine_token(&run)?;
+    let text = a.engine().tool("check_merge_policy", args, &token).await?;
+    let broken = crate::policies::broken_of(&text);
+    ok(json!({ "run": id, "merges": broken.is_empty(), "broken": broken }))
 }

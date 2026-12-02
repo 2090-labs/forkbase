@@ -4,13 +4,26 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
-import { AgentName, AgentsOff, Delta, reasons, ruleOf, RunSheet, sumOf, Summary, useAgents } from "@/components/run";
+import { AgentName, AgentsOff, Delta, reasons, ruleOf, RunPanel, RunSheet, sumOf, Summary, useAgents } from "@/components/run";
 import { Btn, Empty, Failed, Icon, LoadingRows, PageHead, Pill, SearchField, StatusPill, Tabs, Num } from "@/components/ui";
 import { api, Run } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num } from "@/lib/format";
 
 type Tab = "held" | "merged" | "rejected" | "undone";
+
+/** Wide enough to review a run beside the list, not in a sheet over it. */
+function useWide(px = 1180) {
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const m = window.matchMedia(`(min-width: ${px}px)`);
+    const on = () => setWide(m.matches);
+    on();
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, [px]);
+  return wide;
+}
 
 export default function Approvals() {
   const { project, reload: reloadProject } = useProject();
@@ -46,7 +59,10 @@ export default function Approvals() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [all]);
-  const open = q.get("id");
+  const wide = useWide();
+  // wide: the oldest held run opens beside the list, until the reviewer closes it
+  const [closed, setClosed] = useState(false);
+  const open = q.get("id") ?? (wide && !closed && tab === "held" && list.length ? list[0].id : null);
   const idx = list.findIndex((r) => r.id === open);
   const held = all.filter((r) => r.status === "held");
   const oldest = held.reduce((m, r) => Math.min(m, r.updated_at), Infinity);
@@ -116,6 +132,7 @@ export default function Approvals() {
         <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void runs.reload()} />
       </div>
       <Failed error={runs.error} what="runs" />
+      <div className={wide && open ? "split-review" : undefined}>
       <div className="card">
         {runs.data && !list.length ? (
           tab === "held" ? (
@@ -169,8 +186,25 @@ export default function Approvals() {
           <span className="hide-sm">From a server: <code>POST /agents/v1/runs/&lt;id&gt;/approve</code></span>
         </div>
       </div>
+      {wide && open && (
+        <RunPanel
+          id={open}
+          agents={agents}
+          onClose={() => {
+            setClosed(true);
+            setQ({ id: null });
+          }}
+          onChanged={() => {
+            void runs.reload();
+            void reloadProject();
+          }}
+          prev={idx > 0 ? () => setQ({ id: list[idx - 1].id }, false) : undefined}
+          next={idx >= 0 && idx < list.length - 1 ? () => setQ({ id: list[idx + 1].id }, false) : undefined}
+        />
+      )}
+      </div>
       <RunSheet
-        id={open}
+        id={wide ? null : open}
         agents={agents}
         onClose={() => setQ({ id: null })}
         onChanged={() => {

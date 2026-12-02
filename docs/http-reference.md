@@ -96,6 +96,8 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | DELETE | `/webhooks/{id}` | S |
 | GET | `/events` | S |
 | GET | `/policies` | S |
+| PUT, DELETE | `/policies/{name}` | S |
+| POST | `/policies/check` | S |
 
 ## `/jobs/v1`
 
@@ -133,7 +135,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 
 | Method | Path | Key |
 |---|---|---|
-| GET | `/project`, `/tables`, `/logs` | S |
+| GET | `/project`, `/tables`, `/logs`, `/stats?range=1h\|24h\|7d` | S |
 | POST | `/sql` | S |
 
 ## Errors

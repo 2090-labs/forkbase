@@ -70,6 +70,49 @@ pub fn parse(text: &str) -> Result<Rules, String> {
     Ok(rules)
 }
 
+/// The text of each policy file in `dir`, by name (none if the folder doesn't exist).
+pub fn files(cfg: &AgentsConfig) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(rd) = std::fs::read_dir(&cfg.policies) else { return out };
+    for p in rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")) {
+        let Some(name) = p.file_stem().and_then(|s| s.to_str()).filter(|n| plain_name(n)) else { continue };
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            out.insert(name.to_string(), text);
+        }
+    }
+    out
+}
+
+/// A policy file's rules as the engine's JSON (`check_merge_policy`'s `rules`), checked as `parse` checks them, with
+/// `system_tables` added to `review_tables` as `sync` adds them.
+pub fn rules_json(text: &str, system_tables: &[String]) -> Result<Value, String> {
+    parse(text)?;
+    let t: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut v = serde_json::to_value(&t).map_err(|e| e.to_string())?;
+    if !system_tables.is_empty() {
+        let mut all: Vec<Value> = match v.get("review_tables") {
+            Some(Value::Array(a)) => a.clone(),
+            Some(Value::String(s)) => s.split(',').map(|x| Value::String(x.trim().to_string())).filter(|x| x != "").collect(),
+            _ => vec![],
+        };
+        for t in system_tables {
+            if !all.iter().any(|x| x == t.as_str()) {
+                all.push(Value::String(t.clone()));
+            }
+        }
+        v["review_tables"] = Value::Array(all);
+    }
+    Ok(v)
+}
+
+/// What `check_merge_policy` answered, as the rules a merge breaks (none: it would merge on its own).
+pub fn broken_of(text: &str) -> Vec<String> {
+    let Some(rest) = text.split_once("would wait for a person under ").map(|x| x.1) else { return vec![] };
+    let Some(list) = rest.split_once(": it ").map(|x| x.1) else { return vec![rest.to_string()] };
+    let list = list.split(" (rows both sides changed").next().unwrap_or(list);
+    list.split("; it ").map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
 /// Adds `tables` to the policy's `review_tables`.
 fn hold_also(rules: &mut Rules, tables: &[String]) {
     if tables.is_empty() {
@@ -146,6 +189,24 @@ mod tests {
         assert_eq!(r["check_reads"], "true");
         assert!(parse("\"bad key\" = 1").is_err());
         assert!(parse("x = { a = 1 }").is_err());
+    }
+
+    #[test]
+    fn rules_for_the_engine() {
+        let v = rules_json("max_rows = 50\nreview_tables = [\"payments\"]\nmax_age = \"1h\"\n", &["forkbase.x".into()]).unwrap();
+        assert_eq!(v["max_rows"], 50);
+        assert_eq!(v["review_tables"], serde_json::json!(["payments", "forkbase.x"]));
+        assert_eq!(v["max_age"], "1h");
+        assert!(rules_json("\"bad key\" = 1", &[]).is_err());
+    }
+
+    #[test]
+    fn reads_the_check() {
+        assert!(broken_of("w's merge would go through on its own under merge policy p (rows both sides changed are merge_preview's: a merge that doesn't settle them fails anyway)").is_empty());
+        assert_eq!(
+            broken_of("w's merge would wait for a person under those rules: it deletes 2 rows (at most 0); it changes payments (review_tables) (rows both sides changed are merge_preview's: a merge that doesn't settle them fails anyway)"),
+            vec!["deletes 2 rows (at most 0)".to_string(), "changes payments (review_tables)".to_string()]
+        );
     }
 
     #[test]

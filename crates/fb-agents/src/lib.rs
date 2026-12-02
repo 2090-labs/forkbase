@@ -264,6 +264,11 @@ impl Agents {
         }
     }
 
+    /// Chronos mode: Forkbase's own tables, which every policy holds for review.
+    pub(crate) async fn system_tables(&self) -> Vec<String> {
+        self.inner.system_tables.read().await.clone()
+    }
+
     /// Applies the policies in `agents.policies` (and the default one) to the engine.
     pub(crate) async fn sync_policies(&self) -> Result<(), String> {
         let system = self.inner.system_tables.read().await.clone();
