@@ -395,7 +395,7 @@ impl Jobs {
         }
     }
 
-    async fn end_attempt(&self, id: &str, _n: i32, status: &str, error: Option<&str>, exit: Option<i32>, logs: &str) {
+    async fn end_attempt(&self, id: &str, n: i32, status: &str, error: Option<&str>, exit: Option<i32>, logs: &str) {
         let Ok(c) = self.db().conn().await else { return };
         let _ = c
             .execute(
@@ -404,6 +404,33 @@ impl Jobs {
                 &[&id, &status, &error, &exit, &logs, &now_ms()],
             )
             .await;
+        self.ledger_attempt(&c, id, n, status, error).await;
+    }
+
+    /// An attempt of a job that works in an agent run's world, into that run's ledger.
+    async fn ledger_attempt(&self, c: &fb_db::Conn, id: &str, n: i32, status: &str, error: Option<&str>) {
+        let Some(a) = self.agents() else { return };
+        let Ok(rows) = c
+            .query(
+                "select j.agent_run, j.function, t.started_at, t.ended_at from jobs.jobs j \
+                 join jobs.attempts t on t.job_id = j.id where j.id = $1 and t.n = $2",
+                &[&id, &n],
+            )
+            .await
+        else {
+            return;
+        };
+        let Some(r) = rows.first() else { return };
+        let Some(run) = r.get::<_, Option<String>>(0) else { return };
+        let (f, start, end): (String, i64, Option<i64>) = (r.get(1), r.get(2), r.get(3));
+        let took = end.map(|e| std::time::Duration::from_millis((e - start).max(0) as u64));
+        let ok = matches!(status, "succeeded" | "slept");
+        let summary = match error {
+            Some(e) => format!("Job {f}, attempt {n}: {status}: {e}"),
+            None => format!("Job {f}, attempt {n}: {status}"),
+        };
+        let detail = serde_json::json!({ "job": id, "function": f, "attempt": n, "status": status, "error": error });
+        a.observe().record(&run, "job.attempt", ok, took, Some(&format!("job:{f}")), summary, detail);
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1,0 +1,43 @@
+# Claims desk: Forkbase (Chronos engine inside) and a small insurance app on it.
+#
+#   docker compose up
+#   open http://127.0.0.1:3000          the claims desk
+#   open http://127.0.0.1:8000          Forkbase's dashboard (sign in with the service key in /data/api-keys.json)
+#
+# ANTHROPIC_API_KEY=... docker compose up   lets Claude write each decision's note (the decision stays rule-based).
+# FORKBASE_IMAGE=forkbase:dev               uses an image you built (deploy/Dockerfile) instead of the release.
+
+services:
+  forkbase:
+    image: ${FORKBASE_IMAGE:-ghcr.io/2090-labs/forkbase:latest}
+    # no image to pull: build it from this checkout (compiling Forkbase wants 8 GB of memory)
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    environment:
+      FORKBASE_DB: chronos
+    volumes:
+      - fbdata:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  app:
+    image: node:22-alpine
+    working_dir: /claims
+    command: ["node", "app/server.mjs"]
+    environment:
+      FORKBASE_URL: http://forkbase:8000
+      FORKBASE_KEYS_FILE: /fb/api-keys.json
+      LIMIT_CENTS: "100000"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./:/claims:ro
+      # the service key, written by Forkbase on its first start
+      - fbdata:/fb:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - forkbase
+
+volumes:
+  fbdata:

@@ -1,0 +1,42 @@
+# The release image: Forkbase and the Chronos engine from their signed GitHub releases, no compiling. Node 22 is in
+# it, so TypeScript and JavaScript jobs run in the container (Python jobs need an image with python3).
+#
+#   docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
+#     --build-arg VERSION=0.1.0 --build-arg ENGINE_VERSION=0.9.2 -t ghcr.io/2090-labs/forkbase:0.1.0 .
+#
+# Each tarball's checksum is checked against its release's SHA256SUMS.
+
+FROM debian:bookworm-slim AS fetch
+ARG VERSION=0.1.0
+ARG ENGINE_VERSION=0.9.2
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+WORKDIR /w
+RUN set -eu; \
+    case "$TARGETARCH" in amd64) t=x86_64-unknown-linux-musl ;; arm64) t=aarch64-unknown-linux-musl ;; *) echo "unsupported $TARGETARCH"; exit 1 ;; esac; \
+    fb="https://github.com/2090-labs/forkbase/releases/download/v${VERSION}"; \
+    curl -fsSL -o fb.tar.gz "$fb/forkbase-$t.tar.gz"; curl -fsSL -o fb.sums "$fb/SHA256SUMS"; \
+    echo "$(grep " forkbase-$t.tar.gz\$" fb.sums | cut -d' ' -f1)  fb.tar.gz" | sha256sum -c -; \
+    mkdir fb; tar -xzf fb.tar.gz -C fb; install -m 755 fb/forkbase /forkbase; \
+    en="https://github.com/2090-labs/Chronos-DB/releases/download/v${ENGINE_VERSION}"; \
+    curl -fsSL -o en.tar.gz "$en/chronos-$t.tar.gz"; curl -fsSL -o en.sums "$en/SHA256SUMS"; \
+    echo "$(grep " chronos-$t.tar.gz\$" en.sums | cut -d' ' -f1)  en.tar.gz" | sha256sum -c -; \
+    mkdir en; tar -xzf en.tar.gz -C en; install -m 755 en/chronos /chronos; \
+    mkdir -p /data
+
+FROM gcr.io/distroless/nodejs22-debian12:nonroot
+ARG VERSION=0.1.0
+LABEL org.opencontainers.image.source="https://github.com/2090-labs/forkbase" \
+      org.opencontainers.image.title="Forkbase" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2"
+COPY --from=fetch /forkbase /usr/local/bin/forkbase
+COPY --from=fetch /chronos /usr/local/bin/chronos
+# The data folder belongs to the image's nonroot user (65532), so a fresh named volume starts writable.
+COPY --from=fetch --chown=65532:65532 /data /data
+ENV FORKBASE_DATA=/data FORKBASE_LISTEN=0.0.0.0:8000 FORKBASE_CHRONOS_BIN=/usr/local/bin/chronos \
+    FORKBASE_NODE_BIN=/nodejs/bin/node
+VOLUME /data
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/forkbase"]
+CMD ["start"]

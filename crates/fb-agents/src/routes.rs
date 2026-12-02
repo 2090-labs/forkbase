@@ -18,6 +18,7 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/runs/{{id}}"), get(get_run))
         .route(&format!("{p}/runs/{{id}}/sql"), post(run_sql))
         .route(&format!("{p}/runs/{{id}}/changes"), get(changes))
+        .route(&format!("{p}/runs/{{id}}/ledger"), get(ledger))
         .route(&format!("{p}/runs/{{id}}/propose"), post(propose))
         .route(&format!("{p}/runs/{{id}}/approve"), post(approve))
         .route(&format!("{p}/runs/{{id}}/reject"), post(reject))
@@ -137,6 +138,25 @@ async fn changes(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, 
     let who = a.who(&h).await?;
     let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(200);
     ok(a.changes(&who, &id, limit, q.get("view").map(String::as_str)).await?)
+}
+
+/// `GET /runs/:id/ledger?after=<entry id>&limit=`: the run's steps, oldest first; `?format=jsonl` as JSON lines, one
+/// entry each, for export.
+async fn ledger(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Out {
+    let who = a.who(&h).await?;
+    let limit: i64 = q.get("limit").and_then(|x| x.parse().ok()).unwrap_or(1000);
+    let entries = a.run_ledger(&who, &id, q.get("after").map(String::as_str), limit).await?;
+    if q.get("format").map(String::as_str) == Some("jsonl") {
+        let mut out = String::new();
+        for e in &entries {
+            out.push_str(&serde_json::to_string(e).unwrap_or_default());
+            out.push('\n');
+        }
+        return Ok(([(axum::http::header::CONTENT_TYPE, "application/x-ndjson")], out).into_response());
+    }
+    // a full page: there may be more after its last entry
+    let next = if entries.len() as i64 >= limit.clamp(1, 5000) { entries.last().map(|e| e.id.clone()) } else { None };
+    ok(json!({ "run": id, "entries": entries, "next": next }))
 }
 
 async fn propose(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {

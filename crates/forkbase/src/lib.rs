@@ -53,6 +53,8 @@ pub struct App {
     pub(crate) database_url: Option<String>,
     /// Where apps reach the database, as the dashboard shows it (no secrets).
     pub connection: serde_json::Value,
+    /// The run ledger and its export.
+    pub observe: fb_observe::Observe,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -86,6 +88,8 @@ impl Running {
         for w in &self.workers {
             w.abort();
         }
+        // what the ledger holds is written before the database goes
+        self.app.observe.flush().await;
         if let Some(a) = &self.app.agents {
             a.stop().await;
         }
@@ -214,8 +218,11 @@ async fn bring_up(
     let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone())
         .map_err(|e| format!("storage: {e}"))?;
     storage.prepare().await.map_err(|e| format!("storage: {e}"))?;
-    let agents = agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default()).await?;
-    let mut workers = agents.as_ref().map(|a| a.start()).unwrap_or_default();
+    let observe = fb_observe::Observe::new(db.clone(), cfg.observe.clone()).map_err(|e| format!("observe: {e}"))?;
+    let mut workers = observe.start().await;
+    let agents =
+        agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default(), &observe).await?;
+    workers.extend(agents.as_ref().map(|a| a.start()).unwrap_or_default());
     let jobs = fb_jobs::Jobs::new(
         db.clone(),
         auth.clone(),
@@ -249,6 +256,7 @@ async fn bring_up(
         data: cfg.data.clone(),
         database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
         connection: ops::connection(cfg, url, addr),
+        observe,
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
@@ -273,6 +281,7 @@ async fn agents(
     auth: &Auth,
     engine: Option<Engine>,
     external_url: &str,
+    observe: &fb_observe::Observe,
 ) -> Result<Option<fb_agents::Agents>, String> {
     let mut spec = None;
     if cfg.mode == DbMode::Postgres {
@@ -296,6 +305,7 @@ async fn agents(
         external_url: external_url.to_string(),
         spec,
         database_url: cfg.database_url.clone(),
+        observe: observe.clone(),
     };
     let a = fb_agents::Agents::new(db.clone(), auth.clone(), setup)?;
     a.prepare().await.map_err(|e| format!("agents: {e}"))?;

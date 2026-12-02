@@ -266,6 +266,19 @@ pre.sql{border:1px solid var(--border);border-radius:var(--radius-md);background
 ul.words{list-style:none;display:flex;flex-direction:column;gap:var(--space-3)}
 ul.words li{display:flex;gap:var(--space-3);color:var(--fg-light)}
 ul.words code{font-family:var(--font-mono);font-size:var(--text-xs);color:var(--fg)}
+ol.ledger{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border-left:1px solid var(--border)}
+ol.ledger li{display:flex;gap:var(--space-3);padding:var(--space-2) 0 var(--space-2) var(--space-3);position:relative;color:var(--fg-light)}
+ol.ledger li::before{content:"";position:absolute;left:-4px;top:14px;width:7px;height:7px;border-radius:2px;background:var(--brand)}
+ol.ledger li.bad::before{background:var(--destructive)}
+ol.ledger li.bad .line>span:first-child{color:var(--destructive)}
+ol.ledger .when{min-width:64px;padding-top:2px}
+ol.ledger .what{display:flex;flex-direction:column;gap:var(--space-1);min-width:0;flex:1}
+ol.ledger .line{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:baseline;overflow-wrap:anywhere}
+ol.ledger .meta{font-size:var(--text-xs)}
+ol.ledger code{font-family:var(--font-mono);font-size:var(--text-xs)}
+button.link{background:none;border:0;padding:0;color:var(--brand);font:inherit;cursor:pointer;min-height:24px}
+button.link:hover{text-decoration:underline}
+button.link:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:2px}
 .sh-foot{flex:none;border-top:1px solid var(--border);padding:var(--space-3) var(--space-5);display:flex;align-items:center;gap:var(--space-2);background:var(--bg-overlay)}
 .sh-foot .sp{flex:1}
 .cli{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-xs);color:var(--fg-lighter);min-width:0}

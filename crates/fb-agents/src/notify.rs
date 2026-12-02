@@ -71,6 +71,9 @@ impl Agents {
             }
         }
         c.commit().await?;
+        if let Some(r) = run {
+            self.ledger_event(kind, r, payload).await;
+        }
         Ok(true)
     }
 

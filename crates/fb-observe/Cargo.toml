@@ -1,0 +1,19 @@
+[package]
+name = "fb-observe"
+description = "Forkbase: the run ledger (every step of every agent run) and its OpenTelemetry export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fb-core.workspace = true
+fb-db.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true

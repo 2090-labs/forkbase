@@ -90,6 +90,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/runs/{id}` | S, G, R |
 | POST | `/runs/{id}/sql` | S, G, R |
 | GET | `/runs/{id}/changes?view=rows\|summary\|sql&limit=` | S, G, R |
+| GET | `/runs/{id}/ledger?after=&limit=&format=jsonl` | S, G, R |
 | POST | `/runs/{id}/propose`, `/runs/{id}/discard` | S, G, R |
 | POST | `/runs/{id}/approve`, `/runs/{id}/reject`, `/runs/{id}/undo` | S |
 | GET, POST | `/approvals/{token}` | — (a signed approval link) |

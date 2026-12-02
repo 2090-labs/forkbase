@@ -14,7 +14,7 @@ the `forkbase` schema, token prefixes `fb*_`, SDK packages) with no aliases, sin
 | M5 | Dashboard: Next.js (`output: 'export'`) built into the binary at `/dashboard`: tables and SQL, auth users, storage, agents and runs, approvals, worlds and undo, logs | done |
 | M6 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers (adds the dashboard's jobs pages) | done |
 | M7 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | done |
-| M8 | Observability (run ledger, OpenTelemetry), docs, signed releases (`--profile dist`) and image, example app | |
+| M8 | Observability (run ledger, OpenTelemetry), docs, signed releases (`--profile dist`) and image, example app | done |
 
 ## Design notes
 

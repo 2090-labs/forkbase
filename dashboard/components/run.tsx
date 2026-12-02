@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Agent, AgentEvent, api, Change, Run } from "@/lib/api";
+import { Agent, api, Change, Run } from "@/lib/api";
 import { useApi, useKey } from "@/lib/hooks";
 import { ago, cell, highlight, when } from "@/lib/format";
 import { Btn, Callout, Check, Cli, Copy, Empty, Kv, Sheet, StatusPill, Tabs, useConfirm, useToast } from "./ui";
@@ -218,23 +218,57 @@ function Changes({ run }: { run: Run }) {
   );
 }
 
-function Events({ run }: { run: Run }) {
-  const ev = useApi<{ events: AgentEvent[] }>(`/agents/v1/events?run=${run.id}&limit=100`);
-  const list = ev.data?.events ?? [];
+type LedgerEntry = {
+  id: string;
+  at: number;
+  kind: string;
+  status: "ok" | "error";
+  duration_ms: number | null;
+  actor: string | null;
+  summary: string;
+  detail: Record<string, any>;
+};
+
+/** The run's ledger: every step it took (its SQL, tool calls, proposal, the decision, an undo), oldest first. */
+function Ledger({ run }: { run: Run }) {
+  const live = run.status === "open" || run.status === "held";
+  const l = useApi<{ entries: LedgerEntry[]; next: string | null }>(`/agents/v1/runs/${run.id}/ledger?limit=500`, live ? 3000 : undefined);
+  const [open, setOpen] = useState<string | null>(null);
+  const list = l.data?.entries ?? [];
+  if (l.error) return <Callout tone="bad" title="Couldn't load the ledger">{l.error.message}</Callout>;
   if (!list.length) return null;
   return (
     <div className="stack">
-      <span className="label">Timeline</span>
-      <ul className="words">
-        {list.map((e) => (
-          <li key={e.id}>
-            <span className="mono muted num" style={{ minWidth: 64 }}>{ago(e.created_at)}</span>
-            <span>
-              <code>{e.type}</code> {e.data?.by && <span className="muted">by {String(e.data.by)}</span>} {e.data?.rows !== undefined && <span className="muted">· {String(e.data.rows)} rows</span>}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <div className="sec-head">
+        <span className="label">Ledger</span>
+        <span className="sp" />
+        <span className="muted">{list.length} {list.length === 1 ? "step" : "steps"}{l.data?.next ? ", more in the API" : ""}</span>
+      </div>
+      <ol className="ledger">
+        {list.map((e) => {
+          const sql = typeof e.detail?.sql === "string" ? e.detail.sql : null;
+          const expanded = open === e.id;
+          return (
+            <li key={e.id} className={e.status === "error" ? "bad" : undefined}>
+              <span className="mono muted num when" title={when(e.at)}>{ago(e.at)}</span>
+              <span className="what">
+                <span className="line">
+                  <span>{e.summary}</span>
+                  {e.duration_ms != null && <span className="muted num">{e.duration_ms} ms</span>}
+                  {e.detail?.via && <span className="muted">via {String(e.detail.via)}</span>}
+                  {sql && (
+                    <button type="button" className="link" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : e.id)}>
+                      {expanded ? "Hide SQL" : "SQL"}
+                    </button>
+                  )}
+                </span>
+                <span className="muted mono meta"><code>{e.kind}</code>{e.actor ? ` · ${e.actor}` : ""}</span>
+                {expanded && sql && <pre className="sql" tabIndex={0} dangerouslySetInnerHTML={{ __html: highlight(sql) }} />}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }
@@ -431,7 +465,7 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
             </label>
           )}
           {!changesFirst && <Changes run={run} />}
-          <Events run={run} />
+          <Ledger run={run} />
         </>
       )}
     </>

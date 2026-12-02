@@ -1,0 +1,4 @@
+# Small claims: the bot's decision lands on its own. One claim per run, only the claims table, never a delete.
+tables = ["claims"]
+max_rows = 1
+max_deletes = 0
