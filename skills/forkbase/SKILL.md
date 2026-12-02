@@ -78,5 +78,5 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 - Job statuses: `queued`, `running`, `succeeded`, `failed`, `canceled`.
 - Webhook signature: `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` with the `whsec_` secret.
 - Names (agents, policies): letters, digits, `_`. Function names also allow `-`.
-- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python's `forkbase` isn't on PyPI yet:
-  `pip install ./sdk/python` from a checkout. Inside jobs both are already there, no install.
+- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python: `pip install
+  forkbase`. Inside jobs both are already there, no install.

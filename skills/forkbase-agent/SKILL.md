@@ -35,7 +35,7 @@ policy: a job can end `held` too.
 
 - **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
   Writes there are part of the run; propose through the API or MCP when done.
-- **SDK.** `npm i @chronosdb/forkbase`, or for Python `pip install ./sdk/python` from a checkout (not on PyPI yet):
+- **SDK.** `npm i @chronosdb/forkbase`, or `pip install forkbase`:
 
   ```ts
   import { createClient } from "@chronosdb/forkbase";

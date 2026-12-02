@@ -147,8 +147,7 @@ Do only the parts the user picked.
 
 - **Clients.** Tables, auth, storage and realtime use supabase-js / supabase-py:
   `createClient(process.env.FORKBASE_URL, process.env.FORKBASE_ANON_KEY, { auth: { flowType: "pkce" } })`.
-  Agents and jobs use the `forkbase` SDK (`npm i @chronosdb/forkbase`; Python's `forkbase` isn't on PyPI yet,
-  install from the repository's `sdk/` folder). Server code only gets the service key.
+  Agents and jobs use the `forkbase` SDK (`npm i @chronosdb/forkbase` / `pip install forkbase`). Server code only gets the service key.
 - **Tables.** Write the schema as a SQL migration file in the app (`db/001_init.sql` or the framework's place) and run
   it with the dashboard's SQL editor, `psql`, or `POST /platform/v1/sql` with the service key. For every table people
   reach: `grant` it to `authenticated` (and `anon` if public), `enable row level security`, and a policy using

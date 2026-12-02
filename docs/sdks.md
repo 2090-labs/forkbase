@@ -12,8 +12,8 @@ npm i @chronosdb/forkbase          # Node 18+, browsers, Deno, Bun
 pip install forkbase    # Python 3.9+, standard library only
 ```
 
-> The TypeScript SDK is on npm as `@chronosdb/forkbase` (npm refuses the bare name `forkbase`). Python's isn't on
-> PyPI yet: `pip install ./sdk/python` from a checkout.
+> The TypeScript SDK is on npm as `@chronosdb/forkbase` (npm refuses the bare name `forkbase`); the Python SDK is on
+> PyPI as `forkbase`.
 
 ## TypeScript
 
