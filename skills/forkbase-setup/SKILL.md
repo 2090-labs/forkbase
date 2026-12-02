@@ -147,7 +147,7 @@ Do only the parts the user picked.
 
 - **Clients.** Tables, auth, storage and realtime use supabase-js / supabase-py:
   `createClient(process.env.FORKBASE_URL, process.env.FORKBASE_ANON_KEY, { auth: { flowType: "pkce" } })`.
-  Agents and jobs use the `forkbase` SDK (`npm i forkbase` / `pip install forkbase`; until they're on the registries,
+  Agents and jobs use the `forkbase` SDK (`npm i @chronosdb/forkbase`; Python's `forkbase` isn't on PyPI yet,
   install from the repository's `sdk/` folder). Server code only gets the service key.
 - **Tables.** Write the schema as a SQL migration file in the app (`db/001_init.sql` or the framework's place) and run
   it with the dashboard's SQL editor, `psql`, or `POST /platform/v1/sql` with the service key. For every table people
@@ -166,7 +166,7 @@ Do only the parts the user picked.
   3. write the agent's code with `fb.agents.withRun(intent, async (run) => { ... })`, and handle all three outcomes:
      `merged`, `held` (tell a person; don't retry), `conflict` (start again on fresh data).
 - **Background jobs.** Put functions in `functions/<name>/index.ts` (or `main.py`); `import { step, sleep } from
-  "forkbase"`; deploy with `forkbase deploy functions/<name>`, add `--cron` or `--agent` as needed. No npm or pip
+  "@chronosdb/forkbase"`; deploy with `forkbase deploy functions/<name>`, add `--cron` or `--agent` as needed. No npm or pip
   dependencies are installed on the server: bundle with esbuild or use the standard library.
 
 ## Step 5. Connect your own tools (optional)

@@ -167,7 +167,7 @@ async fn flow(mode: DbMode) {
     // the step journal across retries: the step done in attempt 1 isn't run again in attempt 2
     t.deploy(json!({
         "name": "flaky",
-        "files": { "index.mjs": "import { step } from \"forkbase\";\n\
+        "files": { "index.mjs": "import { step } from \"@chronosdb/forkbase\";\n\
                    export default async (p, ctx) => {\n\
                      const a = await step(\"a\", () => ({ at: ctx.job.attempt }));\n\
                      if (ctx.job.attempt < 2) throw new Error(\"boom\");\n\

@@ -268,7 +268,7 @@ forkbase invoke welcome --payload '{"email": "ada@example.com"}' --wait 30
 
 ```ts
 // index.ts: the default export (or `handler`) gets the payload and a context
-import { step, sleep } from "forkbase";
+import { step, sleep } from "@chronosdb/forkbase";
 export default async function (payload: { email: string }) {
   await step("welcome", () => send(payload.email, "welcome"));  // done once, even when a later step fails and the job retries
   await sleep("a-day", 86_400);                                  // the job leaves its worker and comes back tomorrow
@@ -296,7 +296,7 @@ export default async function (payload: { email: string }) {
 - **Agent functions:** deploy with `agent` set and each job runs as a run of that agent: `DATABASE_URL` is its own
   world, and when the job ends well the run is proposed, so the agent's merge policy decides what reaches the data
   (a held run still counts as succeeded; a conflict fails the job). A failed or canceled job discards its world.
-  `sql(query, params)` from `forkbase` runs in that world. A world lives `agents.run_ttl_s`: a job whose world expires
+  `sql(query, params)` from the SDK runs in that world. A world lives `agents.run_ttl_s`: a job whose world expires
   while it sleeps, after steps ran in it, fails rather than go on in a new one.
 - **Config:** `[jobs]` in `forkbase.toml`: `enabled` (this server runs jobs), `workers`, `node_bin`, `python_bin`,
   default and maximum time and memory, `max_attempts`, `log_bytes`, `keep_days`. A server without a runtime leaves
@@ -332,12 +332,12 @@ claude mcp add --transport http forkbase https://api.example.com/mcp
 
 ## SDKs
 
-`sdk/typescript` (npm `forkbase`, no dependencies, Node 18+, browsers, Deno, Bun) and `sdk/python` (`forkbase`,
+`sdk/typescript` (npm `@chronosdb/forkbase`, no dependencies, Node 18+, browsers, Deno, Bun) and `sdk/python` (`forkbase`,
 standard library only) cover what Supabase's clients don't: agents' runs and jobs. `client.supabase()` hands back a
 supabase-js or supabase-py client for tables, auth, storage and realtime.
 
 ```ts
-import { createClient } from "forkbase";
+import { createClient } from "@chronosdb/forkbase";
 const fb = createClient("https://api.example.com", process.env.FORKBASE_AGENT_TOKEN!);
 const { outcome } = await fb.agents.withRun("close stale carts", async (run) => {
   await run.sql("update carts set closed = true where updated_at < now() - interval '30 days'");

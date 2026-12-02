@@ -4,21 +4,21 @@ Two kinds of client work with Forkbase:
 
 - **supabase-js / supabase-py** for tables, auth, storage and realtime. Forkbase speaks their APIs; point them at
   your Forkbase URL and anon key.
-- **`forkbase`** (TypeScript and Python) for what Supabase's clients don't cover: agents' runs and jobs. No
+- **`@chronosdb/forkbase`** (TypeScript) and **`forkbase`** (Python) for what Supabase's clients don't cover: agents' runs and jobs. No
   dependencies.
 
 ```bash
-npm i forkbase          # Node 18+, browsers, Deno, Bun
+npm i @chronosdb/forkbase          # Node 18+, browsers, Deno, Bun
 pip install forkbase    # Python 3.9+, standard library only
 ```
 
-> The packages are published with Forkbase's first release. Until then install from a checkout:
-> `npm i ./sdk/typescript` or `pip install ./sdk/python`.
+> The TypeScript SDK is on npm as `@chronosdb/forkbase` (npm refuses the bare name `forkbase`). Python's isn't on
+> PyPI yet: `pip install ./sdk/python` from a checkout.
 
 ## TypeScript
 
 ```ts
-import { createClient } from "forkbase";
+import { createClient } from "@chronosdb/forkbase";
 
 const fb = createClient("https://api.myapp.com", process.env.FORKBASE_AGENT_TOKEN!);
 
@@ -88,7 +88,7 @@ Errors throw `ForkbaseError` with `status`, `code` and `body`.
 ### Inside a job
 
 ```ts
-import { step, sleep, sql, context } from "forkbase";
+import { step, sleep, sql, context } from "@chronosdb/forkbase";
 ```
 
 | | |

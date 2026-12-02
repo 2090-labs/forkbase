@@ -1,5 +1,5 @@
 {
-  "name": "forkbase",
+  "name": "@chronosdb/forkbase",
   "version": "0.1.0",
   "description": "Forkbase for TypeScript and JavaScript: agents' runs (worlds, propose, review), jobs, and the job runtime's helpers. Tables, auth, storage and realtime work with supabase-js.",
   "type": "module",
@@ -13,5 +13,6 @@
   "peerDependencies": { "@supabase/supabase-js": "^2" },
   "peerDependenciesMeta": { "@supabase/supabase-js": { "optional": true } },
   "license": "FSL-1.1-ALv2",
+  "homepage": "https://chronos.2090.tech/forkbase",
   "keywords": ["forkbase", "agents", "database", "mcp", "supabase"]
 }

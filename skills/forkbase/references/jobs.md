@@ -12,7 +12,7 @@ Every `/jobs/v1` route except `/self` takes the service key.
 
 ```ts
 // welcome/index.ts
-import { step, sleep } from "forkbase";
+import { step, sleep } from "@chronosdb/forkbase";
 
 export default async function (payload: { email: string }, ctx) {
   await step("welcome", () => sendEmail(payload.email, "Welcome!"));   // runs once, even if a later step fails
@@ -60,8 +60,8 @@ forkbase deploy ./nightly.py --cron "0 3 * * *"
 | `FORKBASE_JOB_TOKEN` | the job's `fbj_` token, for its steps and sleeps |
 | `DATABASE_URL`, `FORKBASE_RUN_ID`, `FORKBASE_RUN_TOKEN` | agent functions only: the job's world |
 
-- The `forkbase` module (`step`, `sleep`, `sql`, `context`, `createClient`) is shipped with every job: import it
-  without installing it.
+- The SDK (`step`, `sleep`, `sql`, `context`, `createClient`) is shipped with every job: import it from
+  `@chronosdb/forkbase` (or `forkbase`) in TypeScript, `forkbase` in Python, without installing it.
 - **Dependencies are not installed.** Deploy sends your text files; `node_modules`, virtualenvs and binaries are left
   out. Use the standard library and `fetch`, or bundle your function into one file first (`esbuild index.ts --bundle
   --platform=node --format=esm --outfile=dist/index.mjs`).
@@ -172,7 +172,7 @@ triggers); use a `run.merged` event trigger for those.
 
 Deploy with `agent` set and every job runs as a run of that agent:
 
-- `DATABASE_URL` is the job's own world, and `sql(query, params)` from `forkbase` runs there.
+- `DATABASE_URL` is the job's own world, and `sql(query, params)` from the SDK runs there.
 - When the job ends well, the run is proposed, so the agent's merge policy decides. A held run still counts as a
   succeeded job; a conflict fails the job.
 - A failed or canceled job discards its world.
@@ -180,7 +180,7 @@ Deploy with `agent` set and every job runs as a run of that agent:
   than go on in a new world.
 
 ```ts
-import { sql } from "forkbase";
+import { sql } from "@chronosdb/forkbase";
 export default async function () {
   await sql("update carts set closed = true where updated_at < now() - interval '30 days'");
 }

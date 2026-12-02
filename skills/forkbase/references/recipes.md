@@ -173,7 +173,7 @@ Each person gets only rows their RLS lets them select. Re-read the table when th
 3. The agent's code:
 
    ```ts
-   import { createClient } from "forkbase";
+   import { createClient } from "@chronosdb/forkbase";
    const fb = createClient(process.env.FORKBASE_URL!, process.env.FORKBASE_AGENT_TOKEN!);
 
    const { outcome } = await fb.agents.withRun("label new tickets by topic", async (run) => {
@@ -208,7 +208,7 @@ const run = await fb.agents.run("tidy my notes", { actAs: userAccessToken });
 
 ```ts
 // functions/onboarding/index.ts
-import { step, sleep } from "forkbase";
+import { step, sleep } from "@chronosdb/forkbase";
 export default async function (payload: { userId: string; email: string }) {
   await step("welcome", () => send(payload.email, "welcome"));
   await sleep("wait-3-days", 3 * 86_400);
@@ -244,7 +244,7 @@ Or from your server: `await fb.jobs.invoke("onboarding", { userId, email })` wit
 
 ```ts
 // functions/close-carts/index.ts
-import { sql } from "forkbase";
+import { sql } from "@chronosdb/forkbase";
 export default async function () {
   const r = await sql("update carts set closed = true where closed = false and updated_at < now() - interval '30 days'");
   return { rows: r.rows.length };

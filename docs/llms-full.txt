@@ -147,7 +147,7 @@ rows it would delete. Approve it and they go; reject it and nothing happened. If
 The same in TypeScript:
 
 ```ts
-import { createClient } from "forkbase";
+import { createClient } from "@chronosdb/forkbase";
 const fb = createClient("http://127.0.0.1:8000", process.env.FORKBASE_AGENT_TOKEN!);
 const { outcome } = await fb.agents.withRun("delete closed tickets", (run) =>
   run.sql("delete from tickets where status = $1", ["closed"]),
@@ -979,7 +979,7 @@ Every `/jobs/v1` route except `/self` takes the service key.
 
 ```ts
 // welcome/index.ts
-import { step, sleep } from "forkbase";
+import { step, sleep } from "@chronosdb/forkbase";
 
 export default async function (payload: { email: string }, ctx) {
   await step("welcome", () => sendEmail(payload.email, "Welcome!"));   // runs once, even if a later step fails
@@ -1027,8 +1027,8 @@ forkbase deploy ./nightly.py --cron "0 3 * * *"
 | `FORKBASE_JOB_TOKEN` | the job's `fbj_` token, for its steps and sleeps |
 | `DATABASE_URL`, `FORKBASE_RUN_ID`, `FORKBASE_RUN_TOKEN` | agent functions only: the job's world |
 
-- The `forkbase` module (`step`, `sleep`, `sql`, `context`, `createClient`) is shipped with every job: import it
-  without installing it.
+- The SDK (`step`, `sleep`, `sql`, `context`, `createClient`) is shipped with every job: import it from
+  `@chronosdb/forkbase` (or `forkbase`) in TypeScript, `forkbase` in Python, without installing it.
 - **Dependencies are not installed.** Deploy sends your text files; `node_modules`, virtualenvs and binaries are left
   out. Use the standard library and `fetch`, or bundle your function into one file first (`esbuild index.ts --bundle
   --platform=node --format=esm --outfile=dist/index.mjs`).
@@ -1139,7 +1139,7 @@ triggers); use a `run.merged` event trigger for those.
 
 Deploy with `agent` set and every job runs as a run of that agent:
 
-- `DATABASE_URL` is the job's own world, and `sql(query, params)` from `forkbase` runs there.
+- `DATABASE_URL` is the job's own world, and `sql(query, params)` from the SDK runs there.
 - When the job ends well, the run is proposed, so the agent's merge policy decides. A held run still counts as a
   succeeded job; a conflict fails the job.
 - A failed or canceled job discards its world.
@@ -1147,7 +1147,7 @@ Deploy with `agent` set and every job runs as a run of that agent:
   than go on in a new world.
 
 ```ts
-import { sql } from "forkbase";
+import { sql } from "@chronosdb/forkbase";
 export default async function () {
   await sql("update carts set closed = true where updated_at < now() - interval '30 days'");
 }
@@ -1261,21 +1261,21 @@ Two kinds of client work with Forkbase:
 
 - **supabase-js / supabase-py** for tables, auth, storage and realtime. Forkbase speaks their APIs; point them at
   your Forkbase URL and anon key.
-- **`forkbase`** (TypeScript and Python) for what Supabase's clients don't cover: agents' runs and jobs. No
+- **`@chronosdb/forkbase`** (TypeScript) and **`forkbase`** (Python) for what Supabase's clients don't cover: agents' runs and jobs. No
   dependencies.
 
 ```bash
-npm i forkbase          # Node 18+, browsers, Deno, Bun
+npm i @chronosdb/forkbase          # Node 18+, browsers, Deno, Bun
 pip install forkbase    # Python 3.9+, standard library only
 ```
 
-> The packages are published with Forkbase's first release. Until then install from a checkout:
-> `npm i ./sdk/typescript` or `pip install ./sdk/python`.
+> The TypeScript SDK is on npm as `@chronosdb/forkbase` (npm refuses the bare name `forkbase`). Python's isn't on
+> PyPI yet: `pip install ./sdk/python` from a checkout.
 
 ## TypeScript
 
 ```ts
-import { createClient } from "forkbase";
+import { createClient } from "@chronosdb/forkbase";
 
 const fb = createClient("https://api.myapp.com", process.env.FORKBASE_AGENT_TOKEN!);
 
@@ -1345,7 +1345,7 @@ Errors throw `ForkbaseError` with `status`, `code` and `body`.
 ### Inside a job
 
 ```ts
-import { step, sleep, sql, context } from "forkbase";
+import { step, sleep, sql, context } from "@chronosdb/forkbase";
 ```
 
 | | |
@@ -2321,7 +2321,7 @@ Each person gets only rows their RLS lets them select. Re-read the table when th
 3. The agent's code:
 
    ```ts
-   import { createClient } from "forkbase";
+   import { createClient } from "@chronosdb/forkbase";
    const fb = createClient(process.env.FORKBASE_URL!, process.env.FORKBASE_AGENT_TOKEN!);
 
    const { outcome } = await fb.agents.withRun("label new tickets by topic", async (run) => {
@@ -2356,7 +2356,7 @@ const run = await fb.agents.run("tidy my notes", { actAs: userAccessToken });
 
 ```ts
 // functions/onboarding/index.ts
-import { step, sleep } from "forkbase";
+import { step, sleep } from "@chronosdb/forkbase";
 export default async function (payload: { userId: string; email: string }) {
   await step("welcome", () => send(payload.email, "welcome"));
   await sleep("wait-3-days", 3 * 86_400);
@@ -2392,7 +2392,7 @@ Or from your server: `await fb.jobs.invoke("onboarding", { userId, email })` wit
 
 ```ts
 // functions/close-carts/index.ts
-import { sql } from "forkbase";
+import { sql } from "@chronosdb/forkbase";
 export default async function () {
   const r = await sql("update carts set closed = true where closed = false and updated_at < now() - interval '30 days'");
   return { rows: r.rows.length };
@@ -2532,7 +2532,7 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
    until granted. `auth.uid()` returns **text** (the user's id): compare it to a `text` column.
 3. **supabase-js works as is.** `createClient(FORKBASE_URL, ANON_KEY, { auth: { flowType: "pkce" } })`. Use it for
    tables, auth, storage and realtime. Not supported yet: `rpc`, presence, edge functions (use jobs).
-4. **The `forkbase` SDK is for agents and jobs.** `fb.agents.withRun(intent, fn)` and `fb.jobs.*`. Auth for it is an
+4. **The Forkbase SDK (`@chronosdb/forkbase`, Python `forkbase`) is for agents and jobs.** `fb.agents.withRun(intent, fn)` and `fb.jobs.*`. Auth for it is an
    agent token (`fba_`), a run token (`fbr_`) or the service key.
 5. **Agent writes go through runs.** Start a run, write in its world (`run.sql` or its `database_url`), read
    `changes`, `propose`. Never give an agent the service key or the main database URL.
@@ -2560,8 +2560,8 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 - Job statuses: `queued`, `running`, `succeeded`, `failed`, `canceled`.
 - Webhook signature: `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` with the `whsec_` secret.
 - Names (agents, policies): letters, digits, `_`. Function names also allow `-`.
-- The SDK packages (`forkbase` on npm and PyPI) publish with the first release; until then install from the
-  repository's `sdk/typescript` and `sdk/python`.
+- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python's `forkbase` isn't on PyPI yet:
+  `pip install ./sdk/python` from a checkout. Inside jobs both are already there, no install.
 
 
 ---
@@ -2604,10 +2604,10 @@ policy: a job can end `held` too.
 
 - **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
   Writes there are part of the run; propose through the API or MCP when done.
-- **SDK.** `npm i forkbase` or `pip install forkbase`:
+- **SDK.** `npm i @chronosdb/forkbase`, or for Python `pip install ./sdk/python` from a checkout (not on PyPI yet):
 
   ```ts
-  import { createClient } from "forkbase";
+  import { createClient } from "@chronosdb/forkbase";
   const fb = createClient(process.env.FORKBASE_URL, process.env.FORKBASE_AGENT_TOKEN);
   const { outcome } = await fb.agents.withRun("archive stale carts", async (run) => {
     await run.sql("update carts set archived = true where updated_at < now() - interval '90 days'");
@@ -2784,7 +2784,7 @@ Do only the parts the user picked.
 
 - **Clients.** Tables, auth, storage and realtime use supabase-js / supabase-py:
   `createClient(process.env.FORKBASE_URL, process.env.FORKBASE_ANON_KEY, { auth: { flowType: "pkce" } })`.
-  Agents and jobs use the `forkbase` SDK (`npm i forkbase` / `pip install forkbase`; until they're on the registries,
+  Agents and jobs use the `forkbase` SDK (`npm i @chronosdb/forkbase`; Python's `forkbase` isn't on PyPI yet,
   install from the repository's `sdk/` folder). Server code only gets the service key.
 - **Tables.** Write the schema as a SQL migration file in the app (`db/001_init.sql` or the framework's place) and run
   it with the dashboard's SQL editor, `psql`, or `POST /platform/v1/sql` with the service key. For every table people
@@ -2803,7 +2803,7 @@ Do only the parts the user picked.
   3. write the agent's code with `fb.agents.withRun(intent, async (run) => { ... })`, and handle all three outcomes:
      `merged`, `held` (tell a person; don't retry), `conflict` (start again on fresh data).
 - **Background jobs.** Put functions in `functions/<name>/index.ts` (or `main.py`); `import { step, sleep } from
-  "forkbase"`; deploy with `forkbase deploy functions/<name>`, add `--cron` or `--agent` as needed. No npm or pip
+  "@chronosdb/forkbase"`; deploy with `forkbase deploy functions/<name>`, add `--cron` or `--agent` as needed. No npm or pip
   dependencies are installed on the server: bundle with esbuild or use the standard library.
 
 ## Step 5. Connect your own tools (optional)

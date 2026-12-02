@@ -50,7 +50,7 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
    until granted. `auth.uid()` returns **text** (the user's id): compare it to a `text` column.
 3. **supabase-js works as is.** `createClient(FORKBASE_URL, ANON_KEY, { auth: { flowType: "pkce" } })`. Use it for
    tables, auth, storage and realtime. Not supported yet: `rpc`, presence, edge functions (use jobs).
-4. **The `forkbase` SDK is for agents and jobs.** `fb.agents.withRun(intent, fn)` and `fb.jobs.*`. Auth for it is an
+4. **The Forkbase SDK (`@chronosdb/forkbase`, Python `forkbase`) is for agents and jobs.** `fb.agents.withRun(intent, fn)` and `fb.jobs.*`. Auth for it is an
    agent token (`fba_`), a run token (`fbr_`) or the service key.
 5. **Agent writes go through runs.** Start a run, write in its world (`run.sql` or its `database_url`), read
    `changes`, `propose`. Never give an agent the service key or the main database URL.
@@ -78,5 +78,5 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 - Job statuses: `queued`, `running`, `succeeded`, `failed`, `canceled`.
 - Webhook signature: `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` with the `whsec_` secret.
 - Names (agents, policies): letters, digits, `_`. Function names also allow `-`.
-- The SDK packages (`forkbase` on npm and PyPI) publish with the first release; until then install from the
-  repository's `sdk/typescript` and `sdk/python`.
+- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python's `forkbase` isn't on PyPI yet:
+  `pip install ./sdk/python` from a checkout. Inside jobs both are already there, no install.

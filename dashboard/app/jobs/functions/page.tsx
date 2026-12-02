@@ -14,7 +14,7 @@ import { ago, num } from "@/lib/format";
 const TEMPLATES: Record<"node" | "python", { entry: string; code: string }> = {
   node: {
     entry: "index.ts",
-    code: `import { step } from "forkbase";
+    code: `import { step } from "@chronosdb/forkbase";
 
 // A job's payload, and its context: ctx.job, ctx.run (its world, for an agent's function), ctx.sql, ctx.sleep.
 export default async function (payload: { name?: string }, ctx: any) {

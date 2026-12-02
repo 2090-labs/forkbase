@@ -35,10 +35,10 @@ policy: a job can end `held` too.
 
 - **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
   Writes there are part of the run; propose through the API or MCP when done.
-- **SDK.** `npm i forkbase` or `pip install forkbase`:
+- **SDK.** `npm i @chronosdb/forkbase`, or for Python `pip install ./sdk/python` from a checkout (not on PyPI yet):
 
   ```ts
-  import { createClient } from "forkbase";
+  import { createClient } from "@chronosdb/forkbase";
   const fb = createClient(process.env.FORKBASE_URL, process.env.FORKBASE_AGENT_TOKEN);
   const { outcome } = await fb.agents.withRun("archive stale carts", async (run) => {
     await run.sql("update carts set archived = true where updated_at < now() - interval '90 days'");

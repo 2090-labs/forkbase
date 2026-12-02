@@ -139,7 +139,7 @@ rows it would delete. Approve it and they go; reject it and nothing happened. If
 The same in TypeScript:
 
 ```ts
-import { createClient } from "forkbase";
+import { createClient } from "@chronosdb/forkbase";
 const fb = createClient("http://127.0.0.1:8000", process.env.FORKBASE_AGENT_TOKEN!);
 const { outcome } = await fb.agents.withRun("delete closed tickets", (run) =>
   run.sql("delete from tickets where status = $1", ["closed"]),
