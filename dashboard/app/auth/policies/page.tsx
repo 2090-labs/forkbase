@@ -37,7 +37,7 @@ function useRls(schemas: string[]) {
     try {
       const [a, b] = await runSql(
         `select n.nspname as schema, c.relname as name, c.relrowsecurity as rls,
-                has_table_privilege('anon', c.oid, 'select') or has_table_privilege('authenticated', c.oid, 'select') as api
+                has_table_privilege('anon', c.oid, 'select,insert,update,delete') or has_table_privilege('authenticated', c.oid, 'select,insert,update,delete') as api
            from pg_class c join pg_namespace n on n.oid = c.relnamespace
           where c.relkind in ('r', 'p') and ${where("n.nspname", "c.relname")}
           order by n.nspname = 'storage', n.nspname, c.relname;
