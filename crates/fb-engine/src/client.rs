@@ -168,6 +168,28 @@ impl Engine {
         Ok((status, Some(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": text })))))
     }
 
+    /// `POST /mcp` as the agent whose token it is (the engine's MCP serves agents only): one tool call, answered with
+    /// its text (`isError` as an error).
+    pub async fn tool(&self, name: &str, arguments: Value, token: &str) -> Result<String, EngineError> {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+        let (status, v) = self.mcp(&body, token).await?;
+        let v = v.unwrap_or(Value::Null);
+        if let Some(e) = v.get("error") {
+            return Err(EngineError::from_body(if status < 300 { 400 } else { status }, &json!({ "error": e["message"].as_str().unwrap_or("the engine refused") })));
+        }
+        let text = v["result"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if v["result"]["isError"] == true {
+            return Err(EngineError::from_body(400, &json!({ "error": text })));
+        }
+        Ok(text)
+    }
+
     /// Whether the engine answers its health check.
     pub async fn healthy(&self) -> bool {
         let Ok((t, http)) = self.now() else { return false };

@@ -103,7 +103,7 @@ impl Agents {
         }
     }
 
-    fn engine_token(&self, run: &Run) -> Res<String> {
+    pub(crate) fn engine_token(&self, run: &Run) -> Res<String> {
         let b = self.sealer().open(&run.engine_token).ok_or_else(|| Fail::internal("a run's engine token can't be opened"))?;
         String::from_utf8(b).map_err(Fail::internal)
     }

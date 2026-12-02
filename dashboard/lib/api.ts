@@ -224,7 +224,7 @@ export type Agent = { id: string; name: string; policy: string | null; disabled:
 export type Change = { key: string; before: Record<string, any> | null; after: Record<string, any> | null; columns?: string[] | null };
 export type AgentEvent = { id: string; type: string; run: string | null; data: any; created_at: number };
 export type AuthEvent = { id: string; at: string; kind: string; user_id: string | null; email: string | null; ip: string | null; user_agent: string | null; detail: any };
-export type Req = { seq: number; at: number; method: string; path: string; status: number; ms: number };
+export type Req = { seq: number; at: number; method: string; path: string; status: number; ms: number; ua?: string | null; bytes?: number | null };
 
 export type Fn = {
   id: string;

@@ -8,7 +8,9 @@
 //! - `GET /tables`: the served tables, their columns, primary keys and foreign keys;
 //! - `POST /sql`: the SQL editor, run as the database's own user on a connection of its own (so `begin` or
 //!   `set role` never reaches a pooled connection), at most `SQL_ROWS` rows a statement;
-//! - `GET /logs`: the last requests this server answered (method, path, status, time), from memory.
+//! - `GET /logs`: the last requests this server answered (method, path, status, time, size, user agent), from memory;
+//! - `GET /stats?range=1h|24h|7d`: requests, errors and latency by time (kept a minute at a time for a week, in
+//!   memory), the database's and storage's size, and agent runs by outcome, for the overview's charts.
 
 use crate::App;
 use axum::extract::{Query, State};
@@ -32,7 +34,11 @@ pub const SQL_ROWS: usize = 1000;
 /// The SQL editor's time limit.
 const SQL_TIME: Duration = Duration::from_secs(60);
 /// How many requests the log keeps.
-const LOG_SIZE: usize = 1000;
+const LOG_SIZE: usize = 5000;
+/// How many minutes of request counts `/stats` keeps: a week.
+const MINUTES: usize = 7 * 24 * 60;
+/// Latency buckets' upper bounds, in ms; a request slower than the last is counted past it.
+const LATENCY: [u64; 12] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 
 mod files {
     include!(concat!(env!("OUT_DIR"), "/dashboard.rs"));
@@ -44,6 +50,7 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/tables"), get(tables))
         .route(&format!("{PREFIX}/sql"), post(sql))
         .route(&format!("{PREFIX}/logs"), get(logs))
+        .route(&format!("{PREFIX}/stats"), get(stats))
         .route(PAGES, get(|| async { Redirect::permanent("/dashboard/") }))
         .route(&format!("{PAGES}/"), get(page))
         .route(&format!("{PAGES}/{{*path}}"), get(page))
@@ -313,25 +320,176 @@ async fn logs(
     ))
 }
 
-/// The last requests this server answered.
+/// `GET /stats?range=1h|24h|7d`: what the overview charts.
+async fn stats(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let range = q.get("range").map(String::as_str).unwrap_or("24h");
+    // (minutes a bucket, buckets)
+    let (step, n) = match range {
+        "1h" => (1, 60),
+        "24h" => (15, 96),
+        "7d" => (60, 168),
+        _ => return Err(Fail::bad("range: 1h, 24h or 7d")),
+    };
+    let now = now_ms() / 60_000;
+    let b = app.requests.buckets(now, step, n);
+    let mut total = Minute::default();
+    for x in &b {
+        total.add(x);
+    }
+    let series: Vec<Value> = b
+        .iter()
+        .map(|x| {
+            json!({ "at": x.at * 60_000, "requests": x.requests, "errors": x.errors, "refused": x.refused,
+                    "p50": x.quantile(0.5), "p95": x.quantile(0.95) })
+        })
+        .collect();
+    let from = (b.first().map(|x| x.at).unwrap_or(now) * 60_000) as i64;
+    let step_ms = (step * 60_000) as i64;
+    // agent runs decided in the range, by their outcome now
+    let mut runs = vec![json!({ "merged": 0, "held": 0, "rejected": 0, "undone": 0 }); n as usize];
+    if app.agents.is_some() {
+        if let Ok(c) = app.db.conn().await {
+            if let Ok(rows) = c
+                .query(
+                    "select status, updated_at from agents.runs where updated_at >= $1 and status in ('merged', 'held', 'rejected', 'undone')",
+                    &[&from],
+                )
+                .await
+            {
+                for r in rows {
+                    let (st, at): (String, i64) = (r.get(0), r.get(1));
+                    if let Some(slot) = runs.get_mut(((at - from) / step_ms) as usize) {
+                        slot[st.as_str()] = (slot[st.as_str()].as_u64().unwrap_or(0) + 1).into();
+                    }
+                }
+            }
+        }
+    }
+    let db_bytes = count(&app, "select pg_database_size(current_database())::bigint").await;
+    let (objects, storage_bytes) = match app.db.conn().await {
+        Ok(c) => match c.query_one("select count(*)::bigint, coalesce(sum(size), 0)::bigint from storage.objects", &[]).await {
+            Ok(r) => (json!(r.get::<_, i64>(0)), json!(r.get::<_, i64>(1))),
+            Err(_) => (Value::Null, Value::Null),
+        },
+        Err(_) => (Value::Null, Value::Null),
+    };
+    Ok(Json(json!({
+        "range": range,
+        "step_ms": step_ms,
+        "series": series,
+        "runs": runs,
+        "total": { "requests": total.requests, "errors": total.errors, "refused": total.refused,
+                   "p50": total.quantile(0.5), "p95": total.quantile(0.95) },
+        "db_bytes": db_bytes,
+        "storage": { "objects": objects, "bytes": storage_bytes },
+    })))
+}
+
+/// The last requests this server answered, and a week of counts a minute at a time.
 #[derive(Default)]
 pub struct Requests {
     seq: AtomicU64,
     list: Mutex<VecDeque<Value>>,
+    minutes: Mutex<VecDeque<Minute>>,
+}
+
+/// One minute's requests.
+#[derive(Clone, Default)]
+struct Minute {
+    /// Minutes since 1970.
+    at: u64,
+    requests: u64,
+    /// Answered 5xx.
+    errors: u64,
+    /// Answered 4xx.
+    refused: u64,
+    /// Counts per `LATENCY` bucket, the last for slower ones.
+    latency: [u64; LATENCY.len() + 1],
+}
+
+impl Minute {
+    fn add(&mut self, o: &Minute) {
+        self.requests += o.requests;
+        self.errors += o.errors;
+        self.refused += o.refused;
+        for (a, b) in self.latency.iter_mut().zip(o.latency.iter()) {
+            *a += b;
+        }
+    }
+
+    /// The latency under which `q` (0..1) of the requests answered: a bucket's upper bound.
+    fn quantile(&self, q: f64) -> Option<u64> {
+        if self.requests == 0 {
+            return None;
+        }
+        let want = (self.requests as f64 * q).ceil() as u64;
+        let mut seen = 0;
+        for (i, n) in self.latency.iter().enumerate() {
+            seen += n;
+            if seen >= want {
+                return Some(*LATENCY.get(i).unwrap_or(&(LATENCY[LATENCY.len() - 1] * 2)));
+            }
+        }
+        None
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 impl Requests {
     pub fn add(&self, method: &str, path: &str, status: u16, ms: u64) {
+        self.add_full(method, path, status, ms, None, None);
+    }
+
+    /// A request: `ua` its user agent, `bytes` the answer's length when known.
+    pub fn add_full(&self, method: &str, path: &str, status: u16, ms: u64, ua: Option<&str>, bytes: Option<u64>) {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let mut l = self.list.lock().unwrap();
-        if l.len() == LOG_SIZE {
-            l.pop_front();
+        let at = now_ms();
+        {
+            let mut l = self.list.lock().unwrap();
+            if l.len() == LOG_SIZE {
+                l.pop_front();
+            }
+            let ua: Option<String> = ua.map(|u| u.chars().take(200).collect());
+            l.push_back(json!({ "seq": seq, "at": at, "method": method, "path": path, "status": status, "ms": ms, "ua": ua, "bytes": bytes }));
         }
-        l.push_back(json!({ "seq": seq, "at": at, "method": method, "path": path, "status": status, "ms": ms }));
+        self.count(at, status, ms);
+    }
+
+    fn count(&self, at_ms: u64, status: u16, ms: u64) {
+        let at = at_ms / 60_000;
+        let mut m = self.minutes.lock().unwrap();
+        if m.back().is_none_or(|x| x.at < at) {
+            m.push_back(Minute { at, ..Default::default() });
+            while m.front().is_some_and(|x| x.at + MINUTES as u64 <= at) {
+                m.pop_front();
+            }
+        }
+        // a clock that stepped back counts in the newest minute
+        let cur = m.back_mut().unwrap();
+        cur.requests += 1;
+        if status >= 500 {
+            cur.errors += 1;
+        } else if status >= 400 {
+            cur.refused += 1;
+        }
+        let i = LATENCY.iter().position(|b| ms <= *b).unwrap_or(LATENCY.len());
+        cur.latency[i] += 1;
+    }
+
+    /// `n` buckets of `step` minutes each, the last ending with the minute `now` (minutes since 1970), oldest first.
+    fn buckets(&self, now: u64, step: u64, n: u64) -> Vec<Minute> {
+        let start = (now / step + 1) * step - step * n;
+        let mut out: Vec<Minute> = (0..n).map(|i| Minute { at: start + i * step, ..Default::default() }).collect();
+        for x in self.minutes.lock().unwrap().iter().filter(|x| x.at >= start) {
+            if let Some(b) = out.get_mut(((x.at - start) / step) as usize) {
+                b.add(x);
+            }
+        }
+        out
     }
 
     /// Newest first: those after `after`, at most `limit`.
@@ -355,15 +513,23 @@ pub async fn record(
     let method = req.method().to_string();
     // the path only: a query string can hold a token
     let path = req.uri().path().to_string();
+    let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(String::from);
     let quiet = path.starts_with(PAGES) || path == format!("{PREFIX}/logs") || method == "OPTIONS";
     let started = Instant::now();
     let res = next.run(req).await;
     if !quiet {
-        app.requests.add(
+        let bytes = res
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        app.requests.add_full(
             &method,
             &path,
             res.status().as_u16(),
             started.elapsed().as_millis() as u64,
+            ua.as_deref(),
+            bytes,
         );
     }
     res
@@ -488,6 +654,29 @@ mod tests {
         assert_eq!(all[0]["path"], format!("/p{}", LOG_SIZE + 4));
         let new = r.since((LOG_SIZE + 3) as u64, 10);
         assert_eq!(new.len(), 2);
+    }
+
+    #[test]
+    fn minutes_roll_up() {
+        let r = Requests::default();
+        let t = 1_000_000 * 60_000;
+        r.count(t, 200, 3);
+        r.count(t + 1000, 500, 40);
+        r.count(t + 60_000, 404, 2000);
+        r.count(t + 60_000, 200, 7);
+        let b = r.buckets(1_000_001, 1, 3);
+        assert_eq!(b.len(), 3);
+        assert_eq!((b[1].requests, b[1].errors, b[1].refused), (2, 1, 0));
+        assert_eq!((b[2].requests, b[2].errors, b[2].refused), (2, 0, 1));
+        assert_eq!(b[1].quantile(0.5), Some(5));
+        assert_eq!(b[1].quantile(0.95), Some(50));
+        assert_eq!(b[0].quantile(0.5), None);
+        // fifteen-minute buckets add their minutes
+        let b = r.buckets(1_000_001, 15, 2);
+        assert_eq!(b.iter().map(|x| x.requests).sum::<u64>(), 4);
+        // a minute older than a week is dropped
+        r.count(t + (MINUTES as u64 + 5) * 60_000, 200, 1);
+        assert!(r.minutes.lock().unwrap().front().unwrap().at > 1_000_001);
     }
 
     #[test]

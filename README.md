@@ -98,7 +98,7 @@ agents still work in worlds and merge.
 |---|---|
 | `GET /` | name, version, mode |
 | `/dashboard/` | the dashboard (below) |
-| `/platform/v1/...` | what the dashboard calls: the project, tables, SQL, the request log (service key only) |
+| `/platform/v1/...` | what the dashboard calls: the project, tables, SQL, the request log, stats (service key only) |
 | `GET /health` | 200 when the database (and in chronos mode the engine) answers, 503 otherwise |
 | `GET /metrics` | Prometheus text |
 | `/auth/v1/...` | sign-in for your app's people (below) |
@@ -375,20 +375,25 @@ The same module is what a job imports (`step`, `sleep`, `sql`, `context`): the r
 ## Dashboard
 
 `/dashboard/` is built into the binary. Sign in with the `service_role` key (`forkbase keys`); it stays in that
-browser tab unless "remember" is ticked. Pages: an overview, the table editor (rows, filters, insert and edit
+browser tab unless "remember" is ticked. Pages: an overview (requests, errors, latency and agent runs over an hour,
+a day or a week; database and storage size), the table editor (rows, several filters, a cell edited in place, JSON
+values in a viewer, foreign keys followed to their row, columns sized by dragging, CSV import and export, all
 through `/rest/v1`), the SQL editor (runs as the database owner, a result per statement, snippets kept in the
 browser), new tables and columns without SQL (types, defaults, keys, foreign keys, unique, not null, rename, delete,
 API access: each change shown as the SQL it runs, in one transaction), row level security policies (on or off per
 table, policies from templates, edit, delete), users, auth settings (sign-in methods, URLs, Google and GitHub,
 email and SMTP with a test send, email templates), API docs for every table, auth and storage (supabase-js,
-supabase-py and curl, with the project's URL and keys; a table's realtime switch), storage (upload, download, signed links), agents (the approvals inbox with each held run's rows,
-SQL and counts; runs; worlds and undo; agents, policies, webhooks, connected MCP apps; the OAuth consent page), jobs (jobs with their attempts and steps,
-functions with deploy and run, schedules, triggers), logs (API requests, auth and agent events) and
+supabase-py and curl, with the project's URL and keys; a table's realtime switch), storage (upload, download, signed links), agents (the approvals inbox, the run under review beside the list
+with the rows it changes before and after; runs; worlds and undo; agents; merge policies edited as their files and tried
+against a run before saving; webhooks; connected MCP apps; the OAuth consent page), jobs (jobs with their attempts and steps,
+functions with deploy and run, schedules, triggers), logs (API requests with a time range, status and method facets,
+a histogram, each request's detail and a live tail; auth and agent events) and
 settings (keys, signing keys). ⌘K searches pages and tables.
 
 - `/platform/v1`: `GET /project`, `GET /tables`, `POST /sql` (`{"query": "..."}`: up to 1,000 rows a statement,
   60 s, on a connection of its own; errors keep Postgres's code and position), `GET /logs?after=&limit=` (the last
-  1,000 requests in memory, paths only). Service key only.
+  5,000 requests in memory, paths only), `GET /stats?range=1h|24h|7d` (requests, errors and latency by time, kept a
+  minute at a time for a week in memory; runs by outcome; sizes). Service key only.
 - The pages hold no data, send a strict CSP, and call only this origin.
 - Build it with Node 20+: `cd dashboard && npm ci && npm run build` (through `ctest exec --` on the shared machine),
   then build Forkbase. A binary built without it serves a page saying so. `FORKBASE_DASHBOARD_OUT` points the

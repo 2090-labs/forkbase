@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Agent, AgentEvent, api, Change, Run } from "@/lib/api";
 import { useApi, useKey } from "@/lib/hooks";
 import { ago, cell, highlight, when } from "@/lib/format";
-import { Btn, Callout, Cli, Copy, Empty, Kv, Sheet, StatusPill, Tabs, useConfirm, useToast } from "./ui";
+import { Btn, Callout, Check, Cli, Copy, Empty, Kv, Sheet, StatusPill, Tabs, useConfirm, useToast } from "./ui";
 import { useProject } from "./shell";
 
 /** A colour per agent, from its name. */
@@ -75,6 +75,7 @@ function opOf(c: Change) {
 }
 
 function RowsView({ changes }: { changes: Change[] }) {
+  const [onlyChanged, setOnlyChanged] = useState(true);
   const byTable = useMemo(() => {
     const m = new Map<string, Change[]>();
     for (const c of changes) {
@@ -86,11 +87,28 @@ function RowsView({ changes }: { changes: Change[] }) {
   if (!changes.length) return <Empty icon="check" title="No changes">This world is the same as main.</Empty>;
   return (
     <div className="stack">
+      <label className="check" style={{ fontSize: 12, alignSelf: "flex-start" }}>
+        <Check checked={onlyChanged} onChange={setOnlyChanged} label="Only the columns that change" />
+        Only the columns that change
+      </label>
       {byTable.map(([t, cs]) => {
-        const cols = [...new Set(cs.flatMap((c) => Object.keys(c.after ?? c.before ?? {})))];
+        const all = [...new Set(cs.flatMap((c) => Object.keys(c.after ?? c.before ?? {})))];
+        // inserts and deletes change every column; updates only theirs. The first column (usually the key) stays.
+        const touched = new Set(all.slice(0, 1));
+        for (const c of cs) {
+          if (opOf(c) !== "chg") all.forEach((k) => touched.add(k));
+          else for (const k of all) if (cell(c.before?.[k]) !== cell(c.after?.[k])) touched.add(k);
+        }
+        const cols = onlyChanged ? all.filter((k) => touched.has(k)) : all;
+        const n = { add: 0, chg: 0, del: 0 };
+        for (const c of cs) n[opOf(c)]++;
         return (
           <div key={t} className="stack" style={{ gap: 8 }}>
-            {byTable.length > 1 && <span className="label">{t}</span>}
+            <div className="gap2">
+              <span className="mono" style={{ color: "var(--fg)" }}>{t}</span>
+              <Delta s={{ inserted: n.add, updated: n.chg, deleted: n.del }} />
+              {onlyChanged && cols.length < all.length && <span className="muted">{all.length - cols.length} unchanged {all.length - cols.length === 1 ? "column" : "columns"} hidden</span>}
+            </div>
             <div className="grid" tabIndex={0} role="region" aria-label={`Changed rows of ${t}`}>
               <table>
                 <thead>
@@ -221,8 +239,36 @@ function Events({ run }: { run: Run }) {
   );
 }
 
+type RunViewProps = { id: string | null; onClose: () => void; onChanged: () => void; prev?: () => void; next?: () => void; agents: Map<string, Agent> };
+
 /** One run, in a sheet: what it changes, why it's held, and what can be done. */
-export function RunSheet({ id, onClose, onChanged, prev, next, agents }: { id: string | null; onClose: () => void; onChanged: () => void; prev?: () => void; next?: () => void; agents: Map<string, Agent> }) {
+export function RunSheet(props: RunViewProps) {
+  const v = useRunView(props);
+  return (
+    <Sheet open={!!props.id} onClose={props.onClose} wide title={v.title} head={v.head} foot={v.foot}>
+      {v.body}
+    </Sheet>
+  );
+}
+
+/** One run, inline beside a list: the same review as the sheet, its changes first. */
+export function RunPanel(props: RunViewProps) {
+  const v = useRunView({ ...props, changesFirst: true });
+  if (!props.id) return null;
+  return (
+    <section className="review" aria-label={v.title}>
+      <header className="review-head">
+        <h2>{v.title}</h2>
+        {v.head}
+        <Btn kind="ghost" iconOnly icon="x" aria-label="Close" onClick={props.onClose} />
+      </header>
+      <div className="review-body">{v.body}</div>
+      {v.foot && <footer className="review-foot">{v.foot}</footer>}
+    </section>
+  );
+}
+
+function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, changesFirst }: RunViewProps & { changesFirst?: boolean }) {
   const r = useApi<Run>(id ? `/agents/v1/runs/${id}` : null);
   const toast = useToast();
   const confirm = useConfirm();
@@ -314,13 +360,8 @@ export function RunSheet({ id, onClose, onChanged, prev, next, agents }: { id: s
     );
   }
 
-  return (
-    <Sheet
-      open={!!id}
-      onClose={onClose}
-      wide
-      title={run?.status === "held" ? "Review run" : "Run"}
-      head={
+  const title = run?.status === "held" ? "Review run" : "Run";
+  const head = (
         <>
           {id && <Copy text={id} label="run id" />}
           {run && <StatusPill status={run.status} />}
@@ -332,21 +373,26 @@ export function RunSheet({ id, onClose, onChanged, prev, next, agents }: { id: s
             </>
           )}
         </>
-      }
-      foot={
-        run && (
-          <>
-            <Cli cmd={cliCmd} />
-            <span className="sp" />
-            {actions}
-          </>
-        )
-      }
-    >
+  );
+  const foot = run && (
+    <>
+      <Cli cmd={cliCmd} />
+      <span className="sp" />
+      {actions}
+    </>
+  );
+  const body = (
+    <>
       {r.error && <Callout tone="bad" title="Couldn't load the run">{r.error.message}</Callout>}
       {run && (
         <>
           <div className="sh-title">{run.intent || <span className="muted">No intent given</span>}</div>
+          {changesFirst && run.status === "held" && (
+            <Callout title={<>Held by policy <code>{run.policy ?? "default"}</code></>}>
+              {why.length ? why.join(" ") : "A person must approve this merge."} Nothing has touched <code>main</code> yet.
+            </Callout>
+          )}
+          {changesFirst && <Changes run={run} />}
           <Kv
             rows={[
               ["Agent", <AgentName key="a" name={agent?.name} />],
@@ -358,7 +404,7 @@ export function RunSheet({ id, onClose, onChanged, prev, next, agents }: { id: s
               ...(run.decided_by ? [["Decided by", <span key="d" className="mono">{run.decided_by}</span>] as [string, React.ReactNode]] : []),
             ]}
           />
-          {run.status === "held" && (
+          {!changesFirst && run.status === "held" && (
             <Callout title={<>Held by policy <code>{run.policy ?? "default"}</code></>}>
               {why.length ? why.join(" ") : "A person must approve this merge."} Nothing has touched <code>main</code> yet.
             </Callout>
@@ -384,12 +430,13 @@ export function RunSheet({ id, onClose, onChanged, prev, next, agents }: { id: s
               <textarea className="in" autoFocus value={why2} onChange={(e) => setWhy2(e.target.value)} placeholder="Keep the older claim; don't delete it." />
             </label>
           )}
-          <Changes run={run} />
+          {!changesFirst && <Changes run={run} />}
           <Events run={run} />
         </>
       )}
-    </Sheet>
+    </>
   );
+  return { title, head, foot, body };
 }
 
 export function AgentsOff() {

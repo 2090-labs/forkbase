@@ -8,7 +8,8 @@ import { Btn, Callout, Cli, Empty, Icon, Pill, SearchField, Sheet, Tabs, useConf
 import { accessText, ColInfo, exposed, ColumnSheet, NewTableSheet, Structure, structure } from "@/components/schema";
 import { call, Column, parseLossless, runSql, Table } from "@/lib/api";
 import { ident, lit } from "@/lib/format";
-import { useApi, useQuery } from "@/lib/hooks";
+import { useApi, useQuery, useStored } from "@/lib/hooks";
+import { CsvImportSheet, download, JsonSheet, toCsv } from "@/components/grid";
 import { cell, num } from "@/lib/format";
 import { useRouter } from "next/navigation";
 
@@ -42,7 +43,7 @@ export default function Tables() {
           const id = `${t.schema}.${t.name}`;
           const on = table && `${table.schema}.${table.name}` === id;
           return (
-            <a key={id} href={`?t=${encodeURIComponent(id)}`} aria-current={on ? "page" : undefined} onClick={(e) => { e.preventDefault(); setQ({ t: id }); }}>
+            <a key={id} href={`?t=${encodeURIComponent(id)}`} aria-current={on ? "page" : undefined} onClick={(e) => { e.preventDefault(); setQ({ t: id, f: null }); }}>
               <Icon name={t.view ? "eye" : "table"} size={14} style={{ color: "var(--fg-lighter)" }} />
               <span className="tx mono">{t.schema === "public" ? t.name : id}</span>
             </a>
@@ -58,8 +59,9 @@ export default function Tables() {
         <div style={{ padding: 40 }}><Callout tone="bad" title="Couldn't read the tables">{tables.error.message}</Callout></div>
       ) : table ? (
         <Editor
-          key={`${table.schema}.${table.name}`}
+          key={`${table.schema}.${table.name}:${q.get("f") ?? ""}`}
           table={table}
+          initial={q.get("f")}
           tables={list}
           onSchema={tables.reload}
           onGone={() => {
@@ -95,9 +97,32 @@ export default function Tables() {
 }
 
 type Row = Record<string, any>;
-type Filter = { col: string; op: string; val: string } | null;
+type Filter = { col: string; op: string; val: string };
 
-function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; tables: Table[]; onSchema: () => void; onGone: () => void; onRenamed: (id: string) => void }) {
+/** Filters from the URL (`f`, JSON), as a foreign-key link sets them; what doesn't parse is dropped. */
+function filtersFrom(f: string | null | undefined, cols: Column[]): Filter[] {
+  if (!f) return [];
+  try {
+    const v = JSON.parse(f);
+    return (Array.isArray(v) ? v : []).filter((x) => x && cols.some((c) => c.name === x.col) && typeof x.op === "string" && typeof x.val === "string");
+  } catch {
+    return [];
+  }
+}
+
+const OPS: Record<string, string> = { eq: "=", neq: "≠", gt: ">", lt: "<", gte: "≥", lte: "≤", ilike: "contains", is: "is null" };
+
+/** A column's value as text in an input: NULL is empty. */
+const asText = (v: any) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
+
+/** JSON and array columns open in the row sheet, not inline. */
+const structured = (c: Column) => /json|\[\]|^array$/.test(c.type.toLowerCase());
+
+/** The widest a column gets dragged, and the narrowest. */
+const WMIN = 60;
+const WMAX = 800;
+
+function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table: Table; tables: Table[]; onSchema: () => void; onGone: () => void; onRenamed: (id: string) => void; initial?: string | null }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -110,26 +135,34 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
   const [tab, setTab] = useState<"data" | "definition">("data");
   const router = useRouter();
   const id = `${table.schema}.${table.name}`;
-  const [filter, setFilter] = useState<Filter>(null);
-  const [filterOpen, setFilterOpen] = useState(false);
+  const [filters, setFilters] = useState<Filter[]>(() => filtersFrom(initial, table.columns));
+  const [filterOpen, setFilterOpen] = useState<number | "new" | null>(null);
+  const [cellEdit, setCellEdit] = useState<{ i: number; col: string; val: string } | null>(null);
+  const [json, setJson] = useState<{ title: string; value: any } | undefined>(undefined);
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [widths, setWidths] = useStored<Record<string, number>>(`fb.cols.${table.schema}.${table.name}`, {});
   // bumped after a structure change: the rows are read again, and a sort or filter on a column that may be gone is dropped
   const [rev, setRev] = useState(0);
   const schemaChanged = () => {
     onSchema();
-    setFilter(null);
+    setFilters([]);
     setOrder(null);
     setPage(0);
     setRev((n) => n + 1);
   };
   const prof = { "accept-profile": table.schema, "content-profile": table.schema };
   const path = `/rest/v1/${encodeURIComponent(table.name)}`;
-  const filterQs = filter ? `&${encodeURIComponent(filter.col)}=${filter.op === "is" ? "is.null" : `${filter.op}.${encodeURIComponent(quoted(filter.op === "ilike" ? `*${filter.val}*` : filter.val))}`}` : "";
+  // every filter is a query parameter of its own: the REST API ANDs them
+  const filterQs = filters
+    .map((f) => `&${encodeURIComponent(f.col)}=${f.op === "is" ? "is.null" : `${f.op}.${encodeURIComponent(quoted(f.op === "ilike" ? `*${f.val}*` : f.val))}`}`)
+    .join("");
+  const orderQs = () => (order ? `&order=${encodeURIComponent(order.col)}.${order.asc ? "asc" : "desc"}` : "");
 
   const load = async () => {
     setErr(null);
     try {
-      const o = order ? `&order=${encodeURIComponent(order.col)}.${order.asc ? "asc" : "desc"}` : "";
-      const res = await call(`${path}?select=*&limit=${PAGE}&offset=${page * PAGE}${o}${filterQs}`, { headers: { ...prof, prefer: "count=exact" } });
+      const res = await call(`${path}?select=*&limit=${PAGE}&offset=${page * PAGE}${orderQs()}${filterQs}`, { headers: { ...prof, prefer: "count=exact" } });
       const range = res.headers.get("content-range");
       setTotal(range ? Number(range.split("/")[1]) : null);
       setRows(parseLossless(await res.text()));
@@ -159,6 +192,63 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
     }
   };
 
+  /** One cell, saved where it is: a PATCH of that column, the row read back. */
+  const saveCell = async () => {
+    const e = cellEdit;
+    if (!e || !rows) return;
+    setCellEdit(null);
+    const r = rows[e.i];
+    const c = table.columns.find((x) => x.name === e.col);
+    if (!c || asText(r[c.name]) === e.val) return;
+    // emptied: NULL where it may be, else "" for text
+    const v = e.val === "" && (c.nullable || !TEXTY.test(c.type.toLowerCase())) ? null : typed(c, e.val);
+    try {
+      const res = await call(`${path}?${match(r)}`, { method: "PATCH", body: { [c.name]: v }, headers: { ...prof, prefer: "return=representation" } });
+      const back = parseLossless(await res.text());
+      if (Array.isArray(back) && back.length === 1) setRows((x) => x && x.map((row, k) => (k === e.i ? back[0] : row)));
+      else void load();
+      toast.ok(<>Saved <code>{c.name}</code></>);
+    } catch (err: any) {
+      toast.bad(err.message);
+    }
+  };
+
+  /** Every row the filters let through (at most 100,000), as CSV. */
+  const exportCsv = async () => {
+    setExporting(true);
+    const all: Row[] = [];
+    const MAX = 100_000;
+    try {
+      while (all.length < MAX) {
+        const res = await call(`${path}?select=*&limit=1000&offset=${all.length}${orderQs()}${filterQs}`, { headers: prof });
+        const part = parseLossless(await res.text());
+        if (!Array.isArray(part) || !part.length) break;
+        all.push(...part);
+        if (part.length < 1000) break;
+      }
+      download(`${table.name}.csv`, toCsv(table.columns.map((c) => c.name), all.slice(0, MAX)));
+      toast.ok(`Exported ${num(Math.min(all.length, MAX))} ${all.length === 1 ? "row" : "rows"}${all.length >= MAX ? " (the first 100,000)" : ""}`);
+    } catch (err: any) {
+      toast.bad(err.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  /** Drag a header's right edge to size its column; double-click the edge to size it back. */
+  const resize = (col: string, startX: number, startW: number) => {
+    const move = (ev: MouseEvent) => setWidths({ ...widths, [col]: Math.min(WMAX, Math.max(WMIN, Math.round(startW + ev.clientX - startX))) });
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  const fkOf = (col: string) => table.fks.find((f) => f.column === col);
+
   const from = total === 0 ? 0 : page * PAGE + 1;
   const to = page * PAGE + (rows?.length ?? 0);
   const last = total !== null ? Math.max(0, Math.ceil(total / PAGE) - 1) : page;
@@ -183,26 +273,59 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
                 Delete {sel.size}
               </Btn>
             )}
-            <PO.Root open={filterOpen} onOpenChange={setFilterOpen}>
+            {filters.map((f, k) => (
+              <PO.Root key={k} open={filterOpen === k} onOpenChange={(o) => setFilterOpen(o ? k : null)}>
+                <PO.Trigger asChild>
+                  <button className="chip" aria-pressed="true" aria-label={`Filter ${f.col} ${OPS[f.op] ?? f.op} ${f.val}: change or remove it`}>
+                    <b className="mono">{f.col}</b> {f.op === "is" ? "is null" : `${OPS[f.op] ?? f.op} ${f.val}`}
+                  </button>
+                </PO.Trigger>
+                <PO.Portal>
+                  <PO.Content className="pop pop-form" align="end" sideOffset={6} aria-label="Change the filter">
+                    <FilterBox
+                      cols={table.columns}
+                      value={f}
+                      onDone={(n) => {
+                        setFilters(n ? filters.map((x, j) => (j === k ? n : x)) : filters.filter((_, j) => j !== k));
+                        setPage(0);
+                        setFilterOpen(null);
+                      }}
+                    />
+                  </PO.Content>
+                </PO.Portal>
+              </PO.Root>
+            ))}
+            <PO.Root open={filterOpen === "new"} onOpenChange={(o) => setFilterOpen(o ? "new" : null)}>
               <PO.Trigger asChild>
-              <button className="chip">
-                <Icon name={filter ? "check" : "plus"} />
-                {filter ? (
-                  <>
-                    <b className="mono">{filter.col}</b> {filter.op === "is" ? "is null" : `${filter.op} ${filter.val}`}
-                  </>
-                ) : (
-                  "Filter"
-                )}
-              </button>
+                <button className="chip">
+                  <Icon name="plus" />
+                  {filters.length ? "And" : "Filter"}
+                </button>
               </PO.Trigger>
               <PO.Portal>
-                <PO.Content className="pop pop-form" align="end" sideOffset={6} aria-label="Filter rows">
-                  <FilterBox cols={table.columns} value={filter} onDone={(f) => { setFilter(f); setPage(0); setFilterOpen(false); }} />
+                <PO.Content className="pop pop-form" align="end" sideOffset={6} aria-label="Add a filter">
+                  <FilterBox
+                    cols={table.columns}
+                    value={null}
+                    onDone={(n) => {
+                      if (n) setFilters([...filters, n]);
+                      setPage(0);
+                      setFilterOpen(null);
+                    }}
+                  />
                 </PO.Content>
               </PO.Portal>
             </PO.Root>
+            {filters.length > 1 && <Btn kind="ghost" small onClick={() => { setFilters([]); setPage(0); }}>Clear filters</Btn>}
             <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void load()} />
+            <Menu
+              label="CSV"
+              trigger={<Btn iconOnly icon="download" aria-label="Import or export CSV" disabled={exporting} />}
+              items={[
+                { label: exporting ? "Exporting…" : filters.length ? "Export the filtered rows as CSV" : "Export as CSV", icon: "download", onSelect: () => void exportCsv() },
+                ...(!ro ? [{ label: "Import a CSV…", icon: "upload", onSelect: () => setImporting(true) }] : []),
+              ]}
+            />
             {!ro && (
               <Btn kind="primary" icon="plus" onClick={() => setEdit("new")}>
                 Insert row
@@ -227,8 +350,9 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
                       onChange={(v) => setSel(v && rows ? new Set(rows.map((_, i) => i)) : new Set())}
                     />
                   </th>
+                  {!ro && <th className="sel"><span className="sr">Open row</span></th>}
                   {table.columns.map((c) => (
-                    <th key={c.name}>
+                    <th key={c.name} style={widths[c.name] ? { width: widths[c.name], minWidth: widths[c.name], maxWidth: widths[c.name] } : undefined}>
                       <button
                         onClick={() => setOrder(order?.col === c.name ? { col: c.name, asc: !order.asc } : { col: c.name, asc: true })}
                         aria-label={`Sort by ${c.name}`}
@@ -238,13 +362,28 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
                         <span className="ty">{c.type}</span>
                         {order?.col === c.name && <Icon name={order.asc ? "up" : "down"} size={12} />}
                       </button>
+                      <span
+                        className="col-resize"
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={`Resize ${c.name}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          resize(c.name, e.clientX, (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect().width);
+                        }}
+                        onDoubleClick={() => {
+                          const n = { ...widths };
+                          delete n[c.name];
+                          setWidths(n);
+                        }}
+                      />
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {(rows ?? []).map((r, i) => (
-                  <tr key={i} aria-selected={sel.has(i)} onDoubleClick={() => !ro && setEdit(r)}>
+                  <tr key={i} aria-selected={sel.has(i)}>
                     <td className="sel">
                       <Check
                         label={`Select row ${i + 1}`}
@@ -256,18 +395,79 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
                         }}
                       />
                     </td>
-                    {table.columns.map((c) => (
-                      <td key={c.name} className={r[c.name] === null ? "null" : undefined} title={cell(r[c.name])}>
-                        {cell(r[c.name])}
+                    {!ro && (
+                      <td className="sel">
+                        <button className="row-open" aria-label={`Open row ${i + 1}`} title="Open the row" onClick={() => setEdit(r)}>
+                          <Icon name="open" size={13} />
+                        </button>
                       </td>
-                    ))}
+                    )}
+                    {table.columns.map((c) => {
+                      const v = r[c.name];
+                      const w = widths[c.name];
+                      const style = w ? { width: w, minWidth: w, maxWidth: w } : undefined;
+                      if (cellEdit && cellEdit.i === i && cellEdit.col === c.name)
+                        return (
+                          <td key={c.name} className="editing" style={style}>
+                            <input
+                              className="cell-in"
+                              autoFocus
+                              onFocus={(e) => e.currentTarget.select()}
+                              aria-label={`${c.name}, row ${i + 1}`}
+                              value={cellEdit.val}
+                              placeholder={c.nullable ? "NULL" : ""}
+                              onChange={(e) => setCellEdit({ ...cellEdit, val: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") void saveCell();
+                                if (e.key === "Escape") setCellEdit(null);
+                              }}
+                              onBlur={() => void saveCell()}
+                            />
+                          </td>
+                        );
+                      const fk = v !== null && v !== undefined ? fkOf(c.name) : undefined;
+                      const isObj = v !== null && typeof v === "object";
+                      return (
+                        <td
+                          key={c.name}
+                          className={v === null ? "null" : undefined}
+                          style={style}
+                          title={isObj ? undefined : cell(v)}
+                          onDoubleClick={() => {
+                            if (ro) return;
+                            if (!table.pk.length || structured(c) || isObj) return setEdit(r);
+                            setCellEdit({ i, col: c.name, val: asText(v) });
+                          }}
+                        >
+                          {isObj ? (
+                            <button className="json-chip" onClick={() => setJson({ title: `${c.name} · row ${from + i}`, value: v })} aria-label={`Show ${c.name} as JSON`}>
+                              {Array.isArray(v) ? `[${v.length}]` : "{…}"} <span className="ellip">{JSON.stringify(v)}</span>
+                            </button>
+                          ) : fk ? (
+                            <span className="fk-cell">
+                              <span className="ellip">{cell(v)}</span>
+                              <button
+                                className="fk-go"
+                                aria-label={`Open the ${fk.table} row whose ${fk.ref_column} is ${cell(v)}`}
+                                title={`${fk.schema}.${fk.table} where ${fk.ref_column} = ${cell(v)}`}
+                                onClick={() => router.push(`/tables/?t=${encodeURIComponent(`${fk.schema}.${fk.table}`)}&f=${encodeURIComponent(JSON.stringify([{ col: fk.ref_column, op: "eq", val: asText(v) }]))}`)}
+                              >
+                                <Icon name="right" size={12} />
+                              </button>
+                            </span>
+                          ) : (
+                            cell(v)
+                          )}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
             </table>
             {rows && !rows.length && !err && (
-              <Empty icon="table" title={filter ? "No rows match" : "This table is empty"}>
-                {filter ? "Change or clear the filter." : ro ? "The view gives no rows." : "Insert a row, or load data with SQL."}
+              <Empty icon="table" title={filters.length ? "No rows match" : "This table is empty"}>
+                {filters.length ? "Change or clear the filters." : ro ? "The view gives no rows." : "Insert a row, import a CSV, or load data with SQL."}
               </Empty>
             )}
           </div>
@@ -278,10 +478,23 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
             </span>
             <Btn small iconOnly icon="up" style={{ transform: "rotate(90deg)" }} aria-label="Next page" disabled={page >= last} onClick={() => setPage(page + 1)} />
             <span className="sp" />
-            <span className="hide-sm">Double-click a row to edit it</span>
+            <span className="hide-sm">{ro ? "A view: read only" : table.pk.length ? "Double-click a cell to edit it · Enter saves, Esc cancels" : "No primary key: rows can't be edited here"}</span>
           </div>
         </>
       )}
+      <JsonSheet value={json?.value} title={json?.title ?? "JSON"} onClose={() => setJson(undefined)} />
+      <CsvImportSheet
+        open={importing}
+        table={table}
+        typed={typed}
+        prof={prof}
+        path={path}
+        onClose={() => setImporting(false)}
+        onDone={() => {
+          setImporting(false);
+          void load();
+        }}
+      />
       <RowSheet
         table={table}
         row={edit}
@@ -298,7 +511,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; 
   );
 }
 
-function FilterBox({ cols, value, onDone }: { cols: Column[]; value: Filter; onDone: (f: Filter) => void }) {
+function FilterBox({ cols, value, onDone }: { cols: Column[]; value: Filter | null; onDone: (f: Filter | null) => void }) {
   const [col, setCol] = useState(value?.col ?? cols[0]?.name ?? "");
   const [op, setOp] = useState(value?.op ?? "eq");
   const [val, setVal] = useState(value?.val ?? "");
@@ -319,18 +532,13 @@ function FilterBox({ cols, value, onDone }: { cols: Column[]; value: Filter; onD
           onChange={setOp}
           width={120}
           options={[
-            { value: "eq", label: "=" },
-            { value: "neq", label: "≠" },
-            { value: "gt", label: ">" },
-            { value: "lt", label: "<" },
-            { value: "ilike", label: "contains" },
-            { value: "is", label: "is null" },
+            ...Object.entries(OPS).map(([v, l]) => ({ value: v, label: l })),
           ]}
         />
       </div>
       {op !== "is" && <input className="in mono" aria-label="Value" value={val} onChange={(e) => setVal(e.target.value)} placeholder="value" autoFocus />}
       <div className="gap2" style={{ justifyContent: "flex-end" }}>
-        {value && <Btn kind="ghost" onClick={() => onDone(null)}>Clear</Btn>}
+        {value && <Btn kind="ghost" onClick={() => onDone(null)}>Remove</Btn>}
         <Btn type="submit" kind="primary">Apply</Btn>
       </div>
     </form>

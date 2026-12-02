@@ -7,18 +7,22 @@
 
 | Page | What you do there |
 |---|---|
-| **Overview** | tables, users, buckets, runs waiting for review; recent runs; connect a coding agent |
-| **Table editor** | browse, filter, insert and edit rows (through `/rest/v1`) |
+| **Overview** | tables, users, buckets, runs waiting for review; requests, errors, latency and agent runs over the last hour, day or week; database and storage size; recent runs; connect a coding agent |
+| **Table editor** | browse rows with several filters; edit a cell in place (double-click) or a whole row; JSON values in a viewer; follow a foreign key to its row; drag a column's edge to size it; import and export CSV. **Structure**: make, change and delete tables and columns without SQL, open or close a table to the API |
+| **API docs** | each table's REST calls in JavaScript, Python and curl with the project's URL and keys; auth and storage; turn realtime on per table |
 | **SQL editor** | run SQL as the database owner; a result per statement; snippets kept in the browser; ⌘↵ runs |
 | **Auth, Users** | people: make, invite, confirm, disable, sign out, delete |
+| **Auth, Policies** | row level security per table: turn it on, write policies from templates, see the SQL |
+| **Auth, Sign-in methods / URLs / Google and GitHub / Email / Email templates** | the auth settings, saved in the database over `forkbase.toml`'s and applied without a restart |
 | **Storage** | buckets and files: upload, download, signed links |
-| **Agents, Approvals** | the inbox of held runs: intent, reasons, the rows, SQL and counts; approve or reject |
+| **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts; approve or reject |
 | **Agents, Runs** | every run and its outcome |
 | **Agents, Worlds** | open worlds; undo a merged run |
-| **Agents, Agents / Policies / Webhooks** | agents and their tokens, the merge policies, webhook endpoints |
+| **Agents, Agents / Webhooks** | agents and their tokens, webhook endpoints |
+| **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
 | **Agents, Connected apps** | MCP clients that were granted access; disconnect them |
 | **Jobs** | jobs with their attempts and steps; functions (deploy, run); schedules; triggers |
-| **Logs** | API requests, sign-in events, agent events |
+| **Logs** | API requests (time range, status and method facets, a histogram, each request's detail, live tail), sign-in events, agent events |
 | **Settings** | API keys, signing keys |
 
 ⌘K searches pages and tables.
@@ -34,7 +38,8 @@ What the dashboard calls besides the public APIs. Service key only.
 | `GET /platform/v1/project` | mode, versions, instance, uptime, counts |
 | `GET /platform/v1/tables` | served tables, columns, primary and foreign keys |
 | `POST /platform/v1/sql` | `{"query": "..."}`: runs as the database owner, up to 1,000 rows a statement, 60 s, on its own connection; errors keep Postgres's code and position |
-| `GET /platform/v1/logs?after=&limit=` | the last 1,000 requests, from memory (paths only, no bodies) |
+| `GET /platform/v1/logs?after=&limit=` | the last 5,000 requests, from memory: method, path, status, time, size, user agent (no query strings, no bodies) |
+| `GET /platform/v1/stats?range=1h\|24h\|7d` | requests, 4xx, 5xx and latency (median, p95) by time, counted a minute at a time for a week in memory; agent runs by outcome; database and storage size |
 
 ## Safety
 

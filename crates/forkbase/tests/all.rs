@@ -6,6 +6,7 @@ mod common;
 mod agents;
 mod auth;
 mod builder;
+mod daily;
 mod e2e;
 mod jobs;
 mod mcp;

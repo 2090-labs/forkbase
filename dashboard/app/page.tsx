@@ -4,10 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ConnectAgent } from "@/components/connect";
 import { Frame, useProject } from "@/components/shell";
-import { Callout, Icon, PageHead, Pill, StatusPill, Num } from "@/components/ui";
-import { useApi } from "@/lib/hooks";
+import { Callout, Failed, Icon, PageHead, Pill, StatusPill, Num, Tabs } from "@/components/ui";
+import { ms, TimeChart } from "@/components/chart";
+import { useApi, useStored } from "@/lib/hooks";
 import { Run } from "@/lib/api";
-import { ago, num } from "@/lib/format";
+import { ago, bytes, num } from "@/lib/format";
 
 export default function Home() {
   const { project } = useProject();
@@ -60,6 +61,8 @@ export default function Home() {
           A merge policy held {c.held === 1 ? "it" : "them"}. Nothing has touched <code>main</code> yet. <Link href="/agents/approvals/" style={{ textDecoration: "underline" }}>Review</Link>
         </Callout>
       ) : null}
+
+      <Metrics agents={!!project.agents} />
 
       <ConnectAgent />
 
@@ -134,5 +137,109 @@ export default function Home() {
         </div>
       </div>
     </Frame>
+  );
+}
+
+type Stats = {
+  range: string;
+  step_ms: number;
+  series: { at: number; requests: number; errors: number; refused: number; p50: number | null; p95: number | null }[];
+  runs: { merged: number; held: number; rejected: number; undone: number }[];
+  total: { requests: number; errors: number; refused: number; p50: number | null; p95: number | null };
+  db_bytes: number | null;
+  storage: { objects: number | null; bytes: number | null };
+};
+
+const RANGES = [
+  { id: "1h", label: "Last hour" },
+  { id: "24h", label: "24 hours" },
+  { id: "7d", label: "7 days" },
+] as const;
+
+/** Requests, errors, latency and runs over time, from `/platform/v1/stats` (kept in memory since the server started). */
+function Metrics({ agents }: { agents: boolean }) {
+  const [range, setRange] = useStored<"1h" | "24h" | "7d">("fb.overview.range", "24h");
+  const st = useApi<Stats>(`/platform/v1/stats?range=${range}`, 30000);
+  const d = st.data;
+  const t = d?.total;
+  const rate = t && t.requests ? (t.errors / t.requests) * 100 : null;
+  return (
+    <div className="stack">
+      <div className="sec-head">
+        <h2 className="sec">Activity</h2>
+        <span className="sp" />
+        <Tabs small label="Time range" value={range} onChange={setRange} tabs={RANGES.map((r) => ({ id: r.id, label: r.label }))} />
+      </div>
+      <Failed error={st.error} what="the activity" />
+      <section className="stats" aria-label="Activity">
+        <div className="stat">
+          <span className="label">Requests</span>
+          <span className="v">{t ? <Num n={t.requests} /> : "—"}</span>
+          <span className="s">{t ? `${t.refused.toLocaleString("en-US")} refused (4xx)` : "…"}</span>
+        </div>
+        <div className="stat">
+          <span className="label">Server errors</span>
+          <span className="v">{t ? <Num n={t.errors} /> : "—"}</span>
+          <span className={`s ${t?.errors ? "warn" : ""}`}>{rate === null ? "no requests" : <b>{rate < 0.1 && rate > 0 ? "<0.1" : rate.toFixed(1)}% of requests</b>}</span>
+        </div>
+        <div className="stat">
+          <span className="label">Latency p95</span>
+          <span className="v num">{t?.p95 != null ? ms(t.p95) : "—"}</span>
+          <span className="s">{t?.p50 != null ? `median ${ms(t.p50)}` : "no requests"}</span>
+        </div>
+        <div className="stat">
+          <span className="label">Database</span>
+          <span className="v num">{d ? bytes(d.db_bytes) : "—"}</span>
+          <span className="s">{d ? `storage ${bytes(d.storage.bytes)} in ${(d.storage.objects ?? 0).toLocaleString("en-US")} files` : "…"}</span>
+        </div>
+      </section>
+      {d && (
+        <div className={agents ? "cols3 charts" : "cols2 charts"}>
+          <div className="panel">
+            <TimeChart
+              title="Requests"
+              stepMs={d.step_ms}
+              series={[
+                { name: "OK", color: "var(--brand)" },
+                { name: "Refused (4xx)", color: "var(--warning)" },
+                { name: "Errors (5xx)", color: "var(--destructive)" },
+              ]}
+              points={d.series.map((x) => ({ at: x.at, values: [x.requests - x.errors - x.refused, x.refused, x.errors] }))}
+              empty="No requests in this range. Counts start when the server does."
+            />
+          </div>
+          <div className="panel">
+            <TimeChart
+              title="Latency"
+              kind="lines"
+              stepMs={d.step_ms}
+              fmt={ms}
+              series={[
+                { name: "median", color: "var(--brand)" },
+                { name: "p95", color: "var(--info)" },
+              ]}
+              points={d.series.map((x) => ({ at: x.at, values: [x.p50, x.p95] }))}
+              empty="No requests in this range."
+            />
+          </div>
+          {agents && (
+            <div className="panel">
+              <TimeChart
+                title="Agent runs"
+                stepMs={d.step_ms}
+                series={[
+                  { name: "merged", color: "var(--success)" },
+                  { name: "held", color: "var(--warning)" },
+                  { name: "rejected", color: "var(--destructive)" },
+                  { name: "undone", color: "var(--info)" },
+                ]}
+                points={d.runs.map((r, i) => ({ at: d.series[i]?.at ?? 0, values: [r.merged, r.held, r.rejected, r.undone] }))}
+                empty="No runs decided in this range."
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

@@ -69,6 +69,20 @@ export function highlight(sql: string): string {
   return out;
 }
 
+/** JSON as HTML: keys, strings, numbers and literals in the SQL colours (escaped). */
+export function highlightJson(text: string): string {
+  let out = "";
+  const re = /("(?:[^"\\]|\\.)*")(\s*:)?|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|\b(true|false|null)\b|([\s\S])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m[1]) out += m[2] ? `<span class="kw">${esc(m[1])}</span>${m[2]}` : `<span class="st">${esc(m[1])}</span>`;
+    else if (m[3]) out += `<span class="nb">${m[3]}</span>`;
+    else if (m[4]) out += `<span class="cm">${m[4]}</span>`;
+    else out += esc(m[5]);
+  }
+  return out;
+}
+
 /** A literal for SQL. */
 export function lit(v: any): string {
   if (v === null || v === undefined) return "null";
