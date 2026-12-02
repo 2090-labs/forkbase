@@ -36,10 +36,11 @@ fn label(p: &str) -> &'static str {
     }
 }
 
-fn setup<'a>(auth: &'a Auth, p: &str) -> Res<&'a Provider> {
+fn setup(auth: &Auth, p: &str) -> Res<Provider> {
+    let cfg = auth.cfg();
     let s = match p {
-        "google" => &auth.cfg().google,
-        "github" => &auth.cfg().github,
+        "google" => cfg.google.clone(),
+        "github" => cfg.github.clone(),
         _ => return Err(Fail::bad("provider is google or github")),
     };
     if s.on() { Ok(s) } else { Err(Fail::bad(format!("{} sign-in is not set up on this server", label(p)))) }
@@ -92,7 +93,7 @@ async fn authorize(State(auth): State<Auth>, Query(q): Query<Start>) -> Res<Resp
         &[&state, &q.provider, &back, &verifier, &app_challenge, &(now() + STATE_TTL_S)],
     )
     .await?;
-    let u = urls(&q.provider, s);
+    let u = urls(&q.provider, &s);
     let redirect_uri = callback_url(&auth, &q.provider);
     let to = match q.provider.as_str() {
         "google" => with_params(
@@ -170,8 +171,8 @@ async fn callback(State(auth): State<Auth>, Path(provider): Path<String>, h: Hea
 async fn finish(auth: &Auth, p: &str, code: &str, verifier: &str, app_challenge: &str, h: &HeaderMap) -> Res<String> {
     let s = setup(auth, p)?;
     let profile = match p {
-        "google" => google(auth, s, code, verifier).await?,
-        _ => github(auth, s, code, verifier).await?,
+        "google" => google(auth, &s, code, verifier).await?,
+        _ => github(auth, &s, code, verifier).await?,
     };
     let user = person(auth, p, &profile, h).await?;
     let (code, _) = store::new_once(

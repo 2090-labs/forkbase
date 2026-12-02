@@ -185,7 +185,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 }
 
 // ---- frame ----
-type Section = "home" | "tables" | "sql" | "auth" | "storage" | "agents" | "jobs" | "logs" | "settings";
+type Section = "home" | "tables" | "sql" | "auth" | "storage" | "agents" | "jobs" | "logs" | "api" | "settings";
 const RAIL: { s: Section; href: string; icon: string; label: string; split?: boolean }[] = [
   { s: "home", href: "/", icon: "home", label: "Project overview" },
   { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
@@ -195,6 +195,7 @@ const RAIL: { s: Section; href: string; icon: string; label: string; split?: boo
   { s: "agents", href: "/agents/approvals/", icon: "bot", label: "Agents" },
   { s: "jobs", href: "/jobs/", icon: "zap", label: "Jobs" },
   { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
+  { s: "api", href: "/api/", icon: "code", label: "API docs" },
 ];
 
 export function Frame({ section, menu, menuTitle, children, full, wide }: { section: Section; menu?: ReactNode; menuTitle?: ReactNode; children: ReactNode; full?: boolean; wide?: boolean }) {
@@ -378,6 +379,7 @@ function ConnectSheet({ open, onClose }: { open: boolean; onClose: () => void })
 const forkbase = createClient(
   '${url}',
   process.env.FORKBASE_ANON_KEY,
+  { auth: { flowType: 'pkce' } },
 )`;
   const env = `FORKBASE_URL=${url}\nFORKBASE_ANON_KEY=${project.keys.anon}\nFORKBASE_SERVICE_ROLE_KEY=<service key: servers only>`;
   const agent = `curl -X POST ${url}/agents/v1/runs \\
@@ -418,6 +420,13 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "SQL editor", href: "/sql/", g: "Page" },
   { label: "Users", href: "/auth/users/", g: "Auth" },
   { label: "Auth events", href: "/logs/?src=auth", g: "Auth" },
+  { label: "Row level security policies", href: "/auth/policies/", g: "Auth" },
+  { label: "Sign-in methods", href: "/auth/settings/", g: "Auth" },
+  { label: "Redirect URLs", href: "/auth/settings/?tab=urls", g: "Auth" },
+  { label: "Google and GitHub sign-in", href: "/auth/settings/?tab=providers", g: "Auth" },
+  { label: "Email and SMTP", href: "/auth/settings/?tab=email", g: "Auth" },
+  { label: "Email templates", href: "/auth/settings/?tab=templates", g: "Auth" },
+  { label: "API docs", href: "/api/", g: "Page" },
   { label: "Storage buckets", href: "/storage/", g: "Storage" },
   { label: "Approvals", href: "/agents/approvals/", g: "Agents" },
   { label: "Runs", href: "/agents/runs/", g: "Agents" },

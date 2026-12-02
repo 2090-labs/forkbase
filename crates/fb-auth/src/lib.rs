@@ -14,6 +14,7 @@ pub mod error;
 pub mod keys;
 pub mod mail;
 mod routes;
+mod settings;
 mod social;
 pub mod store;
 
@@ -40,9 +41,13 @@ pub struct Auth {
 
 struct Inner {
     db: Db,
-    cfg: AuthConfig,
+    /// The settings from the file (`forkbase.toml`, `FORKBASE_*`): what the dashboard's settings start from.
+    file: AuthConfig,
+    /// The settings in force: the file's with the dashboard's on top, and the mailer they make. Swapped whole when
+    /// the dashboard saves (here, or on another instance: see `start_pruning`).
+    live: std::sync::RwLock<settings::Live>,
+    sealer: keys::Sealer,
     keys: keys::Keys,
-    mailer: mail::Mailer,
     http: reqwest::Client,
 }
 
@@ -85,28 +90,40 @@ impl Auth {
     pub fn new(db: Db, cfg: &AuthConfig, secret: &str) -> Result<Auth, String> {
         let base = cfg.external_url.clone().ok_or("auth.external_url is not set")?;
         let issuer = format!("{}{PREFIX}", base.trim_end_matches('/'));
-        let keys = keys::Keys::new(db.clone(), keys::Sealer::from_secret(secret), issuer);
-        let mailer = mail::Mailer::new(&cfg.email)?;
+        let sealer = keys::Sealer::from_secret(secret);
+        let keys = keys::Keys::new(db.clone(), sealer.clone(), issuer);
+        let live = settings::Live::new(cfg.clone(), Default::default())?;
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("forkbase/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Auth { inner: Arc::new(Inner { db, cfg: cfg.clone(), keys, mailer, http }) })
+        Ok(Auth { inner: Arc::new(Inner { db, file: cfg.clone(), live: std::sync::RwLock::new(live), sealer, keys, http }) })
     }
 
     pub(crate) fn db(&self) -> &Db {
         &self.inner.db
     }
-    pub(crate) fn cfg(&self) -> &AuthConfig {
-        &self.inner.cfg
+    /// The settings in force now (the file's, with the dashboard's on top).
+    pub(crate) fn cfg(&self) -> Arc<AuthConfig> {
+        self.inner.live.read().unwrap_or_else(|e| e.into_inner()).cfg.clone()
+    }
+    pub(crate) fn file_cfg(&self) -> &AuthConfig {
+        &self.inner.file
+    }
+    pub(crate) fn sealer(&self) -> &keys::Sealer {
+        &self.inner.sealer
+    }
+    pub(crate) fn set_live(&self, live: settings::Live) {
+        *self.inner.live.write().unwrap_or_else(|e| e.into_inner()) = live;
     }
     pub fn keys(&self) -> &keys::Keys {
         &self.inner.keys
     }
-    pub fn mailer(&self) -> &mail::Mailer {
-        &self.inner.mailer
+    /// The mailer for the settings in force.
+    pub fn mailer(&self) -> Arc<mail::Mailer> {
+        self.inner.live.read().unwrap_or_else(|e| e.into_inner()).mailer.clone()
     }
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.inner.http
@@ -117,21 +134,31 @@ impl Auth {
         self.inner.keys.issuer()
     }
 
-    /// Makes the signing key if there is none, and returns the API keys. Run once at start.
+    /// Makes the signing key if there is none, puts the dashboard's settings in force, and returns the API keys. Run
+    /// once at start.
     pub async fn prepare(&self) -> Res<ApiKeys> {
         self.inner.keys.prepare().await?;
+        settings::load(self).await?;
         self.inner.keys.api_keys().await
     }
 
-    /// Removes expired rows once an hour, off any request's path.
+    /// Removes expired rows once an hour, off any request's path; and every `settings::REFRESH`, takes up settings
+    /// another instance saved.
     pub fn start_pruning(&self) -> tokio::task::JoinHandle<()> {
-        let db = self.inner.db.clone();
+        let auth = self.clone();
         tokio::spawn(async move {
+            let mut last = std::time::Instant::now() - std::time::Duration::from_secs(3600);
             loop {
-                if let Err(e) = store::prune(&db).await {
-                    tracing::warn!("auth pruning: {}", e.message);
+                if last.elapsed() >= std::time::Duration::from_secs(3600) {
+                    last = std::time::Instant::now();
+                    if let Err(e) = store::prune(auth.db()).await {
+                        tracing::warn!("auth pruning: {}", e.message);
+                    }
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                if let Err(e) = settings::refresh(&auth).await {
+                    tracing::warn!("auth settings: {}", e.message);
+                }
+                tokio::time::sleep(settings::REFRESH).await;
             }
         })
     }
@@ -141,6 +168,7 @@ impl Auth {
         routes::router(self.clone())
             .merge(admin::router(self.clone()))
             .merge(social::router(self.clone()))
+            .merge(settings::router(self.clone()))
             .layer(axum::middleware::from_fn_with_state(self.clone(), cors))
     }
 

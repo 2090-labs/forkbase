@@ -1,19 +1,29 @@
 "use client";
 
 import { MenuLink, MenuSec, useProject } from "./shell";
+import { usePathname } from "next/navigation";
 import { useQuery } from "@/lib/hooks";
 
 export function AuthMenu() {
+  const [q] = useQuery();
+  const path = usePathname();
+  const tab = path.startsWith("/auth/settings") ? q.get("tab") || "methods" : null;
   return (
     <>
       <MenuSec label="Manage">
         <MenuLink href="/auth/users/">Users</MenuLink>
+        <MenuLink href="/auth/policies/">Policies</MenuLink>
+      </MenuSec>
+      <MenuSec label="Configuration">
+        <MenuLink href="/auth/settings/" on={tab === "methods"}>Sign-in methods</MenuLink>
+        <MenuLink href="/auth/settings/?tab=urls" on={tab === "urls"}>URLs</MenuLink>
+        <MenuLink href="/auth/settings/?tab=providers" on={tab === "providers"}>Google and GitHub</MenuLink>
+        <MenuLink href="/auth/settings/?tab=email" on={tab === "email"}>Email</MenuLink>
+        <MenuLink href="/auth/settings/?tab=templates" on={tab === "templates"}>Email templates</MenuLink>
+        <MenuLink href="/settings/?tab=signing" on={false}>Signing keys</MenuLink>
       </MenuSec>
       <MenuSec label="Activity">
         <MenuLink href="/logs/?src=auth" on={false}>Auth events</MenuLink>
-      </MenuSec>
-      <MenuSec label="Configuration">
-        <MenuLink href="/settings/?tab=signing" on={false}>Signing keys</MenuLink>
       </MenuSec>
     </>
   );

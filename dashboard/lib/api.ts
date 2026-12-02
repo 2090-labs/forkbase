@@ -279,3 +279,48 @@ export function qname(t: { schema: string; name: string }) {
   const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
   return `${q(t.schema)}.${q(t.name)}`;
 }
+
+/** Runs SQL as the database's own user (the SQL editor's endpoint): one result a statement. */
+export async function runSql(query: string): Promise<SqlResult[]> {
+  const r = await api<{ results: SqlResult[] }>("/platform/v1/sql", { method: "POST", body: { query } });
+  return r.results;
+}
+
+/** A result's rows as objects by column name. */
+export function objects(r: SqlResult | undefined): Record<string, string | null>[] {
+  if (!r) return [];
+  return r.rows.map((row) => Object.fromEntries(r.columns.map((c, i) => [c, row[i]])));
+}
+
+/** A Postgres text[] as the simple query protocol sends it (`{a,"b c"}`), as a list. */
+export function pgArray(v: string | null): string[] {
+  if (!v || v === "{}") return [];
+  const out: string[] = [];
+  let cur = "";
+  let q = false;
+  for (let i = 1; i < v.length - 1; i++) {
+    const ch = v[i];
+    if (q) {
+      if (ch === "\\") cur += v[++i];
+      else if (ch === '"') q = false;
+      else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ",") {
+      out.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+/** Auth settings, as `/auth/v1/admin/settings` gives them. */
+export type Setting = { set: boolean; value?: any; file?: any; secret?: boolean; has?: boolean; file_has?: boolean };
+export type AuthSettings = {
+  settings: Record<string, Setting>;
+  external_url: string;
+  callbacks: { google: string; github: string };
+  email_on: boolean;
+  google_on: boolean;
+  github_on: boolean;
+};
