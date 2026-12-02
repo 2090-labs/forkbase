@@ -1,7 +1,7 @@
 {
   "name": "forkbase",
   "description": "Everything a coding agent needs to build on Forkbase, the backend for apps where AI agents write data: every doc, recipes, the agent loop and guided setup.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": { "name": "2090 Labs" },
   "homepage": "https://chronos.2090.tech/forkbase",
   "repository": "https://github.com/2090-labs/forkbase",
