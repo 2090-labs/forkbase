@@ -31,7 +31,24 @@ enum Command {
         force: bool,
     },
     /// Start the server (and, in chronos mode, the bundled engine).
-    Start,
+    Start {
+        /// Keep running after this command returns (and after the terminal closes): output goes to
+        /// `<data>/forkbase.log`; stop it with `forkbase stop`.
+        #[arg(long, short = 'b')]
+        background: bool,
+    },
+    /// Stop the Forkbase started here (from the process id in `<data>/forkbase.pid`).
+    Stop,
+    /// Remove Forkbase from this machine: stops the Forkbase started here, then deletes the `forkbase` binary and the
+    /// `chronos` engine beside it. Projects (and their data) stay; with --purge, this folder's data folder goes too.
+    Uninstall {
+        /// Don't ask.
+        #[arg(long, short)]
+        yes: bool,
+        /// Also delete this project's data folder (its database, files and keys) and forkbase.toml.
+        #[arg(long)]
+        purge: bool,
+    },
     /// Set up or update Forkbase's schemas in the database, then exit.
     Migrate,
     /// Print the API keys (anon for browsers, service_role for your servers), written at the last start.
@@ -133,9 +150,27 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
         Command::Init { db, database_url, force } => init(&cli.config, db, database_url, force),
-        Command::Start => {
+        Command::Start { background: true } => background_start(&cli.config).await,
+        Command::Stop => {
             let cfg = Config::load(&cli.config).map_err(|e| e.to_string())?;
+            match stop_running(&cfg.data).await? {
+                Some(pid) => eprintln!("forkbase: stopped (pid {pid})"),
+                None => eprintln!("forkbase: not running here"),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Uninstall { yes, purge } => uninstall(&cli.config, yes, purge).await,
+        Command::Start { background: false } => {
+            let cfg = Config::load(&cli.config).map_err(|e| e.to_string())?;
+            let pid_file = cfg.data.join(PID_FILE);
+            if let Some(pid) = read_pid(&pid_file).filter(|p| alive(*p)) {
+                return Err(format!("Forkbase is running here already (pid {pid}); stop it with `forkbase stop`"));
+            }
+            let data = cfg.data.clone();
             let mut running = forkbase::start(cfg).await?;
+            let _ = std::fs::create_dir_all(&data);
+            let _ = std::fs::write(&pid_file, std::process::id().to_string());
+            let _pid = RemoveOnDrop(pid_file);
             eprintln!("forkbase: serving on http://{} ({} mode)", running.addr, running.app.mode.as_str());
             tokio::select! {
                 _ = shutdown_signal() => eprintln!("forkbase: stopping"),
@@ -342,6 +377,157 @@ async fn status(url: &str) -> Result<ExitCode, String> {
     let body: serde_json::Value = res.json().await.map_err(|e| format!("{url}: {e}"))?;
     println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+const PID_FILE: &str = "forkbase.pid";
+const LOG_FILE: &str = "forkbase.log";
+
+struct RemoveOnDrop(PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        // only our own: a second start that failed must not remove the first one's
+        if read_pid(&self.0) == Some(std::process::id() as i32) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn read_pid(path: &std::path::Path) -> Option<i32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok().filter(|p: &i32| *p > 0)
+}
+
+#[cfg(unix)]
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+#[cfg(not(unix))]
+fn alive(_pid: i32) -> bool {
+    false
+}
+
+/// `forkbase start --background`: the same `start`, as a process of its own (its own session, so closing the
+/// terminal or Ctrl-C there leaves it running), output to `<data>/forkbase.log`; returns once it answers `/health`.
+async fn background_start(config: &std::path::Path) -> Result<ExitCode, String> {
+    let cfg = Config::load(config).map_err(|e| e.to_string())?;
+    if let Some(pid) = read_pid(&cfg.data.join(PID_FILE)).filter(|p| alive(*p)) {
+        eprintln!("forkbase: running already (pid {pid}) on http://{}", forkbase::host_port(cfg.listen));
+        return Ok(ExitCode::SUCCESS);
+    }
+    std::fs::create_dir_all(&cfg.data).map_err(|e| format!("{}: {e}", cfg.data.display()))?;
+    let log_path = cfg.data.join(LOG_FILE);
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let config = std::path::absolute(config).map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--config").arg(&config).arg("start").stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe; it only detaches the child from this terminal's session
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("starting forkbase: {e}"))?;
+    let url = format!("http://{}", forkbase::host_port(cfg.listen));
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(2)).build().map_err(|e| e.to_string())?;
+    for _ in 0..360 {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("forkbase stopped while starting ({status}); see {}", log_path.display()));
+        }
+        if http.get(format!("{url}/health")).send().await.is_ok_and(|r| r.status().is_success()) {
+            eprintln!("forkbase: serving on {url} in the background (pid {}); logs in {}", child.id(), log_path.display());
+            eprintln!("forkbase: stop it with `forkbase stop` here");
+            return Ok(ExitCode::SUCCESS);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Err(format!("forkbase didn't answer on {url} within 3 minutes (pid {}); see {}", child.id(), log_path.display()))
+}
+
+/// Stops the Forkbase whose process id is in `<data>/forkbase.pid`: SIGTERM, then up to 30 seconds for it to stop
+/// its engine and exit. The id it stopped, or None when nothing was running.
+async fn stop_running(data: &std::path::Path) -> Result<Option<i32>, String> {
+    let pid_file = data.join(PID_FILE);
+    let Some(pid) = read_pid(&pid_file) else { return Ok(None) };
+    if !alive(pid) {
+        let _ = std::fs::remove_file(&pid_file);
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    // SAFETY: a plain signal to a process id we wrote
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    for _ in 0..300 {
+        if !alive(pid) {
+            let _ = std::fs::remove_file(&pid_file);
+            return Ok(Some(pid));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err(format!("pid {pid} is still running after 30 seconds; stop it with `kill {pid}`"))
+}
+
+async fn uninstall(config: &std::path::Path, yes: bool, purge: bool) -> Result<ExitCode, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let dir = exe.parent().map(PathBuf::from).unwrap_or_default();
+    let engine = dir.join("chronos");
+    let mut gone: Vec<PathBuf> = vec![exe.clone()];
+    if engine.is_file() {
+        gone.push(engine);
+    }
+    let cfg = Config::load(config).ok();
+    let project = cfg.as_ref().and_then(|_| std::path::absolute(config).ok());
+    let mut purge_paths: Vec<PathBuf> = Vec::new();
+    if purge {
+        match (&cfg, &project) {
+            (Some(c), Some(p)) => {
+                purge_paths.push(c.data.clone());
+                purge_paths.push(p.clone());
+            }
+            _ => return Err(format!("--purge: no project here ({} not found); run it in the project's folder", config.display())),
+        }
+    }
+    eprintln!("forkbase uninstall removes:");
+    for p in gone.iter().chain(&purge_paths) {
+        eprintln!("  {}", p.display());
+    }
+    if let (Some(_), false) = (&cfg, purge) {
+        let folder = project.as_ref().and_then(|p| p.parent()).map(|p| p.display().to_string()).unwrap_or_default();
+        eprintln!("and keeps this project ({folder}): delete that folder yourself to remove its data, or add --purge");
+    }
+    if !yes {
+        eprint!("Go ahead? [y/N] ");
+        let mut a = String::new();
+        let _ = std::io::stdin().read_line(&mut a);
+        if !matches!(a.trim(), "y" | "Y" | "yes") {
+            eprintln!("forkbase: nothing removed");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    if let Some(c) = &cfg {
+        if let Some(pid) = stop_running(&c.data).await? {
+            eprintln!("forkbase: stopped the server here (pid {pid})");
+        }
+    }
+    for p in &purge_paths {
+        let r = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+        if let Err(e) = r {
+            eprintln!("forkbase: {}: {e}", p.display());
+        }
+    }
+    for p in &gone {
+        std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    eprintln!("forkbase: uninstalled. If the installer added {} to your PATH, that line in your shell's startup file can go too.", dir.display());
+    eprintln!("forkbase: other projects keep their folders; reinstall any time: curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | sh");
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn shutdown_signal() {

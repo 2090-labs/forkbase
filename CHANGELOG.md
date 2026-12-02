@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2 (2026-12-03)
+
+- **Runs in the background**: `forkbase start --background` keeps the server running after the terminal closes
+  (logs in `<data>/forkbase.log`); `forkbase stop` stops it. The installer now starts a new project this way and
+  ends, instead of holding the terminal.
+- **`forkbase uninstall`**: stops the server started here and removes the `forkbase` and `chronos` binaries;
+  `--purge` also deletes this project's data.
+
 ## 0.2.1 (2026-12-03)
 
 - **Sign in with an email and a password**: the dashboard asks for them once anyone has one, instead of a key.

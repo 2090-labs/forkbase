@@ -893,6 +893,7 @@ dependencies = [
  "fb-rest",
  "fb-storage",
  "futures-util",
+ "libc",
  "reqwest",
  "rustls",
  "serde",
