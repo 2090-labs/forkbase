@@ -23,6 +23,13 @@ Read https://chronos.2090.tech/forkbase/setup.md and set up Forkbase for me.
 ## Run it
 
 ```bash
+# install forkbase and the Chronos engine into ~/.local/bin (macOS, Linux; checksums checked)
+curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+```
+
+Servers, signatures and pinning a version: [Self-hosting](docs/self-hosting.md#install-the-binary).
+
+```bash
 # over your Postgres 16+
 forkbase init --db postgres --database-url postgres://user:pass@127.0.0.1:5432/app
 forkbase start
@@ -35,9 +42,10 @@ forkbase keys             # the API keys: anon (browsers), service_role (your se
 forkbase status           # GET /health
 ```
 
-Docker:
+Docker (built from a checkout of the release; no published image yet):
 
 ```bash
+docker build -f deploy/Dockerfile -t forkbase .
 POSTGRES_PASSWORD=$(openssl rand -hex 16) docker compose -f deploy/docker-compose.postgres.yml up -d
 docker compose -f deploy/docker-compose.chronos.yml up -d
 ```

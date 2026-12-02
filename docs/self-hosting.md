@@ -8,11 +8,53 @@ a competing hosted service.
 
 - A Linux or macOS machine. 1 vCPU and 1 GB of RAM run a small app; agents' worlds and jobs want more.
 - **postgres mode**: Postgres 16 or later, anywhere Forkbase can reach. **chronos mode**: nothing else.
-- The Chronos engine for agents (bundled in the Docker image).
+- The Chronos engine for agents: the installer adds it with `FORKBASE_ENGINE=1`, and the Docker image has it.
 - Node 22.6+ and/or Python 3 on the machine if you run [jobs](jobs.md).
 - A TLS proxy (Caddy, nginx, a load balancer) in front. Forkbase serves plain HTTP.
 
+## Install the binary
+
+One command puts `forkbase` and the engine in `~/.local/bin`:
+
+```bash
+curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+```
+
+It picks the build for the machine (macOS or Linux, x86-64 or ARM; the Linux builds are static and run on any
+distribution), checks it against the release's `SHA256SUMS`, runs it once, and only then puts it in place. It never
+runs anything as root. For a server, install into `/usr/local/bin` yourself:
+
+```bash
+curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh -o install.sh
+sudo env FORKBASE_INSTALL_DIR=/usr/local/bin FORKBASE_ENGINE=1 sh install.sh
+```
+
+| Variable | What it does |
+|---|---|
+| `FORKBASE_ENGINE=1` | also installs the Chronos engine (the version this release was tested with), with its own checks |
+| `FORKBASE_VERSION=v0.1.0` | installs that release instead of the one the script came from |
+| `FORKBASE_INSTALL_DIR` | where the binaries go (default `~/.local/bin`) |
+| `FORKBASE_VERIFY=1` | requires the Sigstore signature check (needs `cosign`); `0` skips it. With `cosign` on the PATH it runs anyway |
+
+Each build is signed keylessly by 2090 Labs' release account. To check a download by hand:
+
+```bash
+cosign verify-blob --bundle forkbase-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --certificate-identity chronos-release@project-7a947b34-cb98-4716-8f2.iam.gserviceaccount.com \
+  --certificate-oidc-issuer https://accounts.google.com forkbase-x86_64-unknown-linux-musl.tar.gz
+```
+
+Every release, its notes and its files: [github.com/2090-labs/forkbase/releases](https://github.com/2090-labs/forkbase/releases).
+To build from source instead: `cargo build --profile dist -p forkbase` (the dashboard first: `cd dashboard && npm ci &&
+npm run build`).
+
 ## Docker
+
+There is no published image yet: build it from the release you want.
+
+```bash
+git clone --branch v0.1.0 https://github.com/2090-labs/forkbase && cd forkbase
+```
 
 The image holds `forkbase` and the engine, runs as a non-root user, keeps its state in `/data`, and listens on
 `0.0.0.0:8000`.
@@ -55,6 +97,15 @@ Then set `auth.external_url` to `https://api.myapp.com`: tokens name it, and ema
 
 ## systemd
 
+After installing into `/usr/local/bin`, give Forkbase its own user and folder:
+
+```bash
+sudo useradd --system --home /var/lib/forkbase --create-home forkbase
+sudo install -d -o forkbase -m 700 /etc/forkbase
+cd /etc/forkbase && sudo -u forkbase env FORKBASE_DATA=/var/lib/forkbase forkbase init --db chronos
+# postgres mode: --db postgres, and the database URL in /etc/forkbase/database-url (owner-only)
+```
+
 ```ini
 # /etc/systemd/system/forkbase.service
 [Unit]
@@ -63,6 +114,7 @@ After=network-online.target
 [Service]
 User=forkbase
 WorkingDirectory=/etc/forkbase
+Environment=FORKBASE_DATA=/var/lib/forkbase
 Environment=FORKBASE_DATABASE_URL_FILE=/etc/forkbase/database-url
 EnvironmentFile=-/etc/forkbase/env
 ExecStart=/usr/local/bin/forkbase start
@@ -104,7 +156,8 @@ are signed with.
 
 ## Upgrades
 
-Replace the binary (or image) and restart. Migrations run at start, are append-only, and never drop your data. Run
+Run the installer again (it installs the latest release, or `FORKBASE_VERSION`), or rebuild the image, then restart.
+Read the release's notes first: [releases](https://github.com/2090-labs/forkbase/releases). Migrations run at start, are append-only, and never drop your data. Run
 `forkbase migrate` first if several servers share the database.
 
 ## Monitoring
