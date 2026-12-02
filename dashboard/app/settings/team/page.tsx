@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { ago, when } from "@/lib/format";
 
-type Member = { id: string; email: string; name: string | null; role: "viewer" | "operator" | "admin"; disabled: boolean; created_by: string; created_at: number; last_seen_at: number | null };
+type Member = { id: string; email: string; name: string | null; role: "viewer" | "operator" | "admin"; disabled: boolean; created_by: string; created_at: number; last_seen_at: number | null; password?: boolean };
 
 const ROLES: { value: Member["role"]; label: string; what: string }[] = [
   { value: "viewer", label: "Viewer", what: "Reads everything the dashboard shows, and tries merge policies against runs. Changes nothing." },
@@ -22,6 +22,7 @@ export default function Team() {
   const members = useApi<{ members: Member[] }>(admin ? "/platform/v1/members" : null);
   const [adding, setAdding] = useState(false);
   const [shown, setShown] = useState<{ email: string; key: string; again: boolean } | null>(null);
+  const [pwFor, setPwFor] = useState<Member | null>(null);
   const toast = useToast();
   const confirm = useConfirm();
   const me = project.me;
@@ -79,7 +80,7 @@ export default function Team() {
                         <tr key={m.id} className={m.disabled ? "muted" : undefined}>
                           <td>
                             <div className="t">{m.name ?? m.email}{self && <span className="muted"> (you)</span>}</div>
-                            <div className="sub">{m.name ? m.email : <span className="mono">{m.id}</span>}</div>
+                            <div className="sub">{m.name ? m.email : <span className="mono">{m.id}</span>}{m.password && <span className="muted"> · password</span>}</div>
                           </td>
                           <td>
                             {m.disabled ? <Pill>turned off</Pill> : (
@@ -92,6 +93,7 @@ export default function Team() {
                           <td className="muted" title={when(m.created_at)}>{ago(m.created_at)} <span className="hide-sm">by {m.created_by}</span></td>
                           <td className="right">
                             <Menu label={`Actions for ${m.email}`} trigger={<Btn kind="ghost" small iconOnly icon="more" aria-label={`Actions for ${m.email}`} />} items={[
+                              { label: m.password ? "Change password" : "Set a password", icon: "lock", onSelect: () => setPwFor(m) },
                               { label: "New key", icon: "key2", onSelect: () => void newKey(m) },
                               m.disabled
                                 ? { label: "Turn back on", icon: "play", onSelect: () => void patch(m, { disabled: false }, `${m.email} can sign in again`) }
@@ -117,6 +119,7 @@ export default function Team() {
               </div>
             ))}
           </div>
+          <SetPassword member={pwFor} onClose={() => setPwFor(null)} onDone={(m) => { setPwFor(null); toast.ok(`${m.email} can sign in with that password`); void members.reload(); }} />
           <AddMember open={adding} onClose={() => setAdding(false)} onDone={(email, key) => { setAdding(false); setShown({ email, key, again: false }); void members.reload(); }} />
           <Sheet open={!!shown} onClose={() => setShown(null)} title={shown?.again ? `New key for ${shown?.email}` : `${shown?.email} added`} foot={<><span className="sp" /><Btn kind="primary" onClick={() => setShown(null)}>Done</Btn></>}>
             {shown && (
@@ -170,6 +173,39 @@ function AddMember({ open, onClose, onDone }: { open: boolean; onClose: () => vo
           <Select label="Role" value={role} onChange={(v) => setRole(v as Member["role"])} options={ROLES.map((r) => ({ value: r.value, label: r.label }))} width={200} />
           <small>{ROLES.find((r) => r.value === role)?.what}</small>
         </div>
+        <button type="submit" hidden />
+      </form>
+    </Sheet>
+  );
+}
+
+function SetPassword({ member, onClose, onDone }: { member: Member | null; onClose: () => void; onDone: (m: Member) => void }) {
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!member) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await api(`/platform/v1/members/${member.id}/password`, { method: "PUT", body: { password: pw } });
+      setPw("");
+      onDone(member);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet open={!!member} onClose={onClose} title={member?.password ? `Change ${member?.email}'s password` : `A password for ${member?.email}`} foot={<><Cli cmd="forkbase owner --email …" /><span className="sp" /><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={busy || pw.length < 8} onClick={() => void submit()}>Save password</Btn></>}>
+      {err && <Callout tone="bad" title="Couldn't save it">{err}</Callout>}
+      <form className="form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <label className="fl">
+          <span>Password</span>
+          <input className="in" type="password" autoComplete="new-password" minLength={8} value={pw} onChange={(e) => setPw(e.target.value)} required data-autofocus />
+          <small>At least 8 characters. They sign in with their email and this; their other sign-ins end. Their key keeps working.</small>
+        </label>
         <button type="submit" hidden />
       </form>
     </Sheet>

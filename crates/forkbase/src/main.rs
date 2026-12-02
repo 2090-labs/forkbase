@@ -81,6 +81,18 @@ enum Command {
         #[command(flatten)]
         to: Target,
     },
+    /// Let someone sign in to the dashboard with an email and a password (an admin, unless --role says otherwise).
+    /// The password is read from standard input (one line), so it stays out of the shell's history. Run again to
+    /// change it.
+    Owner {
+        #[arg(long)]
+        email: String,
+        /// viewer, operator or admin.
+        #[arg(long, default_value = "admin")]
+        role: String,
+        #[command(flatten)]
+        to: Target,
+    },
 }
 
 /// Where a running Forkbase is, and its service key.
@@ -181,6 +193,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             println!("{}", serde_json::to_string_pretty(&f).unwrap_or_default());
             Ok(ExitCode::SUCCESS)
         }
+        Command::Owner { email, role, to } => owner(&cli.config, email, role, to).await,
         Command::Invoke { name, payload, wait, to } => {
             let (url, key) = target(&cli.config, to)?;
             let payload: serde_json::Value = serde_json::from_str(&payload).map_err(|e| format!("--payload: {e}"))?;
@@ -226,6 +239,35 @@ async fn call(url: &str, key: &str, m: reqwest::Method, path: &str, body: Option
         return Err(format!("{path}: {status}: {}", v["message"].as_str().unwrap_or(&v.to_string())));
     }
     Ok(v)
+}
+
+async fn owner(config: &std::path::Path, email: String, role: String, to: Target) -> Result<ExitCode, String> {
+    let (url, key) = target(config, to)?;
+    let email = email.trim().to_lowercase();
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        eprint!("password for {email} (shown as you type; pipe it in to hide it): ");
+    }
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password).map_err(|e| format!("reading the password: {e}"))?;
+    let password = password.trim_end_matches(['\n', '\r']).to_string();
+    let list = call(&url, &key, reqwest::Method::GET, "/platform/v1/members", None).await?;
+    let found = list["members"].as_array().into_iter().flatten().find(|m| m["email"].as_str() == Some(email.as_str()));
+    match found {
+        Some(m) => {
+            let id = m["id"].as_str().unwrap_or_default();
+            call(&url, &key, reqwest::Method::PUT, &format!("/platform/v1/members/{id}/password"), Some(serde_json::json!({ "password": password }))).await?;
+            if m["role"].as_str() != Some(role.as_str()) {
+                call(&url, &key, reqwest::Method::PATCH, &format!("/platform/v1/members/{id}"), Some(serde_json::json!({ "role": role }))).await?;
+            }
+            eprintln!("forkbase: {email}'s password is changed ({role})");
+        }
+        None => {
+            call(&url, &key, reqwest::Method::POST, "/platform/v1/members", Some(serde_json::json!({ "email": email, "role": role, "password": password }))).await?;
+            eprintln!("forkbase: {email} can sign in ({role})");
+        }
+    }
+    eprintln!("forkbase: dashboard: {url}/dashboard/");
+    Ok(ExitCode::SUCCESS)
 }
 
 /// A function's files: one file, or a folder's text files (not node_modules, .git, caches, dotfiles); and a name for

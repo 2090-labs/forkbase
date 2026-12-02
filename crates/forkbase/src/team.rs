@@ -37,6 +37,15 @@ const CACHE: Duration = Duration::from_secs(5);
 /// A member's `last_seen_at` is written at most this often.
 const SEEN_EVERY: i64 = 60_000;
 pub const KEY_PREFIX: &str = "fbtm_";
+/// A dashboard sign-in with an email and a password: a session token.
+pub const SESSION_PREFIX: &str = "fbts_";
+/// How long a password sign-in lasts: a browser tab's, or a remembered device's.
+const SESSION_MS: i64 = 12 * 3_600_000;
+const REMEMBER_MS: i64 = 30 * 86_400_000;
+/// Wrong passwords for one address before it is locked for `LOCK`.
+const MAX_FAILS: u32 = 10;
+const LOCK: Duration = Duration::from_secs(15 * 60);
+const MIN_PASSWORD: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
@@ -76,6 +85,8 @@ pub struct Member {
 pub struct Team {
     /// key hash -> the member (None: no such key), and when it was looked up
     members: Mutex<HashMap<String, (Option<Member>, Instant)>>,
+    /// email -> wrong passwords in a row, and when the first of them was
+    fails: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
 impl Team {
@@ -168,7 +179,7 @@ fn member_key(h: &HeaderMap) -> Option<String> {
         .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
         .map(str::trim);
     let apikey = h.get("apikey").and_then(|v| v.to_str().ok()).map(str::trim);
-    [apikey, bearer].into_iter().flatten().find(|k| k.starts_with(KEY_PREFIX)).map(String::from)
+    [apikey, bearer].into_iter().flatten().find(|k| k.starts_with(KEY_PREFIX) || k.starts_with(SESSION_PREFIX)).map(String::from)
 }
 
 async fn find(app: &App, key: &str) -> Res<Option<Member>> {
@@ -179,10 +190,23 @@ async fn find(app: &App, key: &str) -> Res<Option<Member>> {
         return Ok(m);
     }
     let c = app.db.conn().await.map_err(|e| Fail::internal(e.to_string()))?;
-    let row = c
-        .query_opt("select id, email, role, last_seen_at from forkbase.members where key_hash = $1 and not disabled", &[&hash])
-        .await
-        .map_err(|e| Fail::internal(e.to_string()))?;
+    let row = if key.starts_with(SESSION_PREFIX) {
+        let s = c
+            .query_opt("select member_id from forkbase.member_sessions where token_hash = $1 and expires_at > $2", &[&hash, &now_ms()])
+            .await
+            .map_err(|e| Fail::internal(e.to_string()))?;
+        match s {
+            Some(s) => c
+                .query_opt("select id, email, role, last_seen_at from forkbase.members where id = $1 and not disabled", &[&s.get::<_, String>(0)])
+                .await
+                .map_err(|e| Fail::internal(e.to_string()))?,
+            None => None,
+        }
+    } else {
+        c.query_opt("select id, email, role, last_seen_at from forkbase.members where key_hash = $1 and not disabled", &[&hash])
+            .await
+            .map_err(|e| Fail::internal(e.to_string()))?
+    };
     let m = row.and_then(|r| {
         Some(Member { id: r.get(0), email: r.get(1), role: Role::parse(r.get::<_, &str>(2))?, seen: r.get::<_, Option<i64>>(3).unwrap_or(0) })
     });
@@ -221,6 +245,10 @@ pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Respo
     req.headers_mut().remove(MEMBER_HEADER);
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    // signing in and out carry their own credentials, never swapped for the service key
+    if path == format!("{PREFIX}/login") || path == format!("{PREFIX}/logout") {
+        return next.run(req).await;
+    }
     let writes = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
     let Some(key) = member_key(req.headers()) else {
         if !(writes && audited(&path)) {
@@ -237,6 +265,7 @@ pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Respo
     };
     let m = match find(&app, &key).await {
         Ok(Some(m)) => m,
+        Ok(None) if key.starts_with(SESSION_PREFIX) => return Fail::unauthorized("your sign-in has ended: sign in again").into_response(),
         Ok(None) => return Fail::unauthorized("that member key is not valid, or was taken back").into_response(),
         Err(e) => return e.into_response(),
     };
@@ -303,6 +332,9 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/members"), get(list).post(add))
         .route(&format!("{PREFIX}/members/{{id}}"), axum::routing::patch(change).delete(remove))
         .route(&format!("{PREFIX}/members/{{id}}/key"), post(new_key))
+        .route(&format!("{PREFIX}/members/{{id}}/password"), axum::routing::put(set_password))
+        .route(&format!("{PREFIX}/login"), get(login_kind).post(login))
+        .route(&format!("{PREFIX}/logout"), post(logout))
         .route(&format!("{PREFIX}/audit"), get(log))
         .with_state(app.clone())
         .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
@@ -344,7 +376,16 @@ async fn list(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     service(&app, &h).await?;
     let c = app.db.conn().await.map_err(db_err)?;
     let rows = c.query(&format!("select {COLS} from forkbase.members order by created_at"), &[]).await.map_err(db_err)?;
-    Ok(Json(json!({ "members": rows.iter().map(show).collect::<Vec<_>>(), "roles": ["viewer", "operator", "admin"] })))
+    let pw = with_password(&c).await?;
+    let members: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut v = show(r);
+            v["password"] = pw.contains(&r.get::<_, String>(0)).into();
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "members": members, "roles": ["viewer", "operator", "admin"] })))
 }
 
 fn actor(h: &HeaderMap) -> String {
@@ -362,6 +403,10 @@ async fn add(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
     let email = req["email"].as_str().map(|e| e.trim().to_lowercase()).filter(|e| plain_email(e)).ok_or_else(|| Fail::bad("email: the person's email address"))?;
     let role = req["role"].as_str().and_then(Role::parse).ok_or_else(|| Fail::bad("role: viewer, operator or admin"))?;
     let name = req["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(|n| n.chars().take(120).collect::<String>());
+    let password = match &req["password"] {
+        Value::Null => None,
+        v => Some(good_password(v)?),
+    };
     let key = fb_core::token(KEY_PREFIX);
     let id = fb_core::id("mem_");
     let c = app.db.conn().await.map_err(db_err)?;
@@ -377,9 +422,13 @@ async fn add(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
         }
         return Err(db_err(e));
     }
+    if let Some(p) = password {
+        store_password(&c, &id, p).await?;
+    }
     let row = c.query_one(&format!("select {COLS} from forkbase.members where id = $1"), &[&id]).await.map_err(db_err)?;
     let mut v = show(&row);
     v["key"] = key.into();
+    v["password"] = with_password(&c).await?.contains(&id).into();
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
 
@@ -409,6 +458,9 @@ async fn change(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, b:
     }
     if let Some(d) = disabled {
         n = c.execute("update forkbase.members set disabled = $2 where id = $1", &[&id, &d]).await.map_err(db_err)?;
+        if d {
+            c.execute("delete from forkbase.member_sessions where member_id = $1", &[&id]).await.map_err(db_err)?;
+        }
     }
     if n == 0 {
         return Err(Fail::not_found(format!("no member {id}")));
@@ -443,7 +495,132 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) ->
     if n == 0 {
         return Err(Fail::not_found(format!("no member {id}")));
     }
+    c.execute("delete from forkbase.member_sessions where member_id = $1", &[&id]).await.map_err(db_err)?;
+    c.execute("delete from forkbase.member_passwords where member_id = $1", &[&id]).await.map_err(db_err)?;
     app.team.forget_all();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- signing in with an email and a password ----
+
+fn good_password(v: &Value) -> Res<String> {
+    let p = v.as_str().ok_or_else(|| Fail::bad("password: a string"))?;
+    if p.chars().count() < MIN_PASSWORD {
+        return Err(Fail::bad(format!("password: at least {MIN_PASSWORD} characters")));
+    }
+    if p.len() > 1024 {
+        return Err(Fail::bad("password: at most 1024 bytes"));
+    }
+    Ok(p.to_string())
+}
+
+/// The ids of members who have a password.
+async fn with_password(c: &fb_db::Conn) -> Res<std::collections::HashSet<String>> {
+    let rows = c.query("select member_id from forkbase.member_passwords", &[]).await.map_err(db_err)?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+async fn store_password(c: &fb_db::Conn, id: &str, p: String) -> Res<()> {
+    let hash = fb_auth::hash_password(p).await?;
+    // delete then insert: the same on Postgres and on the engine
+    c.execute("delete from forkbase.member_passwords where member_id = $1", &[&id]).await.map_err(db_err)?;
+    c.execute("insert into forkbase.member_passwords (member_id, hash, updated_at) values ($1, $2, $3)", &[&id, &hash, &now_ms()])
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// `PUT /members/{id}/password {password}`: set or change a member's password; their other sign-ins end.
+async fn set_password(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, b: Bytes) -> Res<StatusCode> {
+    service(&app, &h).await?;
+    let p = good_password(&body(&b)?["password"])?;
+    let c = app.db.conn().await.map_err(db_err)?;
+    if c.query_opt("select id from forkbase.members where id = $1", &[&id]).await.map_err(db_err)?.is_none() {
+        return Err(Fail::not_found(format!("no member {id}")));
+    }
+    store_password(&c, &id, p).await?;
+    c.execute("delete from forkbase.member_sessions where member_id = $1", &[&id]).await.map_err(db_err)?;
+    app.team.forget_all();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /login`: whether anyone can sign in with a password here (else the dashboard asks for a key).
+async fn login_kind(State(app): State<App>) -> Res<Json<Value>> {
+    let c = app.db.conn().await.map_err(db_err)?;
+    let n = c
+        .query("select p.member_id from forkbase.member_passwords p join forkbase.members m on m.id = p.member_id where not m.disabled limit 1", &[])
+        .await
+        .map_err(db_err)?
+        .len();
+    Ok(Json(json!({ "password": n > 0 })))
+}
+
+/// `POST /login {email, password, remember}`: a session token for the dashboard, used like a member key.
+async fn login(State(app): State<App>, b: Bytes) -> Res<Response> {
+    let req = body(&b)?;
+    let email = req["email"].as_str().map(|e| e.trim().to_lowercase()).unwrap_or_default();
+    let password = req["password"].as_str().unwrap_or_default().to_string();
+    if email.is_empty() || password.is_empty() {
+        return Err(Fail::bad("send email and password"));
+    }
+    let remember = req["remember"].as_bool().unwrap_or(false);
+    {
+        let mut f = app.team.fails.lock().unwrap();
+        f.retain(|_, (_, at)| at.elapsed() < LOCK);
+        if f.get(&email).is_some_and(|(n, _)| *n >= MAX_FAILS) {
+            return Err(Fail::new(StatusCode::TOO_MANY_REQUESTS, "locked", "too many wrong passwords: try again in 15 minutes"));
+        }
+    }
+    let c = app.db.conn().await.map_err(db_err)?;
+    let row = c
+        .query_opt(
+            "select m.id, m.email, m.role, p.hash, m.disabled from forkbase.members m join forkbase.member_passwords p on p.member_id = m.id where m.email = $1",
+            &[&email],
+        )
+        .await
+        .map_err(db_err)?;
+    let ok = match &row {
+        Some(r) => fb_auth::check_password(password, r.get(3)).await? && !r.get::<_, bool>(4),
+        None => {
+            fb_auth::check_password(password, fb_auth::dummy_hash().await?).await?;
+            false
+        }
+    };
+    let Some(r) = row.filter(|_| ok) else {
+        let mut f = app.team.fails.lock().unwrap();
+        let e = f.entry(email).or_insert((0, Instant::now()));
+        e.0 += 1;
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "invalid_credentials", "wrong email or password"));
+    };
+    app.team.fails.lock().unwrap().remove(&email);
+    let id: String = r.get(0);
+    let token = fb_core::token(SESSION_PREFIX);
+    let expires = now_ms() + if remember { REMEMBER_MS } else { SESSION_MS };
+    c.execute("delete from forkbase.member_sessions where expires_at < $1", &[&now_ms()]).await.map_err(db_err)?;
+    c.execute(
+        "insert into forkbase.member_sessions (id, token_hash, member_id, created_at, expires_at) values ($1, $2, $3, $4, $5)",
+        &[&fb_core::id("ses_"), &fb_core::sha256_hex(&token), &id, &now_ms(), &expires],
+    )
+    .await
+    .map_err(db_err)?;
+    let role: String = r.get(2);
+    audit(&app, r.get::<_, &str>(1), &role, &Method::POST, &format!("{PREFIX}/login"), 200).await;
+    let member = json!({ "id": id, "email": r.get::<_, String>(1), "role": role });
+    Ok(Json(json!({ "token": token, "expires_at": expires, "member": member })).into_response())
+}
+
+/// `POST /logout`: end the sign-in this request carries.
+async fn logout(State(app): State<App>, h: HeaderMap) -> Res<StatusCode> {
+    let token = [h.get("apikey").and_then(|v| v.to_str().ok()), h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|k| k.starts_with(SESSION_PREFIX));
+    if let Some(t) = token {
+        let c = app.db.conn().await.map_err(db_err)?;
+        c.execute("delete from forkbase.member_sessions where token_hash = $1", &[&fb_core::sha256_hex(t)]).await.map_err(db_err)?;
+        app.team.forget_all();
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

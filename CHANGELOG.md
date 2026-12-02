@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Sign in with an email and a password**: the dashboard asks for them once anyone has one, instead of a key.
+  `forkbase owner --email` makes or changes one (an admin by default), admins set them under Settings, Team, and
+  `POST /platform/v1/login` returns a session token (`fbts_`) used like a member key; `POST /platform/v1/logout`
+  ends it. Passwords are kept as Argon2id hashes; ten wrong ones lock an address for 15 minutes.
+- **Installer**: shows each download's progress, retries and resumes, and in a terminal sets up a project: folder,
+  database, a free port, your dashboard sign-in, start, open the dashboard. It asks before sharing your email with
+  the Forkbase team, and never sends the password.
+
 ## 0.2.0 (2026-12-02)
 
 - **Run ledger**: every step of every agent run (its SQL, tool calls, proposal, the policy's decision, approvals,

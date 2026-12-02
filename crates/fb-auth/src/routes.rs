@@ -99,7 +99,7 @@ pub async fn check_password(p: String, hash: String) -> Res<bool> {
 
 /// Checked against when an address has no password, so a wrong address takes as long as a wrong password.
 static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-async fn dummy_hash() -> Res<String> {
+pub async fn dummy_hash() -> Res<String> {
     if let Some(h) = DUMMY.get() {
         return Ok(h.clone());
     }

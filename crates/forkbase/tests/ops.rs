@@ -252,6 +252,56 @@ async fn flow(mode: DbMode) {
     assert_eq!(t.call(M::GET, "/platform/v1/me", &viewer, None).await.0, 401);
     assert_eq!(t.call(M::GET, "/platform/v1/me", "fbtm_nope", None).await.0, 401);
 
+    // ---- signing in with an email and a password ----
+    let (s, k) = t.call(M::GET, "/platform/v1/login", "", None).await;
+    assert_eq!((s, k["password"].as_bool()), (200, Some(false)), "{k}");
+    let (s, v) = t.svc(M::POST, "/platform/v1/members", Some(json!({"email": "Owner@Example.com", "role": "admin", "password": "short"}))).await;
+    assert_eq!(s, 400, "a short password is refused: {v}");
+    let (s, v) = t.svc(M::POST, "/platform/v1/members", Some(json!({"email": "Owner@Example.com", "role": "admin", "password": "correct horse battery"}))).await;
+    assert_eq!((s, v["password"].as_bool()), (201, Some(true)), "{v}");
+    assert!(!v.to_string().contains("correct horse"), "the password never comes back: {v}");
+    let owner_id = v["id"].as_str().unwrap().to_string();
+    let (_, k) = t.call(M::GET, "/platform/v1/login", "", None).await;
+    assert_eq!(k["password"], true, "{k}");
+    let login = |email: &str, pw: &str| json!({"email": email, "password": pw});
+    let (s, bad) = t.call(M::POST, "/platform/v1/login", "", Some(login("owner@example.com", "wrong password"))).await;
+    assert_eq!(s, 400, "{bad}");
+    assert_eq!(t.call(M::POST, "/platform/v1/login", "", Some(login("nobody@example.com", "correct horse battery"))).await.0, 400);
+    let (s, l) = t.call(M::POST, "/platform/v1/login", "", Some(login(" OWNER@example.com ", "correct horse battery"))).await;
+    assert_eq!((s, l["member"]["role"].as_str()), (200, Some("admin")), "{l}");
+    let session = l["token"].as_str().unwrap().to_string();
+    assert!(session.starts_with("fbts_"), "{l}");
+    // a session works like an admin's key, service key included
+    let (s, me) = t.call(M::GET, "/platform/v1/me", &session, None).await;
+    assert_eq!((s, me["email"].as_str()), (200, Some("owner@example.com")), "{me}");
+    let (_, p) = t.call(M::GET, "/platform/v1/project", &session, None).await;
+    assert_eq!(p["keys"]["service_role"], t.service.as_str());
+    let (_, list) = t.svc(M::GET, "/platform/v1/members", None).await;
+    assert!(list["members"].as_array().unwrap().iter().any(|m| m["id"] == owner_id.as_str() && m["password"] == true), "{list}");
+    // signing out ends it
+    assert_eq!(t.call(M::POST, "/platform/v1/logout", &session, None).await.0, 204);
+    assert_eq!(t.call(M::GET, "/platform/v1/me", &session, None).await.0, 401);
+    // a new password ends every sign-in, and the old password stops working
+    let (_, l) = t.call(M::POST, "/platform/v1/login", "", Some(login("owner@example.com", "correct horse battery"))).await;
+    let session = l["token"].as_str().unwrap().to_string();
+    assert_eq!(t.svc(M::PUT, &format!("/platform/v1/members/{owner_id}/password"), Some(json!({"password": "a newer password"}))).await.0, 204);
+    assert_eq!(t.call(M::GET, "/platform/v1/me", &session, None).await.0, 401);
+    assert_eq!(t.call(M::POST, "/platform/v1/login", "", Some(login("owner@example.com", "correct horse battery"))).await.0, 400);
+    let (s, l) = t.call(M::POST, "/platform/v1/login", "", Some(login("owner@example.com", "a newer password"))).await;
+    assert_eq!(s, 200, "{l}");
+    let session = l["token"].as_str().unwrap().to_string();
+    // turning someone off ends their sign-in and refuses their password
+    assert_eq!(t.svc(M::PATCH, &format!("/platform/v1/members/{owner_id}"), Some(json!({"disabled": true}))).await.0, 200);
+    assert_eq!(t.call(M::GET, "/platform/v1/me", &session, None).await.0, 401);
+    assert_eq!(t.call(M::POST, "/platform/v1/login", "", Some(login("owner@example.com", "a newer password"))).await.0, 400);
+    // too many wrong passwords lock the address for a while
+    let (_, v) = t.svc(M::POST, "/platform/v1/members", Some(json!({"email": "lock@example.com", "role": "viewer", "password": "the real one"}))).await;
+    assert_eq!(v["password"], true, "{v}");
+    for _ in 0..10 {
+        assert_eq!(t.call(M::POST, "/platform/v1/login", "", Some(login("lock@example.com", "guess guess"))).await.0, 400);
+    }
+    assert_eq!(t.call(M::POST, "/platform/v1/login", "", Some(login("lock@example.com", "the real one"))).await.0, 429);
+
     r.stop().await;
     let _ = std::fs::remove_dir_all(data);
 }
