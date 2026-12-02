@@ -1,0 +1,382 @@
+//! What the dashboard's builder screens run, end to end in both database modes: the table and column editor's SQL
+//! and the catalog query it reads a table's structure with, the policies page's queries and changes, and the auth
+//! settings the dashboard saves (checked, sealed, in force at once, kept across a restart, given back to the file).
+
+use crate::common::*;
+use fb_core::DbMode;
+use reqwest::Method as M;
+use serde_json::{Value, json};
+use std::path::Path;
+
+struct T {
+    base: String,
+    http: reqwest::Client,
+    service: String,
+    anon: String,
+}
+
+impl T {
+    async fn call(&self, m: M, path: &str, key: Option<&str>, body: Option<Value>) -> (u16, Value) {
+        let mut r = self.http.request(m, format!("{}{path}", self.base));
+        if let Some(k) = key {
+            r = r.header("apikey", k).bearer_auth(k);
+        }
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let res = r.send().await.unwrap();
+        let s = res.status().as_u16();
+        let t = res.text().await.unwrap();
+        (s, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+    }
+    async fn svc(&self, m: M, path: &str, body: Option<Value>) -> (u16, Value) {
+        self.call(m, path, Some(&self.service.clone()), body).await
+    }
+    /// Runs SQL as the dashboard does; panics if refused.
+    async fn sql(&self, q: &str) -> Vec<Value> {
+        let (s, v) = self.svc(M::POST, "/platform/v1/sql", Some(json!({ "query": q }))).await;
+        assert_eq!(s, 200, "{q}\n{v}");
+        v["results"].as_array().unwrap().clone()
+    }
+    /// A result's rows as objects.
+    fn rows(r: &Value) -> Vec<serde_json::Map<String, Value>> {
+        let cols: Vec<String> = r["columns"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+        r["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| cols.iter().cloned().zip(row.as_array().unwrap().iter().cloned()).collect())
+            .collect()
+    }
+}
+
+fn start_cfg(mode: DbMode, data: &Path, url: Option<String>) -> fb_core::Config {
+    config_with(mode, data.to_path_buf(), url, None, &[("FORKBASE_MAIL", "file"), ("FORKBASE_MAIL_FILE", "mail.jsonl")])
+}
+
+async fn up(cfg: fb_core::Config) -> (forkbase::Running, T) {
+    let r = forkbase::start(cfg).await.expect("started");
+    let t = T { base: format!("http://{}", r.addr), http: reqwest::Client::new(), service: r.keys.service_role.clone(), anon: r.keys.anon.clone() };
+    (r, t)
+}
+
+const STRUCTURE: &str = "select a.attname as name, format_type(a.atttypid, a.atttypmod) as type, pg_get_expr(d.adbin, d.adrelid) as def,
+            a.attidentity as identity, a.attnotnull as notnull, col_description(a.attrelid, a.attnum) as comment
+       from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+      where a.attrelid = '{T}'::regclass and a.attnum > 0 and not a.attisdropped order by a.attnum;
+     select c.conname as name, c.contype as kind,
+            (select string_agg(a.attname, ',') from pg_attribute a where a.attrelid = c.conrelid and a.attnum = any(c.conkey)) as cols,
+            pg_get_constraintdef(c.oid) as def
+       from pg_constraint c where c.conrelid = '{T}'::regclass order by c.conname;
+     select obj_description('{T}'::regclass, 'pg_class') as comment, c.relrowsecurity as rls,
+            has_table_privilege('anon', c.oid, 'select') as anon_select, has_table_privilege('authenticated', c.oid, 'delete') as authenticated_delete,
+            (select count(*) from pg_policies p where p.schemaname = 'public' and p.tablename = '{N}') as policies
+       from pg_class c where c.oid = '{T}'::regclass;";
+
+fn structure(name: &str) -> String {
+    STRUCTURE.replace("{T}", &format!("public.{name}")).replace("{N}", name)
+}
+
+const POLICIES: &str = "select n.nspname as schema, c.relname as name, c.relrowsecurity as rls,
+            has_table_privilege('anon', c.oid, 'select,insert,update,delete') or has_table_privilege('authenticated', c.oid, 'select,insert,update,delete') as api
+       from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where c.relkind in ('r', 'p') and (n.nspname in ('public') or (n.nspname = 'storage' and c.relname = 'objects'))
+      order by n.nspname = 'storage', n.nspname, c.relname;
+     select schemaname as schema, tablename as \"table\", policyname as name, permissive, roles::text as roles, cmd, qual, with_check
+       from pg_policies where (schemaname in ('public') or (schemaname = 'storage' and tablename = 'objects')) order by policyname;";
+
+fn yes(v: &Value) -> bool {
+    matches!(v.as_str(), Some("t") | Some("true"))
+}
+
+async fn schema_and_policies(t: &T) {
+    // ---- a new table, as the new-table sheet writes it ----
+    t.sql("create table public.makers (id bigint primary key, name text)").await;
+    t.sql(
+        "begin;
+         create table public.gadgets (
+           id bigint generated by default as identity primary key,
+           created_at timestamptz not null default now(),
+           name text not null default 'unnamed',
+           sku text unique,
+           maker_id bigint references public.makers (id) on delete cascade,
+           owner_id text
+         );
+         comment on table public.gadgets is 'things we sell';
+         alter table public.gadgets enable row level security;
+         grant select, insert, update, delete on table public.gadgets to anon, authenticated;
+         commit;",
+    )
+    .await;
+    let (s, tables) = t.svc(M::GET, "/platform/v1/tables", None).await;
+    assert_eq!(s, 200);
+    assert!(tables["tables"].as_array().unwrap().iter().any(|x| x["name"] == "gadgets"), "served at once: {tables}");
+
+    // ---- the Structure tab's catalog query ----
+    let r = t.sql(&structure("gadgets")).await;
+    assert_eq!(r.len(), 3);
+    let cols = T::rows(&r[0]);
+    let names: Vec<&str> = cols.iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["id", "created_at", "name", "sku", "maker_id", "owner_id"]);
+    assert_eq!(cols[0]["identity"], "d", "identity");
+    assert!(yes(&cols[1]["notnull"]));
+    assert!(cols[1]["def"].as_str().unwrap().contains("now()"), "{:?}", cols[1]);
+    assert!(cols[2]["def"].as_str().unwrap().contains("unnamed"));
+    let cons = T::rows(&r[1]);
+    let kinds: Vec<(String, String)> = cons.iter().map(|c| (c["kind"].as_str().unwrap().to_string(), c["cols"].as_str().unwrap().to_string())).collect();
+    assert!(kinds.contains(&("p".into(), "id".into())), "{kinds:?}");
+    assert!(kinds.contains(&("u".into(), "sku".into())), "{kinds:?}");
+    assert!(kinds.contains(&("f".into(), "maker_id".into())), "{kinds:?}");
+    let top = &T::rows(&r[2])[0];
+    assert_eq!(top["comment"], "things we sell");
+    assert!(yes(&top["rls"]));
+    assert_eq!(top["policies"].as_str(), Some("0"));
+    assert!(yes(&top["anon_select"]) && yes(&top["authenticated_delete"]), "open to the API: {top:?}");
+
+    // ---- the column sheet: add, then change every part, as one transaction each ----
+    t.sql("begin;\nalter table public.gadgets add column price numeric default 0 not null;\ncomment on column public.gadgets.price is 'in cents';\ncommit;").await;
+    let unique_sku = cons.iter().find(|c| c["kind"] == "u").unwrap()["name"].as_str().unwrap().to_string();
+    t.sql(&format!(
+        "begin;
+         alter table public.gadgets rename column sku to code;
+         alter table public.gadgets alter column code type varchar(40) using code::varchar(40);
+         alter table public.gadgets alter column code set default 'none';
+         alter table public.gadgets alter column code set not null;
+         alter table public.gadgets drop constraint {unique_sku};
+         comment on column public.gadgets.code is 'shelf code';
+         commit;"
+    ))
+    .await;
+    t.sql("begin;\nalter table public.gadgets alter column name drop default;\nalter table public.gadgets alter column name drop not null;\nalter table public.gadgets add unique (name);\ncommit;").await;
+    let r = t.sql(&structure("gadgets")).await;
+    let cols = T::rows(&r[0]);
+    let code = cols.iter().find(|c| c["name"] == "code").expect("renamed");
+    assert!(code["type"].as_str().unwrap().starts_with("character varying"), "{code:?}");
+    assert!(yes(&code["notnull"]));
+    assert_eq!(code["comment"], "shelf code");
+    let price = cols.iter().find(|c| c["name"] == "price").unwrap();
+    assert_eq!(price["comment"], "in cents");
+    let name = cols.iter().find(|c| c["name"] == "name").unwrap();
+    assert!(name["def"].is_null() && !yes(&name["notnull"]), "{name:?}");
+    let cons = T::rows(&r[1]);
+    assert!(cons.iter().any(|c| c["kind"] == "u" && c["cols"] == "name"));
+    assert!(!cons.iter().any(|c| c["kind"] == "u" && c["cols"] == "code"), "the unique constraint went");
+    t.sql("alter table public.gadgets drop column price").await;
+    // an existing number column made an identity, as the column sheet writes it
+    t.sql("begin;\nalter table public.gadgets add column serial bigint default 7;\ncommit;").await;
+    t.sql("begin;\nalter table public.gadgets alter column serial drop default;\nalter table public.gadgets alter column serial set not null;\nalter table public.gadgets alter column serial add generated by default as identity;\ncommit;").await;
+    let r = t.sql(&structure("gadgets")).await;
+    let serial = T::rows(&r[0]).into_iter().find(|c| c["name"] == "serial").unwrap();
+    assert!(serial["identity"] == "d" && yes(&serial["notnull"]), "{serial:?}");
+    t.sql("alter table public.gadgets drop column serial").await;
+
+    // a failing step leaves nothing half done
+    let (s, _) = t
+        .svc(M::POST, "/platform/v1/sql", Some(json!({"query": "begin;\nalter table public.gadgets rename column code to shelf;\ninsert into public.gadgets (name) values ('not a number');\nalter table public.gadgets alter column name type integer using name::integer;\ncommit;"})))
+        .await;
+    assert_eq!(s, 400);
+    let r = t.sql(&structure("gadgets")).await;
+    assert!(T::rows(&r[0]).iter().any(|c| c["name"] == "code"), "the rename was rolled back with the failed cast");
+
+    // ---- policies: the page's two queries, a new policy, an edit (drop and make again), a delete ----
+    t.sql(
+        "create policy \"Read own rows\" on public.gadgets as permissive for select to authenticated using (owner_id = auth.uid());
+         create policy \"Anyone can read\" on public.gadgets as restrictive for select to anon, authenticated using (true);",
+    )
+    .await;
+    let r = t.sql(POLICIES).await;
+    let rels = T::rows(&r[0]);
+    let g = rels.iter().find(|x| x["name"] == "gadgets").unwrap();
+    assert!(yes(&g["rls"]) && yes(&g["api"]), "{g:?}");
+    let m = rels.iter().find(|x| x["name"] == "makers").unwrap();
+    assert!(!yes(&m["rls"]));
+    assert!(rels.iter().any(|x| x["schema"] == "storage" && x["name"] == "objects"), "storage.objects is listed");
+    let pols = T::rows(&r[1]);
+    let own = pols.iter().find(|p| p["name"] == "Read own rows").unwrap();
+    assert_eq!(own["cmd"].as_str().map(str::to_uppercase).as_deref(), Some("SELECT"));
+    assert_eq!(own["roles"], "{authenticated}");
+    assert!(own["qual"].as_str().unwrap().contains("auth.uid()"), "{own:?}");
+    assert!(own["with_check"].is_null());
+    let any = pols.iter().find(|p| p["name"] == "Anyone can read").unwrap();
+    assert_eq!(any["permissive"].as_str().map(str::to_uppercase).as_deref(), Some("RESTRICTIVE"));
+    let roles = any["roles"].as_str().unwrap();
+    assert!(roles.contains("anon") && roles.contains("authenticated"), "{roles}");
+
+    t.sql(
+        "begin;
+         drop policy \"Read own rows\" on public.gadgets;
+         create policy \"Change own rows\" on public.gadgets as permissive for update to authenticated using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+         commit;",
+    )
+    .await;
+    t.sql("drop policy \"Anyone can read\" on public.gadgets").await;
+    let pols = T::rows(&t.sql(POLICIES).await[1]);
+    let names: Vec<&str> = pols.iter().filter(|p| p["table"] == "gadgets").map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Change own rows"]);
+    assert!(pols[0]["with_check"].as_str().is_some());
+
+    // the anon key, under the policies the page made: nothing readable
+    t.sql("insert into public.gadgets (code) values ('a1')").await;
+    let (s, rows) = t.call(M::GET, "/rest/v1/gadgets?select=*", Some(&t.anon.clone()), None).await;
+    assert_eq!((s, rows), (200, json!([])), "granted, but no policy lets anon read");
+    t.sql("revoke all on table public.gadgets from anon, authenticated").await;
+    let (s, _) = t.call(M::GET, "/rest/v1/gadgets?select=*", Some(&t.anon.clone()), None).await;
+    assert!(s == 401 || s == 403, "closed to the API: {s}");
+    t.sql("alter table public.gadgets disable row level security").await;
+    let rels = T::rows(&t.sql(POLICIES).await[0]);
+    let g = rels.iter().find(|x| x["name"] == "gadgets").unwrap();
+    assert!(!yes(&g["rls"]) && !yes(&g["api"]), "{g:?}");
+    // a write-only grant still opens the table to the API
+    t.sql("grant insert on table public.gadgets to anon").await;
+    let rels = T::rows(&t.sql(POLICIES).await[0]);
+    assert!(yes(&rels.iter().find(|x| x["name"] == "gadgets").unwrap()["api"]), "write-only counts as open");
+
+    // ---- rename and delete the table ----
+    t.sql("alter table public.gadgets rename to widgets").await;
+    let (_, tables) = t.svc(M::GET, "/platform/v1/tables", None).await;
+    assert!(tables["tables"].as_array().unwrap().iter().any(|x| x["name"] == "widgets"));
+    t.sql("drop table public.widgets").await;
+    t.sql("drop table public.makers").await;
+}
+
+async fn settings(t: &T) {
+    let s = |v: &Value, n: &str| v["settings"][n].clone();
+    // only the service key
+    assert_eq!(t.call(M::GET, "/auth/v1/admin/settings", Some(&t.anon.clone()), None).await.0, 403);
+    let (st, v) = t.svc(M::GET, "/auth/v1/admin/settings", None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(s(&v, "signups")["value"], true);
+    assert_eq!(s(&v, "signups")["set"], false);
+    assert_eq!(s(&v, "email.mode")["value"], "file");
+    assert_eq!(s(&v, "templates.magic.subject")["value"], "Your sign-in link");
+    assert_eq!(s(&v, "google.client_secret")["has"], false);
+    assert!(s(&v, "google.client_secret").get("value").is_none(), "a secret's value is never sent");
+    assert!(v["callbacks"]["google"].as_str().unwrap().ends_with("/auth/v1/callback/google"));
+    assert!(v["settings"].get("external_url").is_none(), "the issuer is not the dashboard's to change");
+
+    // checked before anything is saved
+    for bad in [
+        json!({"signups": "no"}),
+        json!({"access_ttl_s": 5}),
+        json!({"site_url": "not a url"}),
+        json!({"origins": ["https://a.test/path"]}),
+        json!({"email.mode": "smtp", "email.smtp_host": ""}),
+        json!({"external_url": "https://x.test"}),
+        json!({"templates.magic.subject": "two\nlines"}),
+        json!({}),
+    ] {
+        let (st, e) = t.svc(M::PATCH, "/auth/v1/admin/settings", Some(bad.clone())).await;
+        assert_eq!(st, 400, "{bad} → {e}");
+    }
+    let (_, v) = t.svc(M::GET, "/auth/v1/admin/settings", None).await;
+    assert_eq!(s(&v, "email.mode")["set"], false, "a refused change saved nothing");
+
+    // in force at once: sign-ups off, a template's words, a provider on, its secret sealed
+    let (st, v) = t
+        .svc(
+            M::PATCH,
+            "/auth/v1/admin/settings",
+            Some(json!({
+                "signups": false,
+                "access_ttl_s": 900,
+                "site_url": "https://app.test",
+                "redirect_urls": ["https://app.test/welcome", " "],
+                "templates.magic.subject": "Come in, friend",
+                "google.client_id": "gid",
+                "google.client_secret": "very-secret-value",
+            })),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(s(&v, "signups")["value"], false);
+    assert_eq!(s(&v, "signups")["set"], true);
+    assert_eq!(s(&v, "signups")["file"], true);
+    assert_eq!(s(&v, "redirect_urls")["value"], json!(["https://app.test/welcome"]));
+    assert_eq!(s(&v, "google.client_secret")["has"], true);
+    assert_eq!(v["google_on"], true);
+    assert!(!v.to_string().contains("very-secret-value"), "the secret is not echoed");
+    let stored = t.sql("select value from auth.settings where name = 'google.client_secret'").await;
+    let raw = stored[0]["rows"][0][0].as_str().unwrap().to_string();
+    assert!(!raw.contains("very-secret-value"), "sealed at rest: {raw}");
+
+    let (st, e) = t.call(M::POST, "/auth/v1/signup", Some(&t.anon.clone()), Some(json!({"email": "new@example.com", "password": "a long password 1"}))).await;
+    assert!(st == 403 || st == 422 || st == 400, "sign-ups are off: {st} {e}");
+    let (_, pub_settings) = t.call(M::GET, "/auth/v1/settings", Some(&t.anon.clone()), None).await;
+    assert!(pub_settings["providers"].as_array().unwrap().iter().any(|p| p == "google"), "{pub_settings}");
+    assert_eq!(pub_settings["signups"], false);
+
+    // the template is used: a sign-in link to someone made by the admin
+    let (st, _) = t.svc(M::POST, "/auth/v1/admin/users", Some(json!({"email": "ada@example.com", "password": "a long password 1", "email_confirm": true}))).await;
+    assert!(st == 200 || st == 201, "{st}");
+    let (st, e) = t.call(M::POST, "/auth/v1/otp", Some(&t.anon.clone()), Some(json!({"email": "ada@example.com", "code_challenge": "655Ued6O4seI_BE1LIp5H3EvHBMP-jEjWOJseMy2PJE"}))).await;
+    assert_eq!(st, 202, "{e}");
+
+    // a test email goes out with the settings in force
+    let (st, e) = t.svc(M::POST, "/auth/v1/admin/settings/test-email", Some(json!({"to": "ops@example.com"}))).await;
+    assert_eq!(st, 200, "{e}");
+    assert_eq!(t.svc(M::POST, "/auth/v1/admin/settings/test-email", Some(json!({"to": "nobody"}))).await.0, 400);
+}
+
+fn mails(data: &Path) -> Vec<Value> {
+    std::fs::read_to_string(data.join("mail.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+async fn flow(mode: DbMode) {
+    let pg = match mode {
+        DbMode::Postgres => match PgDb::make().await {
+            Some(db) => Some(db),
+            None => return,
+        },
+        DbMode::Chronos => {
+            if !engine_here() {
+                return;
+            }
+            None
+        }
+    };
+    let data = temp_dir("builder");
+    let cfg = start_cfg(mode, &data, pg.as_ref().map(|p| p.url.clone()));
+    let (r, t) = up(cfg.clone()).await;
+    schema_and_policies(&t).await;
+    settings(&t).await;
+    // the sign-in email goes out after the answer
+    let mut sent = mails(&data);
+    for _ in 0..100 {
+        if sent.iter().any(|m| m["kind"] == "magic") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        sent = mails(&data);
+    }
+    let magic = sent.iter().find(|m| m["kind"] == "magic" && m["to"] == "ada@example.com").expect("a sign-in email");
+    assert_eq!(magic["subject"], "Come in, friend", "the dashboard's subject");
+    assert!(sent.iter().any(|m| m["kind"] == "test" && m["to"] == "ops@example.com"), "the test email");
+    r.stop().await;
+
+    // kept across a restart, and given back to the file one by one
+    let (r, t) = up(cfg).await;
+    let (_, v) = t.svc(M::GET, "/auth/v1/admin/settings", None).await;
+    assert_eq!(v["settings"]["signups"]["value"], false, "{v}");
+    assert_eq!(v["settings"]["access_ttl_s"]["value"], 900);
+    assert_eq!(v["google_on"], true, "the sealed secret opens again");
+    let (st, v) = t.svc(M::PATCH, "/auth/v1/admin/settings", Some(json!({"signups": null, "google.client_secret": null, "templates.magic.subject": null}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["settings"]["signups"]["value"], true);
+    assert_eq!(v["settings"]["signups"]["set"], false);
+    assert_eq!(v["google_on"], false);
+    assert_eq!(v["settings"]["templates.magic.subject"]["value"], "Your sign-in link");
+    let (st, e) = t.call(M::POST, "/auth/v1/signup", Some(&t.anon.clone()), Some(json!({"email": "new@example.com", "password": "a long password 1"}))).await;
+    assert!(st == 200 || st == 201, "sign-ups are back on: {st} {e}");
+    r.stop().await;
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn builder_on_postgres() {
+    flow(DbMode::Postgres).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn builder_on_chronos() {
+    flow(DbMode::Chronos).await;
+}

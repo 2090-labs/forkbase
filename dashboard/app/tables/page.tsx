@@ -3,18 +3,23 @@
 import { Popover as PO } from "@animate-ui/react/primitives/radix-ui";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { Frame, MenuSec } from "@/components/shell";
-import { Btn, Callout, Cli, Empty, Icon, Pill, SearchField, Sheet, Tabs, useConfirm, useToast, Select, Check } from "@/components/ui";
-import { call, Column, parseLossless, qname, Table } from "@/lib/api";
+import { Frame, MenuSec, useProject } from "@/components/shell";
+import { Btn, Callout, Cli, Empty, Icon, Pill, SearchField, Sheet, Tabs, useConfirm, useToast, Select, Check, Menu, Failed } from "@/components/ui";
+import { accessText, ColInfo, exposed, ColumnSheet, NewTableSheet, Structure, structure } from "@/components/schema";
+import { call, Column, parseLossless, runSql, Table } from "@/lib/api";
+import { ident, lit } from "@/lib/format";
 import { useApi, useQuery } from "@/lib/hooks";
 import { cell, num } from "@/lib/format";
+import { useRouter } from "next/navigation";
 
 const PAGE = 100;
 
 export default function Tables() {
   const tables = useApi<{ tables: Table[] }>("/platform/v1/tables");
+  const { project } = useProject();
   const [q, setQ] = useQuery();
   const [find, setFind] = useState("");
+  const [making, setMaking] = useState(false);
   const list = tables.data?.tables ?? [];
   const cur = q.get("t");
   const table = list.find((t) => `${t.schema}.${t.name}` === cur) ?? (cur ? undefined : list[0]);
@@ -25,9 +30,9 @@ export default function Tables() {
   const menu = (
     <>
       <MenuSec>
-        <Link href="/sql/?new=table" className="btn" style={{ width: "100%", justifyContent: "center", marginBottom: 12 }}>
-          <Icon name="plus" />New table
-        </Link>
+        <Btn icon="plus" style={{ width: "100%", justifyContent: "center", marginBottom: 12 }} onClick={() => setMaking(true)}>
+          New table
+        </Btn>
         <SearchField value={find} onChange={setFind} placeholder="Search tables" label="Search tables" />
       </MenuSec>
       <MenuSec label={`Tables · ${list.length}`}>
@@ -52,16 +57,39 @@ export default function Tables() {
       {tables.error ? (
         <div style={{ padding: 40 }}><Callout tone="bad" title="Couldn't read the tables">{tables.error.message}</Callout></div>
       ) : table ? (
-        <Editor key={`${table.schema}.${table.name}`} table={table} onSchema={tables.reload} />
+        <Editor
+          key={`${table.schema}.${table.name}`}
+          table={table}
+          tables={list}
+          onSchema={tables.reload}
+          onGone={() => {
+            setQ({ t: null });
+            void tables.reload();
+          }}
+          onRenamed={(id) => {
+            void tables.reload().then(() => setQ({ t: id }));
+          }}
+        />
       ) : tables.loading ? null : cur ? (
         <div style={{ padding: 40 }}><Empty icon="table" title={`No table ${cur}`}>It may have been dropped. Pick another on the left.</Empty></div>
       ) : (
         <div style={{ padding: 40 }}>
           <Empty icon="table" title="No tables yet">
-            Make one in the SQL editor: <Link href="/sql/?new=table" style={{ textDecoration: "underline" }}>New table</Link>. Tables in <code className="inline">public</code> are served at <code className="inline">/rest/v1</code>.
+            <Btn kind="primary" icon="plus" onClick={() => setMaking(true)}>New table</Btn>
+            <p style={{ marginTop: 12 }}>Tables in <code className="inline">public</code> are served at <code className="inline">/rest/v1</code>. Or write one in the <Link href="/sql/?new=table" style={{ textDecoration: "underline" }}>SQL editor</Link>.</p>
           </Empty>
         </div>
       )}
+      <NewTableSheet
+        open={making}
+        onClose={() => setMaking(false)}
+        schemas={project.schemas}
+        tables={list}
+        onDone={(id) => {
+          setMaking(false);
+          void tables.reload().then(() => setQ({ t: id }));
+        }}
+      />
     </Frame>
   );
 }
@@ -69,7 +97,7 @@ export default function Tables() {
 type Row = Record<string, any>;
 type Filter = { col: string; op: string; val: string } | null;
 
-function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
+function Editor({ table, tables, onSchema, onGone, onRenamed }: { table: Table; tables: Table[]; onSchema: () => void; onGone: () => void; onRenamed: (id: string) => void }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -80,8 +108,19 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [edit, setEdit] = useState<Row | "new" | null>(null);
   const [tab, setTab] = useState<"data" | "definition">("data");
+  const router = useRouter();
+  const id = `${table.schema}.${table.name}`;
   const [filter, setFilter] = useState<Filter>(null);
   const [filterOpen, setFilterOpen] = useState(false);
+  // bumped after a structure change: the rows are read again, and a sort or filter on a column that may be gone is dropped
+  const [rev, setRev] = useState(0);
+  const schemaChanged = () => {
+    onSchema();
+    setFilter(null);
+    setOrder(null);
+    setPage(0);
+    setRev((n) => n + 1);
+  };
   const prof = { "accept-profile": table.schema, "content-profile": table.schema };
   const path = `/rest/v1/${encodeURIComponent(table.name)}`;
   const filterQs = filter ? `&${encodeURIComponent(filter.col)}=${filter.op === "is" ? "is.null" : `${filter.op}.${encodeURIComponent(quoted(filter.op === "ilike" ? `*${filter.val}*` : filter.val))}`}` : "";
@@ -103,7 +142,7 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, order, filterQs]);
+  }, [page, order, filterQs, rev]);
 
   const match = (r: Row) => table.pk.map((k) => `${encodeURIComponent(k)}=eq.${encodeURIComponent(quoted(cell(r[k])))}`).join("&");
   const remove = async () => {
@@ -132,9 +171,11 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
         <span className="t">{table.schema}.{table.name}</span>
         {ro && <Pill>view</Pill>}
         <div style={{ marginLeft: 12 }}>
-          <Tabs small label="Table view" value={tab} onChange={setTab} tabs={[{ id: "data", label: "Data" }, { id: "definition", label: "Definition" }]} />
+          <Tabs small label="Table view" value={tab} onChange={setTab} tabs={[{ id: "data", label: "Data" }, { id: "definition", label: "Structure" }]} />
         </div>
         <span className="sp" />
+        <Btn kind="ghost" icon="shield" onClick={() => router.push(`/auth/policies/?t=${encodeURIComponent(id)}`)}>Policies</Btn>
+        <Btn kind="ghost" icon="code" onClick={() => router.push(`/api/?t=${encodeURIComponent(id)}`)}>API</Btn>
         {tab === "data" && (
           <>
             {sel.size > 0 && (
@@ -171,7 +212,7 @@ function Editor({ table, onSchema }: { table: Table; onSchema: () => void }) {
         )}
       </div>
       {tab === "definition" ? (
-        <Definition table={table} />
+        <Definition table={table} tables={tables} onSchema={schemaChanged} onGone={onGone} onRenamed={onRenamed} />
       ) : (
         <>
           {err && <div style={{ padding: 16 }}><Callout tone="bad" title="The REST API refused">{err}</Callout></div>}
@@ -436,28 +477,136 @@ function RowSheet({ table, row, onClose, onSaved, prof, path, match }: { table: 
   );
 }
 
-function Definition({ table }: { table: Table }) {
-  const ddl = useMemo(() => {
-    const cols = table.columns.map((c) => `  ${c.name} ${c.type}${c.nullable ? "" : " not null"}${c.has_default ? " default …" : ""}`);
-    if (table.pk.length) cols.push(`  primary key (${table.pk.join(", ")})`);
-    for (const f of table.fks) cols.push(`  foreign key (${f.column}) references ${f.schema}.${f.table} (${f.ref_column})`);
-    return `${table.view ? "-- a view: its columns\n" : ""}create table ${qname(table).replace(/"/g, "")} (\n${cols.join(",\n")}\n);`;
+function Definition({ table, tables, onSchema, onGone, onRenamed }: { table: Table; tables: Table[]; onSchema: () => void; onGone: () => void; onRenamed: (id: string) => void }) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const router = useRouter();
+  const [info, setInfo] = useState<Structure | null>(null);
+  const [err, setErr] = useState<Error | null>(null);
+  const [col, setCol] = useState<ColInfo | "new" | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const t = `${ident(table.schema)}.${ident(table.name)}`;
+  const load = async () => {
+    try {
+      setInfo(await structure(table));
+      setErr(null);
+    } catch (e: any) {
+      setErr(e);
+    }
+  };
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [table]);
+  const changed = () => {
+    setCol(null);
+    void load();
+    onSchema();
+  };
+  const dropCol = async (c: ColInfo) => {
+    const ok = await confirm({ title: `Delete the column ${c.name}?`, body: <>Every row&apos;s {c.name} is gone for good, with any index or policy that needs it refusing the change.</>, ok: "Delete column", danger: true });
+    if (!ok) return;
+    try {
+      await runSql(`alter table ${t} drop column ${ident(c.name)}`);
+      toast.ok(`Deleted ${c.name}`);
+      changed();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
+  const dropTable = async () => {
+    const ok = await confirm({ title: `Delete the table ${table.name}?`, body: <>Every row of <code className="inline">{table.schema}.{table.name}</code> is gone for good. Tables whose foreign keys point at it stop the change.</>, ok: "Delete table", danger: true, type: table.name });
+    if (!ok) return;
+    try {
+      await runSql(`drop table ${t}`);
+      toast.ok(`Deleted ${table.name}`);
+      onGone();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
+  const setApi = async (on: boolean) => {
+    if (!on) {
+      const ok = await confirm({ title: `Close ${table.name} to the API?`, body: "The anon key and signed-in people lose all access to it through /rest/v1, realtime and the SDKs. The service key keeps it.", ok: "Close it", danger: true });
+      if (!ok) return;
+    }
+    try {
+      await runSql(on ? `grant select, insert, update, delete on table ${t} to anon, authenticated` : `revoke all on table ${t} from anon, authenticated`);
+      toast.ok(on ? `${table.name} is open to the API` : `${table.name} is closed to the API`);
+      void load();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
+  const open = !!info && (exposed(info.anon) || exposed(info.authenticated));
+  const ddl = useMemo(() => {
+    if (!info) return "";
+    const cols = info.cols.map((c) => `  ${ident(c.name)} ${c.type}${c.identity ? " generated by default as identity" : c.def ? ` default ${c.def}` : ""}${c.notnull ? " not null" : ""}`);
+    for (const k of info.cons) cols.push(`  constraint ${ident(k.name)} ${k.def}`);
+    return `${table.view ? "-- a view: its columns\n" : ""}create table ${t} (\n${cols.join(",\n")}\n);${info.rls ? `\nalter table ${t} enable row level security;` : ""}${info.comment ? `\ncomment on table ${t} is ${lit(info.comment)};` : ""}`;
+  }, [info, table, t]);
+  const ro = table.view;
   return (
     <div style={{ padding: 24, overflow: "auto" }} className="stack-lg">
+      <Failed error={err} what="the table's structure" />
+      {!ro && info && (
+        <div className="gap2" style={{ alignItems: "center" }}>
+          {info.rls ? <Pill tone="ok-p">RLS on · {info.policies} {info.policies === 1 ? "policy" : "policies"}</Pill> : <Pill tone="warn-p">RLS off</Pill>}
+          <Pill tone={open ? "" : "warn-p"}>{open ? "API: open" : "API: service key only"}</Pill>
+          <span className="muted mono" style={{ fontSize: 12 }} title="What each role may do, before policies">anon: {accessText(info.anon)} · authenticated: {accessText(info.authenticated)}</span>
+          {info.comment && <span className="muted">{info.comment}</span>}
+          <span className="sp" style={{ flex: 1 }} />
+          <Btn icon="plus" kind="primary" onClick={() => setCol("new")}>Add column</Btn>
+          <Menu
+            label="Table actions"
+            trigger={<Btn iconOnly icon="more" aria-label="Table actions" />}
+            items={[
+              { label: "Rename table", icon: "edit", onSelect: () => setRenaming(true) },
+              open
+                ? { label: "Close to the API", icon: "lock", onSelect: () => void setApi(false) }
+                : { label: "Open to the API", icon: "plug", onSelect: () => void setApi(true) },
+              { label: "Policies", icon: "shield", onSelect: () => router.push(`/auth/policies/?t=${encodeURIComponent(`${table.schema}.${table.name}`)}`) },
+              "sep",
+              { label: "Delete table", icon: "trash", danger: true, onSelect: () => void dropTable() },
+            ]}
+          />
+        </div>
+      )}
       <div className="card">
         <table>
-          <thead><tr><th>Column</th><th>Type</th><th>Nullable</th><th>Default</th><th>Key</th></tr></thead>
+          <thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Constraints</th>{!ro && <th className="right"><span className="sr">Actions</span></th>}</tr></thead>
           <tbody>
-            {table.columns.map((c) => {
-              const fk = table.fks.find((f) => f.column === c.name);
+            {(info?.cols ?? []).map((c) => {
+              const cons = (info?.cons ?? []).filter((k) => k.cols.includes(c.name));
               return (
                 <tr key={c.name}>
-                  <td className="mono">{c.name}</td>
+                  <td className="mono">{c.name}{c.comment && <div className="muted" style={{ fontFamily: "var(--font-sans)", fontSize: 12 }}>{c.comment}</div>}</td>
                   <td className="mono muted">{c.type}</td>
-                  <td>{c.nullable ? "yes" : <span className="muted">not null</span>}</td>
-                  <td className="muted">{c.has_default ? "has one" : "—"}</td>
-                  <td>{c.pk ? <Pill tone="warn-p">primary</Pill> : fk ? <span className="mono muted">→ {fk.table}.{fk.ref_column}</span> : ""}</td>
+                  <td className="mono muted">{c.identity ? "identity" : c.def ?? "—"}</td>
+                  <td>
+                    <div className="gap2" style={{ gap: 4 }}>
+                      {c.notnull && <Pill>not null</Pill>}
+                      {cons.map((k) =>
+                        k.kind === "p" ? <Pill key={k.name} tone="warn-p">primary</Pill>
+                        : k.kind === "u" ? <Pill key={k.name}>unique</Pill>
+                        : k.kind === "f" ? <span key={k.name} className="mono muted" title={k.def}>→ {k.def.replace(/^FOREIGN KEY \([^)]*\) REFERENCES /, "")}</span>
+                        : <Pill key={k.name}>check</Pill>,
+                      )}
+                    </div>
+                  </td>
+                  {!ro && (
+                    <td className="right">
+                      <Menu
+                        label={`Actions for ${c.name}`}
+                        trigger={<Btn kind="ghost" iconOnly icon="more" aria-label={`Actions for ${c.name}`} />}
+                        items={[
+                          { label: "Edit column", icon: "edit", onSelect: () => setCol(c) },
+                          "sep",
+                          { label: "Delete column", icon: "trash", danger: true, onSelect: () => void dropCol(c) },
+                        ]}
+                      />
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -466,8 +615,54 @@ function Definition({ table }: { table: Table }) {
       </div>
       <pre className="code" tabIndex={0}>{ddl}</pre>
       <p className="muted">
-        Change it in the <Link href={`/sql/?q=${encodeURIComponent(`alter table ${table.schema}.${table.name} `)}`} style={{ textDecoration: "underline" }}>SQL editor</Link>. Served at <code className="inline">/rest/v1/{table.name}</code>.
+        Served at <code className="inline">/rest/v1/{table.name}</code>. Anything else: the <Link href={`/sql/?q=${encodeURIComponent(`alter table ${t} `)}`} style={{ textDecoration: "underline" }}>SQL editor</Link>.
       </p>
+      <ColumnSheet
+        open={!!col}
+        table={table}
+        col={col === "new" ? null : col}
+        info={info}
+        tables={tables}
+        onClose={() => setCol(null)}
+        onDone={changed}
+      />
+      <RenameSheet open={renaming} table={table} onClose={() => setRenaming(false)} onDone={(id) => { setRenaming(false); onRenamed(id); }} />
     </div>
+  );
+}
+
+function RenameSheet({ open, table, onClose, onDone }: { open: boolean; table: Table; onClose: () => void; onDone: (id: string) => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(table.name);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setName(table.name);
+      setErr(null);
+    }
+  }, [open, table]);
+  const sql = `alter table ${ident(table.schema)}.${ident(table.name)} rename to ${ident(name.trim() || table.name)}`;
+  const save = async () => {
+    try {
+      await runSql(sql);
+      toast.ok(`Renamed to ${name.trim()}`);
+      onDone(`${table.schema}.${name.trim()}`);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+  const ok = !!name.trim() && name.trim() !== table.name;
+  return (
+    <Sheet open={open} onClose={onClose} title={`Rename ${table.name}`} foot={<><Cli cmd={sql} /><span className="sp" /><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" disabled={!ok} onClick={save}>Rename</Btn></>}>
+      {err && <Callout tone="bad" title="The database refused">{err}</Callout>}
+      <Callout title="Apps that call it by its old name stop working">Its REST path becomes <code className="inline">/rest/v1/{name.trim() || "…"}</code>.</Callout>
+      <form className="form" onSubmit={(e) => { e.preventDefault(); if (ok) void save(); }}>
+        <label className="fl">
+          <span>New name</span>
+          <input className="in mono" value={name} onChange={(e) => setName(e.target.value)} required data-autofocus />
+        </label>
+        <button type="submit" hidden />
+      </form>
+    </Sheet>
   );
 }

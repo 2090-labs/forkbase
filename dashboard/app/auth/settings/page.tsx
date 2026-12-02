@@ -1,0 +1,352 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { Frame } from "@/components/shell";
+import { AuthMenu } from "@/components/menus";
+import { Btn, Callout, Copy, Failed, LoadingRows, PageHead, Pill, Select, Tabs, Toggle, useConfirm, useToast } from "@/components/ui";
+import { api, AuthSettings, Setting } from "@/lib/api";
+import { useApi, useQuery } from "@/lib/hooks";
+
+type Tab = "methods" | "urls" | "providers" | "email" | "templates";
+type Draft = Record<string, any>;
+const TITLES: Record<Tab, [string, string]> = {
+  methods: ["Sign-in methods", "How people sign up and sign in to your app."],
+  urls: ["URLs", "Where emailed links and social sign-ins may send people back to, and which sites may call the auth API."],
+  providers: ["Google and GitHub", "Sign-in with an account people already have. Each needs an OAuth app made at the provider."],
+  email: ["Email", "How sign-in emails go out: verification, sign-in links and codes, password resets, invitations."],
+  templates: ["Email templates", "The words of each sign-in email. The link and the six-digit code are added for you."],
+};
+const KINDS = [
+  { id: "verify", label: "Verify address" },
+  { id: "magic", label: "Sign-in link" },
+  { id: "reset", label: "Password reset" },
+  { id: "invite", label: "Invitation" },
+] as const;
+
+export default function AuthSettingsPage() {
+  const [q] = useQuery();
+  const tab = ((q.get("tab") as Tab) || "methods") as Tab;
+  const res = useApi<AuthSettings>("/auth/v1/admin/settings");
+  const [draft, setDraft] = useState<Draft>({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const toast = useToast();
+  const confirm = useConfirm();
+  const data = res.data;
+  useEffect(() => {
+    document.title = `${TITLES[tab]?.[0] ?? "Auth settings"} · Forkbase`;
+  }, [tab]);
+  const changes = Object.keys(draft).length;
+  // leaving with unsaved changes asks first
+  useEffect(() => {
+    if (!changes) return;
+    const f = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", f);
+    return () => window.removeEventListener("beforeunload", f);
+  }, [changes]);
+
+  const st = (name: string): Setting => data?.settings[name] ?? { set: false };
+  const value = (name: string) => (name in draft ? (draft[name] === null ? st(name).file : draft[name]) : st(name).value);
+  const set = (name: string, v: any) =>
+    setDraft((d) => {
+      const n = { ...d };
+      // undefined: no change after all (a secret's field cleared again)
+      if (v === undefined) delete n[name];
+      else n[name] = v;
+      return n;
+    });
+  const save = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api("/auth/v1/admin/settings", { method: "PATCH", body: draft });
+      setDraft({});
+      await res.reload();
+      toast.ok("Saved: in force now");
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const discard = async () => {
+    if (await confirm({ title: "Discard your changes?", body: `${changes} unsaved ${changes === 1 ? "change" : "changes"} on this page.`, ok: "Discard", danger: true })) setDraft({});
+  };
+  const p = { st, value, set, draft };
+
+  return (
+    <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />}>
+      <PageHead title={TITLES[tab]?.[0] ?? "Auth settings"} sub={TITLES[tab]?.[1]} />
+      <Failed error={res.error} what="the auth settings" />
+      {err && <Callout tone="bad" title="Not saved">{err}</Callout>}
+      {!data ? (
+        <div className="card"><table><LoadingRows cols={2} rows={4} /></table></div>
+      ) : (
+        <div className="card">
+          {tab === "methods" && <Methods {...p} data={data} />}
+          {tab === "urls" && <Urls {...p} data={data} />}
+          {tab === "providers" && <Providers {...p} data={data} />}
+          {tab === "email" && <Email {...p} data={data} dirty={changes > 0} />}
+          {tab === "templates" && <Templates {...p} />}
+          <div className="set-bar">
+            <span className="muted">
+              {changes ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : "Settings set here win over forkbase.toml, and take effect without a restart."}
+            </span>
+            <span className="sp" />
+            {changes > 0 && <Btn onClick={discard}>Discard</Btn>}
+            <Btn kind="primary" disabled={!changes || busy} onClick={save}>{busy ? "Saving…" : "Save"}</Btn>
+          </div>
+        </div>
+      )}
+    </Frame>
+  );
+}
+
+type P = { st: (n: string) => Setting; value: (n: string) => any; set: (n: string, v: any) => void; draft: Draft };
+
+/** Where a setting's value comes from, and a way back to the file's. */
+function Source({ name, st, set, draft }: P & { name: string }) {
+  const s = st(name);
+  const pending = name in draft;
+  const resetting = pending && draft[name] === null;
+  if (resetting) return <div className="set-src">Goes back to forkbase.toml&apos;s value when saved</div>;
+  if (pending) return <div className="set-src">Changed, not saved yet</div>;
+  if (!s.set) return <div className="set-src">From forkbase.toml</div>;
+  return (
+    <div className="set-src">
+      Set here · <button type="button" onClick={() => set(name, null)}>use forkbase.toml&apos;s{s.secret ? "" : s.file !== undefined && s.file !== "" && !Array.isArray(s.file) ? ` (${String(s.file)})` : ""}</button>
+    </div>
+  );
+}
+
+function Row({ title, desc, children }: { title: string; desc?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="set-row">
+      <div>
+        <b>{title}</b>
+        {desc && <p>{desc}</p>}
+      </div>
+      <div className="stack" style={{ gap: 6 }}>{children}</div>
+    </div>
+  );
+}
+
+function Bool(p: P & { name: string; label: string; title: string; desc?: React.ReactNode }) {
+  return (
+    <Row title={p.title} desc={p.desc}>
+      <Toggle checked={!!p.value(p.name)} onChange={(v) => p.set(p.name, v)}>{p.label}</Toggle>
+      <Source {...p} />
+    </Row>
+  );
+}
+
+function Text(p: P & { name: string; title: string; desc?: React.ReactNode; placeholder?: string; mono?: boolean; area?: boolean }) {
+  const v = p.value(p.name) ?? "";
+  return (
+    <Row title={p.title} desc={p.desc}>
+      {p.area ? (
+        <textarea className="in" rows={3} aria-label={p.title} value={v} onChange={(e) => p.set(p.name, e.target.value)} placeholder={p.placeholder} />
+      ) : (
+        <input className={`in${p.mono ? " mono" : ""}`} aria-label={p.title} value={v} onChange={(e) => p.set(p.name, e.target.value)} placeholder={p.placeholder} />
+      )}
+      <Source {...p} />
+    </Row>
+  );
+}
+
+function Secret(p: P & { name: string; title: string; desc?: React.ReactNode }) {
+  const s = p.st(p.name);
+  const pending = p.name in p.draft && p.draft[p.name] !== null;
+  return (
+    <Row title={p.title} desc={p.desc}>
+      <input
+        className="in mono"
+        type="password"
+        autoComplete="new-password"
+        aria-label={p.title}
+        value={pending ? p.draft[p.name] : ""}
+        onChange={(e) => p.set(p.name, e.target.value || undefined)}
+        placeholder={s.has ? "saved · type to replace" : "not set"}
+      />
+      <div className="gap2" style={{ gap: 6 }}>
+        {s.has ? <Pill tone="ok-p">saved</Pill> : <Pill>empty</Pill>}
+        <Source {...p} />
+      </div>
+    </Row>
+  );
+}
+
+/** A list of URLs, one a line. */
+function List(p: P & { name: string; title: string; desc?: React.ReactNode; placeholder: string }) {
+  const list: string[] = p.value(p.name) ?? [];
+  const put = (l: string[]) => p.set(p.name, l);
+  return (
+    <Row title={p.title} desc={p.desc}>
+      <div className="list-in">
+        {list.map((u, i) => (
+          <div className="row" key={i}>
+            <input className="in mono" aria-label={`${p.title} ${i + 1}`} value={u} onChange={(e) => put(list.map((x, j) => (j === i ? e.target.value : x)))} placeholder={p.placeholder} />
+            <Btn kind="ghost" iconOnly icon="trash" aria-label={`Remove ${u || "this URL"}`} onClick={() => put(list.filter((_, j) => j !== i))} />
+          </div>
+        ))}
+        <div><Btn small icon="plus" onClick={() => put([...list, ""])}>Add</Btn></div>
+      </div>
+      <Source {...p} />
+    </Row>
+  );
+}
+
+function Methods(p: P & { data: AuthSettings }) {
+  const ttl = Number(p.value("access_ttl_s") ?? 3600);
+  const noMail = !p.data.email_on;
+  return (
+    <>
+      <Bool {...p} name="signups" title="Sign-ups" label="New people may sign up" desc="Off: only people you make or invite under Users can sign in." />
+      <Bool {...p} name="passwords" title="Email and password" label="Sign in with a password" />
+      <Bool {...p} name="magic_links" title="Email links and codes" label="Email a sign-in link and a six-digit code" desc={noMail ? "Email is off on this server, so none go out: set it up under Email." : undefined} />
+      <Bool {...p} name="require_verified" title="Verified addresses" label="A password sign-in waits until the address is verified" desc={noMail ? "Needs email, which is off." : undefined} />
+      <Row title="Session length" desc="How long an access token lives before the app refreshes it. Shorter ends a removed person's access sooner.">
+        <div style={{ width: 240 }}>
+          <Select
+            label="Session length"
+            value={String(ttl)}
+            onChange={(v) => p.set("access_ttl_s", Number(v))}
+            options={[300, 900, 1800, 3600, 7200, 21600, 43200, 86400, ...([300, 900, 1800, 3600, 7200, 21600, 43200, 86400].includes(ttl) ? [] : [ttl])].map((s) => ({
+              value: String(s),
+              label: s < 3600 ? `${s / 60} minutes` : s === 3600 ? "1 hour" : s < 86400 ? `${s / 3600} hours` : s === 86400 ? "1 day" : `${Math.round(s / 3600)} hours`,
+            }))}
+          />
+        </div>
+        <Source {...p} name="access_ttl_s" />
+      </Row>
+    </>
+  );
+}
+
+function Urls(p: P & { data: AuthSettings }) {
+  return (
+    <>
+      <Text {...p} name="site_url" title="Site URL" mono placeholder="https://app.example.com" desc="Your app's address: where people land after an emailed link when the app names no other. Always allowed." />
+      <List {...p} name="redirect_urls" title="Redirect URLs" placeholder="https://app.example.com/welcome" desc="Other places redirect_to may send people. A URL allows itself and the paths under it." />
+      <List {...p} name="origins" title="Allowed origins" placeholder="https://admin.example.com" desc="Sites whose pages may call /auth/v1 from the browser (CORS). The site URL's and redirect URLs' origins are in already." />
+      <Row title="This server" desc="Tokens name it as their issuer and emailed links point at it. Set in forkbase.toml (auth.external_url), since changing it signs everyone out.">
+        <div className="gap2"><code className="inline">{p.data.external_url}</code><Copy text={p.data.external_url} label="Copy the server's URL" /></div>
+      </Row>
+    </>
+  );
+}
+
+function Providers(p: P & { data: AuthSettings }) {
+  const one = (id: "google" | "github", name: string, where: React.ReactNode) => {
+    const on = id === "google" ? p.data.google_on : p.data.github_on;
+    return (
+      <div key={id} style={{ borderBottom: "1px solid var(--border)" }}>
+        <div className="card-head" style={{ borderBottom: 0 }}>
+          <h2 style={{ fontSize: 15 }}>{name}</h2>
+          {on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}
+          <span className="muted">On once it has a client id and a secret.</span>
+        </div>
+        <Row title="Callback URL" desc={where}>
+          <div className="gap2" style={{ flexWrap: "nowrap" }}><code className="inline ellipsis">{p.data.callbacks[id]}</code><Copy text={p.data.callbacks[id]} label={`Copy the ${name} callback URL`} /></div>
+        </Row>
+        <Text {...p} name={`${id}.client_id`} title="Client id" mono />
+        <Secret {...p} name={`${id}.client_secret`} title="Client secret" />
+      </div>
+    );
+  };
+  return (
+    <>
+      {one("google", "Google", <>Google Cloud console, APIs and services, Credentials: an OAuth client of type Web application, with this as an authorized redirect URI.</>)}
+      {one("github", "GitHub", <>GitHub, Settings, Developer settings, OAuth Apps: this is the authorization callback URL.</>)}
+    </>
+  );
+}
+
+function Email(p: P & { data: AuthSettings; dirty: boolean }) {
+  const toast = useToast();
+  const mode = p.value("email.mode") ?? "log";
+  const [to, setTo] = useState("");
+  const [sending, setSending] = useState(false);
+  const test = async () => {
+    setSending(true);
+    try {
+      await api("/auth/v1/admin/settings/test-email", { method: "POST", body: { to } });
+      toast.ok(mode === "log" ? "Written to the server's log" : `Sent to ${to}`);
+    } catch (e: any) {
+      toast.bad(e.message);
+    } finally {
+      setSending(false);
+    }
+  };
+  const modes = [
+    { value: "smtp", label: "SMTP · through your mail server" },
+    { value: "log", label: "Log · written to the server's log (development)" },
+    { value: "off", label: "Off · nothing that needs an email works" },
+    ...(mode === "file" ? [{ value: "file", label: "File · appended to a file (tests)" }] : []),
+  ];
+  return (
+    <>
+      <Row title="Delivery" desc={mode === "log" ? "Emails, links included, go to the log only: fine on your machine, not for real people." : undefined}>
+        <div style={{ maxWidth: 360 }}><Select label="Delivery" value={mode} onChange={(v) => p.set("email.mode", v)} options={modes} /></div>
+        <Source {...p} name="email.mode" />
+      </Row>
+      {mode === "smtp" && (
+        <>
+          <Text {...p} name="email.from" title="From" placeholder="Acme <no-reply@acme.com>" desc="The sender people see. Your mail server must be allowed to send as it." />
+          <Text {...p} name="email.smtp_host" title="SMTP host" mono placeholder="smtp.postmarkapp.com" />
+          <Row title="Port and security">
+            <div className="gap2" style={{ flexWrap: "nowrap" }}>
+              <input className="in mono" style={{ width: 110 }} inputMode="numeric" aria-label="SMTP port" value={p.value("email.smtp_port") ?? ""} onChange={(e) => p.set("email.smtp_port", Number(e.target.value.replace(/\D/g, "")) || 0)} />
+              <div style={{ flex: 1 }}>
+                <Select
+                  label="SMTP security"
+                  value={p.value("email.smtp_tls") ?? "starttls"}
+                  onChange={(v) => p.set("email.smtp_tls", v)}
+                  options={[
+                    { value: "starttls", label: "STARTTLS · usually port 587" },
+                    { value: "tls", label: "TLS · usually port 465" },
+                    { value: "none", label: "None · local relays only" },
+                  ]}
+                />
+              </div>
+            </div>
+            <Source {...p} name="email.smtp_port" />
+          </Row>
+          <Text {...p} name="email.smtp_user" title="Username" mono />
+          <Secret {...p} name="email.smtp_password" title="Password" />
+        </>
+      )}
+      <Row title="Send a test" desc={p.dirty ? "Save first: the test uses the settings in force." : "With the settings in force. A failure says what the mail server answered."}>
+        <form className="gap2" style={{ flexWrap: "nowrap" }} onSubmit={(e) => { e.preventDefault(); void test(); }}>
+          <input className="in" type="email" aria-label="Send a test to" value={to} onChange={(e) => setTo(e.target.value)} placeholder="you@example.com" />
+          <Btn type="submit" disabled={!to.includes("@") || sending || p.dirty || mode === "off"}>{sending ? "Sending…" : "Send"}</Btn>
+        </form>
+      </Row>
+    </>
+  );
+}
+
+function Templates(p: P) {
+  const [kind, setKind] = useState<(typeof KINDS)[number]["id"]>("magic");
+  const f = (part: string) => `templates.${kind}.${part}`;
+  const words = useMemo(() => ({ subject: p.value(f("subject")) ?? "", body: p.value(f("body")) ?? "", button: p.value(f("button")) ?? "" }), [p, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <>
+      <div className="card-head">
+        <Tabs small label="Email" value={kind} onChange={setKind} tabs={KINDS.map((k) => ({ id: k.id, label: k.label }))} />
+      </div>
+      <Text {...p} name={f("subject")} title="Subject" />
+      <Text {...p} name={f("body")} title="Text" area desc="Plain text, above the button." />
+      <Text {...p} name={f("button")} title="Button" />
+      <Row title="Preview" desc={kind === "magic" ? "The six-digit code is added under the button." : "The link goes on the button."}>
+        <div className="mail-prev">
+          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>Subject: <b>{words.subject}</b></div>
+          <div style={{ fontWeight: 600, fontSize: 18, marginBottom: 6 }}>{words.subject}</div>
+          <p style={{ margin: "0 0 14px", whiteSpace: "pre-wrap" }}>{words.body}</p>
+          <span className="mail-btn">{words.button}</span>
+          {kind === "magic" && <p style={{ margin: "12px 0 0" }}>Or enter this code: <b>123456</b></p>}
+        </div>
+      </Row>
+    </>
+  );
+}

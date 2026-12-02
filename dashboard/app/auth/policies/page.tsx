@@ -1,0 +1,395 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { Frame, useProject } from "@/components/shell";
+import { AuthMenu } from "@/components/menus";
+import { Btn, Callout, Check, Empty, Failed, Icon, LoadingRows, Menu, PageHead, Pill, SearchField, Select, Sheet, Toggle, useConfirm, useToast } from "@/components/ui";
+import { objects, pgArray, runSql, Table } from "@/lib/api";
+import { useApi, useQuery } from "@/lib/hooks";
+import { highlight, ident, lit } from "@/lib/format";
+
+type Rel = { schema: string; name: string; rls: boolean; api: boolean };
+type Policy = { schema: string; table: string; name: string; permissive: boolean; roles: string[]; cmd: Cmd; using: string | null; check: string | null };
+type Cmd = "ALL" | "SELECT" | "INSERT" | "UPDATE" | "DELETE";
+
+const CMDS: { value: Cmd; label: string }[] = [
+  { value: "SELECT", label: "SELECT · read" },
+  { value: "INSERT", label: "INSERT · add" },
+  { value: "UPDATE", label: "UPDATE · change" },
+  { value: "DELETE", label: "DELETE · remove" },
+  { value: "ALL", label: "ALL · everything" },
+];
+const ROLES = ["anon", "authenticated"] as const;
+const usesUsing = (c: Cmd) => c !== "INSERT";
+const usesCheck = (c: Cmd) => c === "INSERT" || c === "UPDATE" || c === "ALL";
+const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
+const qn = (schema: string, name: string) => `${ident(schema)}.${ident(name)}`;
+const key = (r: { schema: string; name?: string; table?: string }) => `${r.schema}.${r.name ?? r.table}`;
+
+/** The served tables (and storage.objects), whether row level security is on, and every policy on them. */
+function useRls(schemas: string[]) {
+  const [rels, setRels] = useState<Rel[] | null>(null);
+  const [pols, setPols] = useState<Policy[]>([]);
+  const [error, setError] = useState<Error | null>(null);
+  const where = (s: string, t: string) => `(${s} in (${schemas.map(lit).join(", ") || "''"}) or (${s} = 'storage' and ${t} = 'objects'))`;
+  const load = async () => {
+    try {
+      const [a, b] = await runSql(
+        `select n.nspname as schema, c.relname as name, c.relrowsecurity as rls,
+                has_table_privilege('anon', c.oid, 'select,insert,update,delete') or has_table_privilege('authenticated', c.oid, 'select,insert,update,delete') as api
+           from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where c.relkind in ('r', 'p') and ${where("n.nspname", "c.relname")}
+          order by n.nspname = 'storage', n.nspname, c.relname;
+         select schemaname as schema, tablename as "table", policyname as name, permissive, roles::text as roles, cmd, qual, with_check
+           from pg_policies where ${where("schemaname", "tablename")} order by policyname;`,
+      );
+      setRels(objects(a).map((r) => ({ schema: r.schema!, name: r.name!, rls: r.rls === "t" || r.rls === "true", api: r.api === "t" || r.api === "true" })));
+      setPols(
+        objects(b).map((p) => ({
+          schema: p.schema!,
+          table: p.table!,
+          name: p.name!,
+          permissive: (p.permissive ?? "PERMISSIVE").toUpperCase() === "PERMISSIVE",
+          roles: pgArray(p.roles),
+          cmd: (p.cmd ?? "ALL").toUpperCase() as Cmd,
+          using: p.qual,
+          check: p.with_check,
+        })),
+      );
+      setError(null);
+    } catch (e: any) {
+      setError(e);
+      setRels((r) => r ?? []);
+    }
+  };
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schemas.join(",")]);
+  return { rels, pols, error, load };
+}
+
+export default function Policies() {
+  const { project } = useProject();
+  const { rels, pols, error, load } = useRls(project.schemas);
+  const tables = useApi<{ tables: Table[] }>("/platform/v1/tables");
+  const [qs, setQs] = useQuery();
+  const [find, setFind] = useState(qs.get("t") ?? "");
+  const [sheet, setSheet] = useState<{ rel: Rel; policy: Policy | null } | null>(null);
+  const toast = useToast();
+  const confirm = useConfirm();
+  const shown = (rels ?? []).filter((r) => key(r).toLowerCase().includes(find.toLowerCase()));
+  const off = (rels ?? []).filter((r) => !r.rls && r.api && r.schema !== "storage");
+
+  const setRls = async (r: Rel, on: boolean) => {
+    if (!on) {
+      const ok = await confirm({
+        title: `Turn off row level security on ${r.name}?`,
+        body: <>Policies stop applying: the anon key and every signed-in person get whatever the roles&apos; grants allow on <code className="inline">{key(r)}</code>, every row of it.</>,
+        ok: "Turn off",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      await runSql(`alter table ${qn(r.schema, r.name)} ${on ? "enable" : "disable"} row level security`);
+      toast.ok(`Row level security ${on ? "on" : "off"} for ${r.name}`);
+      void load();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
+  const drop = async (p: Policy) => {
+    const ok = await confirm({ title: `Delete the policy ${p.name}?`, body: <>On <code className="inline">{key(p)}</code>. What it allowed stops being allowed.</>, ok: "Delete policy", danger: true });
+    if (!ok) return;
+    try {
+      await runSql(`drop policy ${q(p.name)} on ${qn(p.schema, p.table)}`);
+      toast.ok(`Deleted ${p.name}`);
+      void load();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
+
+  // ?t=schema.table&new=1 (from the table editor) opens the new-policy sheet for that table
+  useEffect(() => {
+    if (!rels || qs.get("new") !== "1") return;
+    const r = rels.find((x) => key(x) === qs.get("t"));
+    if (r) setSheet({ rel: r, policy: null });
+    setQs({ new: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rels]);
+
+  return (
+    <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />}>
+      <PageHead
+        title="Policies"
+        sub={<>Row level security decides which rows the anon key and signed-in people can read and change through <code className="inline">/rest/v1</code>, realtime and storage. The service key skips it.</>}
+      >
+        <SearchField value={find} onChange={setFind} placeholder="Search tables" label="Search tables" />
+      </PageHead>
+      <Failed error={error} what="policies" />
+      {off.length > 0 && (
+        <Callout tone="warn" title={`Row level security is off on ${off.length === 1 ? "1 table" : `${off.length} tables`}`}>
+          {off.map((r) => r.name).join(", ")}: anyone with the anon key gets what the table&apos;s grants allow, every row. Turn it on, then add a policy for what people may do.
+        </Callout>
+      )}
+      {!rels ? (
+        <div className="card"><table><LoadingRows cols={4} /></table></div>
+      ) : !shown.length ? (
+        <div className="card">
+          <Empty icon="shield" title={find ? "No table matches" : "No tables yet"}>
+            {find ? "Try another name." : <>Make a table in the <Link href="/tables/" style={{ textDecoration: "underline" }}>table editor</Link> first.</>}
+          </Empty>
+        </div>
+      ) : (
+        <div className="stack-lg">
+          {shown.map((r) => {
+            const mine = pols.filter((p) => p.schema === r.schema && p.table === r.name);
+            return (
+              <section key={key(r)} className="card" aria-label={`Policies of ${key(r)}`}>
+                <div className="card-head">
+                  <Icon name={r.schema === "storage" ? "folder" : "table"} size={14} style={{ color: "var(--fg-lighter)" }} />
+                  <h2 className="mono" style={{ fontSize: 14 }}>{r.schema === "public" ? r.name : key(r)}</h2>
+                  {r.schema === "storage" && <span className="muted">files in every bucket</span>}
+                  {r.rls ? <Pill tone="ok-p">RLS on</Pill> : <Pill tone={r.api ? "bad-p" : "warn-p"}>RLS off</Pill>}
+                  {!r.api && r.schema !== "storage" && (
+                    <span className="muted" title="anon and authenticated have no grant on it">
+                      service key only · <Link href={`/tables/?t=${encodeURIComponent(key(r))}`} style={{ textDecoration: "underline" }}>open it to the API</Link> under Structure
+                    </span>
+                  )}
+                  <span className="sp" />
+                  <Toggle checked={r.rls} onChange={(v) => void setRls(r, v)}>
+                    Row level security
+                  </Toggle>
+                  <Btn icon="plus" onClick={() => setSheet({ rel: r, policy: null })}>New policy</Btn>
+                </div>
+                {mine.length ? (
+                  <div className="scroll" tabIndex={0} role="region" aria-label={`Policies of ${r.name}`}>
+                    <table>
+                      <thead><tr><th>Name</th><th>Command</th><th>Applies to</th><th>Rule</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
+                      <tbody className="rows">
+                        {mine.map((p) => (
+                          <tr key={p.name} tabIndex={0} onClick={() => setSheet({ rel: r, policy: p })} onKeyDown={(e) => e.key === "Enter" && setSheet({ rel: r, policy: p })}>
+                            <td>
+                              <div className="t">{p.name}</div>
+                              {!p.permissive && <span className="muted" style={{ fontSize: 12 }}>restrictive</span>}
+                            </td>
+                            <td><Pill>{p.cmd}</Pill></td>
+                            <td className="mono muted">{p.roles.join(", ") || "public"}</td>
+                            <td className="mono muted" style={{ maxWidth: 420 }}>
+                              {p.using && <div className="ellipsis" title={p.using}>using {p.using}</div>}
+                              {p.check && <div className="ellipsis" title={p.check}>check {p.check}</div>}
+                            </td>
+                            <td className="right" onClick={(e) => e.stopPropagation()}>
+                              <Menu
+                                label={`Actions for ${p.name}`}
+                                trigger={<Btn kind="ghost" iconOnly icon="more" aria-label={`Actions for ${p.name}`} />}
+                                items={[
+                                  { label: "Edit", icon: "edit", onSelect: () => setSheet({ rel: r, policy: p }) },
+                                  "sep",
+                                  { label: "Delete", icon: "trash", danger: true, onSelect: () => void drop(p) },
+                                ]}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="muted" style={{ padding: "12px 16px", margin: 0 }}>
+                    {r.rls
+                      ? "No policies: no one but the service key can reach these rows. Add one for what people may do."
+                      : "No policies. With row level security off they wouldn't apply anyway."}
+                  </p>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
+      <PolicySheet
+        target={sheet}
+        table={sheet ? tables.data?.tables.find((t) => key(t) === key(sheet.rel)) : undefined}
+        onClose={() => setSheet(null)}
+        onDone={() => {
+          setSheet(null);
+          void load();
+        }}
+      />
+    </Frame>
+  );
+}
+
+type Draft = { name: string; cmd: Cmd; permissive: boolean; roles: string[]; using: string; check: string };
+type Template = { label: string; hint: string; d: Omit<Draft, "permissive"> };
+
+/** The column that most likely names a row's owner, and how to compare it with auth.uid() (text). */
+function owner(t: Table | undefined): string {
+  const cols = t?.columns ?? [];
+  const c = cols.find((x) => /^(user_id|owner_id|owner|created_by|author_id|profile_id)$/.test(x.name)) ?? cols.find((x) => /user|owner/.test(x.name));
+  const name = c?.name ?? "user_id";
+  return c && c.type !== "text" ? `${ident(name)}::text = auth.uid()` : `${ident(name)} = auth.uid()`;
+}
+
+function templates(rel: Rel, t: Table | undefined): Template[] {
+  if (rel.schema === "storage")
+    return [
+      { label: "Anyone can read files in a bucket", hint: "Public reads, one bucket", d: { name: "Anyone reads avatars", cmd: "SELECT", roles: ["anon", "authenticated"], using: "bucket_id = 'avatars'", check: "" } },
+      {
+        label: "People manage files in their own folder",
+        hint: "<bucket>/<user id>/…",
+        d: { name: "Own folder in docs", cmd: "ALL", roles: ["authenticated"], using: "bucket_id = 'docs' and (storage.foldername(name))[1] = auth.uid()", check: "bucket_id = 'docs' and (storage.foldername(name))[1] = auth.uid()" },
+      },
+      { label: "People manage files they uploaded", hint: "By the owner column", d: { name: "Own files", cmd: "ALL", roles: ["authenticated"], using: "owner = auth.uid()", check: "owner = auth.uid()" } },
+    ];
+  const own = owner(t);
+  return [
+    { label: "Anyone can read", hint: "Public data: products, posts", d: { name: "Anyone can read", cmd: "SELECT", roles: ["anon", "authenticated"], using: "true", check: "" } },
+    { label: "Signed-in people can read", hint: "Any account, every row", d: { name: "Signed-in people can read", cmd: "SELECT", roles: ["authenticated"], using: "true", check: "" } },
+    { label: "People read their own rows", hint: own, d: { name: "Read own rows", cmd: "SELECT", roles: ["authenticated"], using: own, check: "" } },
+    { label: "People add rows as themselves", hint: own, d: { name: "Add own rows", cmd: "INSERT", roles: ["authenticated"], using: "", check: own } },
+    { label: "People change their own rows", hint: own, d: { name: "Change own rows", cmd: "UPDATE", roles: ["authenticated"], using: own, check: own } },
+    { label: "People delete their own rows", hint: own, d: { name: "Delete own rows", cmd: "DELETE", roles: ["authenticated"], using: own, check: "" } },
+  ];
+}
+
+function policySql(rel: Rel, d: Draft, old: Policy | null): string {
+  const lines = [
+    `create policy ${q(d.name.trim())}`,
+    `  on ${qn(rel.schema, rel.name)}`,
+    `  as ${d.permissive ? "permissive" : "restrictive"}`,
+    `  for ${d.cmd.toLowerCase()}`,
+    `  to ${d.roles.length ? d.roles.join(", ") : "public"}`,
+  ];
+  if (usesUsing(d.cmd) && d.using.trim()) lines.push(`  using (${d.using.trim()})`);
+  if (usesCheck(d.cmd) && d.check.trim()) lines.push(`  with check (${d.check.trim()})`);
+  const create = lines.join("\n") + ";";
+  // a policy's command can't be altered: an edit drops it and makes it again, in one transaction
+  return old ? `begin;\ndrop policy ${q(old.name)} on ${qn(rel.schema, rel.name)};\n${create}\ncommit;` : create;
+}
+
+function PolicySheet({ target, table, onClose, onDone }: { target: { rel: Rel; policy: Policy | null } | null; table: Table | undefined; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const blank: Draft = { name: "", cmd: "SELECT", permissive: true, roles: ["authenticated"], using: "", check: "" };
+  const [d, setD] = useState<Draft>(blank);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!target) return;
+    const p = target.policy;
+    setD(p ? { name: p.name, cmd: p.cmd, permissive: p.permissive, roles: p.roles.filter((r) => r !== "public"), using: p.using ?? "", check: p.check ?? "" } : blank);
+    setErr(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
+  const rel = target?.rel;
+  const sql = useMemo(() => (rel ? policySql(rel, d, target?.policy ?? null) : ""), [rel, d, target]);
+  const missing = !d.name.trim() ? "a name" : usesUsing(d.cmd) && !d.using.trim() && !(usesCheck(d.cmd) && d.check.trim()) ? "a rule" : d.cmd === "INSERT" && !d.check.trim() ? "a check" : null;
+  const save = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await runSql(sql);
+      toast.ok(target?.policy ? `Saved ${d.name}` : `Made the policy ${d.name}`);
+      onDone();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const set = (p: Partial<Draft>) => setD({ ...d, ...p });
+  return (
+    <Sheet
+      open={!!target}
+      onClose={onClose}
+      wide
+      title={target?.policy ? `Edit ${target.policy.name}` : `New policy on ${rel?.name ?? ""}`}
+      foot={
+        <>
+          <Link className="btn ghost" href={`/sql/?q=${encodeURIComponent(sql)}`}>
+            <Icon name="sql" />Open in SQL editor
+          </Link>
+          <span className="sp" />
+          <Btn onClick={onClose}>Cancel</Btn>
+          <Btn kind="primary" disabled={busy || !!missing} title={missing ? `Needs ${missing}` : undefined} onClick={save}>
+            {busy ? "Saving…" : target?.policy ? "Save policy" : "Make policy"}
+          </Btn>
+        </>
+      }
+    >
+      {err && <Callout tone="bad" title="The database refused">{err}</Callout>}
+      {rel && !rel.rls && <Callout title="Row level security is off on this table">The policy is saved, but applies only once it&apos;s on.</Callout>}
+      {rel && !target?.policy && (
+        <div className="stack">
+          <span className="label">Start from</span>
+          <div className="tpl-grid">
+            {templates(rel, table).map((t) => (
+              <button key={t.label} type="button" className="tpl" onClick={() => setD({ ...t.d, permissive: true })}>
+                <b>{t.label}</b>
+                <span className="mono">{t.hint}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <form className="form" onSubmit={(e) => { e.preventDefault(); if (!missing) void save(); }}>
+        <label className="fl">
+          <span>Name</span>
+          <input className="in" value={d.name} onChange={(e) => set({ name: e.target.value })} placeholder="People read their own orders" required data-autofocus />
+        </label>
+        <div className="gap2" style={{ alignItems: "flex-end" }}>
+          <div className="fl" style={{ flex: 1 }}>
+            <span>Command</span>
+            <Select label="Command" value={d.cmd} onChange={(v) => set({ cmd: v as Cmd })} options={CMDS} />
+          </div>
+          <div className="fl" style={{ flex: 1 }}>
+            <span>Kind</span>
+            <Select
+              label="Kind"
+              value={d.permissive ? "permissive" : "restrictive"}
+              onChange={(v) => set({ permissive: v === "permissive" })}
+              options={[
+                { value: "permissive", label: "Permissive · any one lets a row through" },
+                { value: "restrictive", label: "Restrictive · every one must" },
+              ]}
+            />
+          </div>
+        </div>
+        <fieldset className="fl">
+          <legend>Applies to</legend>
+          <div className="gap2">
+            {ROLES.map((r) => (
+              <label key={r} className="check">
+                <Check checked={d.roles.includes(r)} onChange={(v) => set({ roles: v ? [...d.roles, r] : d.roles.filter((x) => x !== r) })} label={r} />
+                <span className="mono">{r}</span>
+                <span className="muted">{r === "anon" ? "not signed in" : "signed in"}</span>
+              </label>
+            ))}
+          </div>
+          <small>Neither: every role (public).</small>
+        </fieldset>
+        {usesUsing(d.cmd) && (
+          <label className="fl">
+            <span>Using · which existing rows it may {d.cmd === "SELECT" ? "read" : d.cmd === "DELETE" ? "delete" : d.cmd === "UPDATE" ? "change" : "touch"}</span>
+            <textarea className="in mono" rows={3} value={d.using} onChange={(e) => set({ using: e.target.value })} placeholder="user_id = auth.uid()" spellCheck={false} />
+          </label>
+        )}
+        {usesCheck(d.cmd) && (
+          <label className="fl">
+            <span>With check · what new or changed rows must hold</span>
+            <textarea className="in mono" rows={3} value={d.check} onChange={(e) => set({ check: e.target.value })} placeholder="user_id = auth.uid()" spellCheck={false} />
+            <small><code className="inline">auth.uid()</code> is the signed-in person&apos;s id (text); <code className="inline">auth.jwt()</code> their token&apos;s claims.</small>
+          </label>
+        )}
+        <button type="submit" hidden />
+      </form>
+      <div className="stack">
+        <span className="label">SQL it runs</span>
+        <pre className="code" tabIndex={0} dangerouslySetInnerHTML={{ __html: highlight(sql) }} />
+      </div>
+    </Sheet>
+  );
+}

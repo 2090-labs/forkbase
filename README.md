@@ -127,6 +127,15 @@ spent one presented again ends its session.
 | `GET /auth/v1/user`, `PUT /auth/v1/user` | who is signed in; change own password, name, `data` |
 | `POST /auth/v1/logout?scope=local\|global\|others` | sign out |
 | `/auth/v1/admin/users[/{id}]`, `/admin/invite`, `/admin/events`, `/admin/keys[/rotate]` | `service_role` only |
+| `GET`, `PATCH /auth/v1/admin/settings`, `POST /admin/settings/test-email` | the dashboard's auth settings (below), `service_role` only |
+
+**Settings from the dashboard.** Sign-ups, passwords, emailed links, verification, session length, the site and
+redirect URLs, allowed origins, Google and GitHub, email delivery (SMTP) and the sign-in emails' words can be changed
+in the dashboard (Authentication, Configuration) or with `PATCH /auth/v1/admin/settings {"signups": false}`. They
+win over `forkbase.toml` and `FORKBASE_*`, take effect at once, and are kept in `auth.settings` (secrets sealed with
+the instance's key); other instances on the database take them up within 10 s. `null` gives a setting back to the
+file. Every value is checked, and the mailer built, before anything is saved. `auth.external_url` stays in the file:
+tokens name it as their issuer.
 
 Emailed links and social sign-ins return to your page (`auth.site_url`, or an allowed `redirect_to`) with a
 one-time `?code=` that only the PKCE `code_verifier` your page kept can redeem: tokens never travel in a URL.
@@ -360,7 +369,11 @@ The same module is what a job imports (`step`, `sleep`, `sql`, `context`): the r
 `/dashboard/` is built into the binary. Sign in with the `service_role` key (`forkbase keys`); it stays in that
 browser tab unless "remember" is ticked. Pages: an overview, the table editor (rows, filters, insert and edit
 through `/rest/v1`), the SQL editor (runs as the database owner, a result per statement, snippets kept in the
-browser), users, storage (upload, download, signed links), agents (the approvals inbox with each held run's rows,
+browser), new tables and columns without SQL (types, defaults, keys, foreign keys, unique, not null, rename, delete,
+API access: each change shown as the SQL it runs, in one transaction), row level security policies (on or off per
+table, policies from templates, edit, delete), users, auth settings (sign-in methods, URLs, Google and GitHub,
+email and SMTP with a test send, email templates), API docs for every table, auth and storage (supabase-js,
+supabase-py and curl, with the project's URL and keys; a table's realtime switch), storage (upload, download, signed links), agents (the approvals inbox with each held run's rows,
 SQL and counts; runs; worlds and undo; agents, policies, webhooks, connected MCP apps; the OAuth consent page), jobs (jobs with their attempts and steps,
 functions with deploy and run, schedules, triggers), logs (API requests, auth and agent events) and
 settings (keys, signing keys). ⌘K searches pages and tables.
