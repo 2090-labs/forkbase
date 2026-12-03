@@ -63,6 +63,8 @@ struct Inner {
     node: Option<Runtime>,
     python: Option<Runtime>,
     slots: Arc<tokio::sync::Semaphore>,
+    /// Trial jobs' own slots (`jobs.trial_workers`): an eval suite never holds back live work.
+    trial_slots: Arc<tokio::sync::Semaphore>,
     wake: tokio::sync::Notify,
     triggers: tokio::sync::RwLock<Vec<store::Trigger>>,
 }
@@ -91,6 +93,7 @@ impl Jobs {
             ),
         }
         let slots = Arc::new(tokio::sync::Semaphore::new(s.cfg.workers));
+        let trial_slots = Arc::new(tokio::sync::Semaphore::new(s.cfg.trial_workers.max(1)));
         Jobs {
             inner: Arc::new(Inner {
                 db,
@@ -104,6 +107,7 @@ impl Jobs {
                 node,
                 python,
                 slots,
+                trial_slots,
                 wake: tokio::sync::Notify::new(),
                 triggers: tokio::sync::RwLock::new(vec![]),
                 cfg: s.cfg,

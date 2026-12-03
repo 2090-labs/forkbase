@@ -16,3 +16,4 @@ mod observe;
 mod rest;
 mod storage;
 mod studio;
+mod trials;

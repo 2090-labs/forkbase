@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { JobsMenu } from "@/components/menus";
-import { useAgents } from "@/components/run";
+import { RowsView, useAgents } from "@/components/run";
 import { JobSheet } from "@/components/jobs";
 import { Btn, Callout, Cli, Empty, Failed, Kv, LoadingRows, PageHead, Pill, Sheet, StatusPill, Tabs, useConfirm, useToast, Select } from "@/components/ui";
 import { api, Fn, Job, Runtimes } from "@/lib/api";
@@ -254,7 +254,7 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
   const fn = useApi<Fn>(name ? `/jobs/v1/functions/${encodeURIComponent(name)}` : null);
   const jobs = useApi<{ jobs: Job[] }>(name ? `/jobs/v1/jobs?limit=10&function=${encodeURIComponent(name)}` : null, 3000);
   const rt = useApi<Runtimes>("/jobs/v1/runtimes");
-  const [tab, setTab] = useState<"code" | "run" | "settings">("code");
+  const [tab, setTab] = useState<"code" | "run" | "try" | "settings">("code");
   const [file, setFile] = useState<string | null>(null);
   const [payload, setPayload] = useState("{}");
   const [busy, setBusy] = useState(false);
@@ -337,7 +337,7 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
         {f && (
           <>
             {rt.data && !rt.data[f.runtime] && <Callout tone="info" title={`${f.runtime === "node" ? "Node.js" : "Python"} isn't installed on this server`}>Its jobs wait for a server that has it.</Callout>}
-            <Tabs small label="Function" value={tab} onChange={setTab} tabs={[{ id: "code", label: "Code" }, { id: "run", label: "Run" }, { id: "settings", label: "Settings" }]} />
+            <Tabs small label="Function" value={tab} onChange={setTab} tabs={[{ id: "code", label: "Code" }, { id: "run", label: "Run" }, ...(f.agent ? [{ id: "try" as const, label: "Try" }] : []), { id: "settings", label: "Settings" }]} />
             {tab === "code" && (
               <div className="stack">
                 {files.length > 1 && (
@@ -366,7 +366,7 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
                         {(jobs.data?.jobs ?? []).map((j) => (
                           <tr key={j.id} tabIndex={0} onClick={() => setJob(j.id)} onKeyDown={(e) => e.key === "Enter" && setJob(j.id)}>
                             <td className="mono">{j.id}</td>
-                            <td><StatusPill status={j.status} /></td>
+                            <td><StatusPill status={j.status} />{j.mode && j.mode !== "live" && <> <Pill>{j.mode}</Pill></>}</td>
                             <td className="right num muted">{ago(j.created_at)}</td>
                           </tr>
                         ))}
@@ -377,6 +377,7 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
                 </div>
               </div>
             )}
+            {tab === "try" && f.agent && <TryPanel fn={f} onJob={setJob} />}
             {tab === "settings" && (
               <Kv rows={[
                 ["Entry", <span key="e" className="mono">{f.entry}</span>],
@@ -407,5 +408,133 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
       />
       <JobSheet id={job} onClose={() => setJob(null)} onChanged={() => void jobs.reload()} />
     </>
+  );
+}
+
+type Snapshot = {
+  changes: any[];
+  total: number;
+  truncated: boolean;
+  effects: { id: string; channel: string; payload: any }[] | null;
+  would?: { decision: "merge" | "hold" | "refuse" | "conflict" | "error"; reasons: any };
+  checks?: { name: string; ok: boolean; rows?: any[]; error?: string }[];
+};
+
+const VERDICT: Record<string, string> = {
+  merge: "would merge on its own",
+  hold: "would be held for a person",
+  refuse: "would be refused",
+  conflict: "would conflict with the data",
+  error: "couldn't be asked",
+};
+
+/** A dry run: the function runs in a world that never merges and sends nothing; its changes, effects and verdict are shown. */
+function TryPanel({ fn, onJob }: { fn: Fn; onJob: (id: string) => void }) {
+  const [payload, setPayload] = useState("{}");
+  const [setup, setSetup] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [job, setJobData] = useState<Job | null>(null);
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  useEffect(() => {
+    setJobData(null);
+    setSnap(null);
+    setErr(null);
+  }, [fn.name]);
+  const go = async () => {
+    let body: any;
+    try {
+      body = JSON.parse(payload || "null");
+    } catch {
+      return setErr("The payload isn't JSON");
+    }
+    setErr(null);
+    setSnap(null);
+    setJobData(null);
+    setBusy(true);
+    try {
+      const sql = setup.trim();
+      let j = await api<Job>(`/jobs/v1/functions/${fn.name}/invoke?wait=60`, {
+        method: "POST",
+        body: { mode: "dry", payload: body, ...(sql ? { setup: { sql } } : {}) },
+      });
+      const until = Date.now() + fn.timeout_s * 1000 + 30000;
+      while (!["succeeded", "failed", "canceled"].includes(j.status) && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 1000));
+        j = await api<Job>(`/jobs/v1/jobs/${j.id}`);
+      }
+      setJobData(j);
+      if (j.run) {
+        try {
+          setSnap(await api<Snapshot>(`/agents/v1/runs/${j.run}/snapshot`));
+        } catch {
+          setSnap(null);
+        }
+      }
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const effects = snap?.effects ?? [];
+  return (
+    <div className="stack">
+      <p className="muted">
+        A dry run works in a world of its own, forked from the data as it is now. Its agent may read and write there and nothing else: it can't merge, its effects are never sent, and no webhook or trigger hears of it.
+      </p>
+      <label className="fl">
+        <span>Payload (JSON)</span>
+        <textarea className="in" value={payload} onChange={(e) => setPayload(e.target.value)} spellCheck={false} />
+      </label>
+      <label className="fl">
+        <span>Setup SQL (optional)</span>
+        <textarea className="in mono" value={setup} onChange={(e) => setSetup(e.target.value)} spellCheck={false} placeholder={"insert into claims (id, amount, status) values (900, 40, 'new');"} style={{ minHeight: 64 }} />
+        <small>Run first, in a world the dry run's world is forked from: only the function's own changes are shown.</small>
+      </label>
+      <div className="gap2">
+        <Btn kind="primary" icon="play" disabled={busy || fn.disabled} onClick={() => void go()}>{busy ? "Trying…" : "Try it"}</Btn>
+        <Cli cmd={`forkbase try ${fn.name} --payload '${payload.replace(/\s+/g, " ")}'`} />
+      </div>
+      {err && <Callout tone="bad" title="Couldn't try it">{err}</Callout>}
+      {job && (
+        <>
+          <div className="gap2">
+            <StatusPill status={job.status} />
+            <Pill>dry run</Pill>
+            <Btn small onClick={() => onJob(job.id)}>Job {job.id}</Btn>
+          </div>
+          {job.error && <Callout tone="bad" title="The function failed">{job.error}</Callout>}
+          {snap && (
+            <>
+              <Callout tone={snap.would?.decision === "merge" ? "ok" : snap.would?.decision === "hold" ? "info" : "warn"} title={`Its policy ${VERDICT[snap.would?.decision ?? "error"] ?? snap.would?.decision}`}>
+                {typeof snap.would?.reasons === "string" ? snap.would.reasons : "Nothing was merged or sent."}
+              </Callout>
+              <h3 className="sec">{num(snap.total)} {snap.total === 1 ? "row" : "rows"} changed{snap.truncated ? " (the first shown)" : ""}</h3>
+              {snap.changes.length ? <RowsView changes={snap.changes} /> : <p className="muted">It changed nothing.</p>}
+              <h3 className="sec">Effects it would send</h3>
+              {effects.length ? (
+                <div className="card">
+                  <div className="scroll" tabIndex={0} role="region" aria-label="Effects">
+                    <table>
+                      <tbody>
+                        {effects.map((e) => (
+                          <tr key={e.id}>
+                            <td className="mono">{e.channel}</td>
+                            <td className="mono muted">{typeof e.payload === "string" ? e.payload : JSON.stringify(e.payload)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <p className="muted">None.</p>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </div>
   );
 }

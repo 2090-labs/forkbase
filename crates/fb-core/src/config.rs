@@ -354,6 +354,15 @@ pub struct Agents {
     pub slack_webhook_url: Option<Secret>,
     /// Who is emailed an approval link when a run is held.
     pub approver_emails: Vec<String>,
+    /// Keep what each run changed (rows with before and after, queued effects, the policy's verdict) when it is
+    /// proposed, so it can be shown after the merge and replayed.
+    pub snapshots: bool,
+    /// The most changed rows a snapshot keeps (the rest are counted).
+    pub snapshot_rows: usize,
+    /// Snapshots and trials' results are deleted after this many days (0: kept).
+    pub snapshot_days: u64,
+    /// Columns a snapshot never keeps the values of, as `table.column` (`public.users.email` or `users.email`).
+    pub snapshot_mask: Vec<String>,
 }
 
 impl Default for Agents {
@@ -367,6 +376,10 @@ impl Default for Agents {
             undo_window: "7 days".into(),
             slack_webhook_url: None,
             approver_emails: vec![],
+            snapshots: true,
+            snapshot_rows: 500,
+            snapshot_days: 30,
+            snapshot_mask: vec![],
         }
     }
 }
@@ -380,6 +393,9 @@ pub struct Jobs {
     pub enabled: bool,
     /// How many jobs run at once on this server.
     pub workers: usize,
+    /// How many trial jobs (dry runs, eval cases, replays) run at once, apart from `workers`: trials never take a
+    /// live job's place or a function's concurrency.
+    pub trial_workers: usize,
     /// The Node.js that runs `.js`, `.mjs` and `.ts` functions (default: `node` on PATH; `.ts` needs 22.6 or later).
     pub node_bin: Option<PathBuf>,
     /// The Python that runs `.py` functions (default: `python3` on PATH).
@@ -401,6 +417,7 @@ impl Default for Jobs {
         Jobs {
             enabled: true,
             workers: 4,
+            trial_workers: 2,
             node_bin: None,
             python_bin: None,
             timeout_s: 300,
@@ -617,6 +634,13 @@ impl Config {
                 "FORKBASE_JOB_WORKERS" => {
                     f.jobs.workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
                 }
+                "FORKBASE_TRIAL_WORKERS" => {
+                    f.jobs.trial_workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
+                }
+                "FORKBASE_SNAPSHOT_DAYS" => {
+                    f.agents.snapshot_days =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of days")))?
+                }
                 "FORKBASE_NODE_BIN" => f.jobs.node_bin = Some(PathBuf::from(v)),
                 "FORKBASE_PYTHON_BIN" => f.jobs.python_bin = Some(PathBuf::from(v)),
                 "FORKBASE_LEDGER_DAYS" => {
@@ -823,8 +847,10 @@ impl Config {
              default_policy = \"forkbase_default\"   # max_deletes = 0 unless policies/ defines it\n\
              run_ttl_s = 3600\nhold_ttl_s = 604800\nrefresh_every_s = 60   # postgres mode\n\
              undo_window = \"7 days\"   # chronos mode\napprover_emails = []\n\
+             snapshots = true   # what each run changed, kept for showing and replay\nsnapshot_rows = 500\n\
+             snapshot_days = 30\nsnapshot_mask = []   # e.g. [\"users.email\"]\n\
              # slack_webhook_url: set FORKBASE_SLACK_WEBHOOK_URL\n\n\
-             [jobs]\nenabled = true\nworkers = 4\n# node_bin = \"/usr/local/bin/node\"   # default: node on PATH\n\
+             [jobs]\nenabled = true\nworkers = 4\ntrial_workers = 2   # dry runs, eval cases and replays\n# node_bin = \"/usr/local/bin/node\"   # default: node on PATH\n\
              # python_bin = \"/usr/bin/python3\"   # default: python3 on PATH\n\
              timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n\n\
              [observe]\nretention_days = 30   # the run ledger\nsql_text_bytes = 4000\n\

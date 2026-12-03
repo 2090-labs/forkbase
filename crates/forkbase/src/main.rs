@@ -1,5 +1,5 @@
-//! The `forkbase` command: `init` a project, `start` the server, `migrate`, `keys`, `status`, and `deploy` and
-//! `invoke` functions (jobs).
+//! The `forkbase` command: `init` a project, `start` the server, `migrate`, `keys`, `status`, `deploy` and
+//! `invoke` functions (jobs), and `try`, `eval` and `replay` agent functions without merging anything.
 
 use fb_core::{Config, DbMode};
 use clap::{Parser, Subcommand};
@@ -95,6 +95,55 @@ enum Command {
         /// Wait up to this many seconds for it to end.
         #[arg(long, default_value_t = 30)]
         wait: u64,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Run an agent function once as a dry run: in a world that never merges and sends nothing. Prints what it
+    /// changed, the effects it queued and what its merge policy would decide.
+    Try {
+        name: String,
+        /// The job's payload, as JSON.
+        #[arg(long, default_value = "null")]
+        payload: String,
+        /// SQL run first, in a world of its own the dry run's world is forked from (repeat it).
+        #[arg(long = "setup-sql", value_name = "SQL")]
+        setup_sql: Vec<String>,
+        /// Run this version of its code (default: the deployed one).
+        #[arg(long)]
+        version: Option<u32>,
+        /// Wait up to this many seconds for it to end.
+        #[arg(long, default_value_t = 120)]
+        wait: u64,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Run eval suites (`evals/*.toml`): each case is a trial of an agent function, its expectations checked.
+    /// Exits 1 when a case fails.
+    Eval {
+        /// Suite files, or folders of them.
+        #[arg(default_value = "evals")]
+        paths: Vec<PathBuf>,
+        /// Also write the outcomes as JUnit XML here, for CI.
+        #[arg(long)]
+        junit: Option<PathBuf>,
+        /// The longest one run of a case may take, in seconds.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Run a past run's job again as a trial (its changed rows put back as they were before it) and compare the two.
+    Replay {
+        /// The run to replay (a job's run).
+        run: String,
+        /// Run this version of the function (default: the deployed one).
+        #[arg(long)]
+        version: Option<u32>,
+        /// Columns left out of the comparison (repeat it, or comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        ignore: Vec<String>,
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
         #[command(flatten)]
         to: Target,
     },
@@ -229,6 +278,78 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Owner { email, role, to } => owner(&cli.config, email, role, to).await,
+        Command::Try { name, payload, setup_sql, version, wait, to } => {
+            let (url, key) = target(&cli.config, to)?;
+            let server = forkbase::evals::Server::new(&url, &key);
+            let payload: serde_json::Value = serde_json::from_str(&payload).map_err(|e| format!("--payload: {e}"))?;
+            let mut body = serde_json::json!({ "mode": "dry", "payload": payload });
+            if !setup_sql.is_empty() {
+                body["setup"] = serde_json::json!({ "sql": setup_sql });
+            }
+            if let Some(v) = version {
+                body["version"] = v.into();
+            }
+            let job = server.trial(&name, body, std::time::Duration::from_secs(wait)).await?;
+            let snap = server.snapshot(&job).await.unwrap_or(serde_json::Value::Null);
+            print_trial(&job, &snap);
+            Ok(if job["status"] == "succeeded" { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Command::Eval { paths, junit, timeout, to } => {
+            let suites = forkbase::evals::Suite::load(&paths)?;
+            let (url, key) = target(&cli.config, to)?;
+            let server = forkbase::evals::Server::new(&url, &key);
+            let outcomes = forkbase::evals::run(&server, &suites, std::time::Duration::from_secs(timeout), |o| {
+                let mark = if o.ok() { "pass" } else { "FAIL" };
+                println!("{mark}  {} / {}  ({}/{} runs, {:.1}s)", o.suite, o.case, o.passed, o.runs, o.seconds);
+                for f in &o.failures {
+                    println!("        {f}");
+                }
+            })
+            .await;
+            let failed = outcomes.iter().filter(|o| !o.ok()).count();
+            println!("\n{} case(s), {} passed, {failed} failed", outcomes.len(), outcomes.len() - failed);
+            if let Some(path) = junit {
+                std::fs::write(&path, forkbase::evals::junit(&outcomes)).map_err(|e| format!("{}: {e}", path.display()))?;
+                eprintln!("forkbase: wrote {}", path.display());
+            }
+            Ok(if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Command::Replay { run, version, ignore, timeout, to } => {
+            let (url, key) = target(&cli.config, to)?;
+            let server = forkbase::evals::Server::new(&url, &key);
+            let mut body = serde_json::json!({ "run": run });
+            if let Some(v) = version {
+                body["version"] = v.into();
+            }
+            let job = server.call(reqwest::Method::POST, "/jobs/v1/replay?wait=30", Some(body)).await?;
+            let job = server.wait(job, std::time::Duration::from_secs(timeout)).await?;
+            let snap = server.snapshot(&job).await.unwrap_or(serde_json::Value::Null);
+            print_trial(&job, &snap);
+            let Some(again) = job["run"].as_str() else { return Ok(ExitCode::FAILURE) };
+            let path = format!("/agents/v1/compare?a={run}&b={again}&ignore={}", ignore.join(","));
+            let cmp = server.call(reqwest::Method::GET, &path, None).await?;
+            if cmp["same"] == true {
+                println!("\nsame as {run}: the same rows, effects and verdict");
+                return Ok(ExitCode::SUCCESS);
+            }
+            println!("\ndiffers from {run}:");
+            for r in cmp["rows"].as_array().into_iter().flatten() {
+                println!("  {}  {}: was {}  now {}", r["key"].as_str().unwrap_or("?"), r["columns"], r["a"], r["b"]);
+            }
+            for k in cmp["only_a"].as_array().into_iter().flatten() {
+                println!("  {}  changed then, not now", k.as_str().unwrap_or("?"));
+            }
+            for k in cmp["only_b"].as_array().into_iter().flatten() {
+                println!("  {}  changed now, not then", k.as_str().unwrap_or("?"));
+            }
+            if cmp["effects"]["same"] != true {
+                println!("  effects: then {}  now {}", cmp["effects"]["a"], cmp["effects"]["b"]);
+            }
+            if cmp["would"]["a"]["decision"] != cmp["would"]["b"]["decision"] {
+                println!("  verdict: then {}  now {}", cmp["would"]["a"]["decision"], cmp["would"]["b"]["decision"]);
+            }
+            Ok(ExitCode::FAILURE)
+        }
         Command::Invoke { name, payload, wait, to } => {
             let (url, key) = target(&cli.config, to)?;
             let payload: serde_json::Value = serde_json::from_str(&payload).map_err(|e| format!("--payload: {e}"))?;
@@ -238,6 +359,42 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(if job["status"] == "failed" { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
     }
+}
+
+/// A trial's job and snapshot, for a person.
+fn print_trial(job: &serde_json::Value, snap: &serde_json::Value) {
+    println!("job {} {} (run {})", job["id"].as_str().unwrap_or("?"), job["status"].as_str().unwrap_or("?"), job["run"].as_str().unwrap_or("none"));
+    if let Some(e) = job["error"].as_str() {
+        println!("  error: {e}");
+    }
+    if snap.is_null() {
+        return;
+    }
+    let changes = snap["changes"].as_array().cloned().unwrap_or_default();
+    println!("  {} row(s) changed{}", snap["total"], if snap["truncated"] == true { " (only the first kept)" } else { "" });
+    for c in &changes {
+        let what = match (c["before"].is_null(), c["after"].is_null()) {
+            (true, _) => "insert",
+            (_, true) => "delete",
+            _ => "update",
+        };
+        println!("    {what} {}  {}", c["key"].as_str().unwrap_or("?"), if c["after"].is_null() { &c["before"] } else { &c["after"] });
+    }
+    for e in snap["effects"].as_array().into_iter().flatten() {
+        println!("  would send {}  {}", e["channel"].as_str().unwrap_or("?"), e["payload"]);
+    }
+    let w = &snap["would"];
+    match w["reasons"].as_str() {
+        Some(r) => println!("  its policy would {}: {r}", w["decision"].as_str().unwrap_or("?")),
+        None => println!("  its policy would {}", w["decision"].as_str().unwrap_or("?")),
+    }
+    for c in snap["checks"].as_array().into_iter().flatten() {
+        match c["error"].as_str() {
+            Some(e) => println!("  check {}: error: {e}", c["name"].as_str().unwrap_or("?")),
+            None => println!("  check {}: {}", c["name"].as_str().unwrap_or("?"), c["rows"]),
+        }
+    }
+    println!("  nothing was merged or sent");
 }
 
 /// The server's URL and the service key, from the flags, else the configuration and the data folder.

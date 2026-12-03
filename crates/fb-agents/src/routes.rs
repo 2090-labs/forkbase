@@ -19,6 +19,8 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/runs/{{id}}/sql"), post(run_sql))
         .route(&format!("{p}/runs/{{id}}/changes"), get(changes))
         .route(&format!("{p}/runs/{{id}}/ledger"), get(ledger))
+        .route(&format!("{p}/runs/{{id}}/snapshot"), get(snapshot))
+        .route(&format!("{p}/compare"), get(compare))
         .route(&format!("{p}/runs/{{id}}/propose"), post(propose))
         .route(&format!("{p}/runs/{{id}}/approve"), post(approve))
         .route(&format!("{p}/runs/{{id}}/reject"), post(reject))
@@ -126,7 +128,24 @@ async fn list_runs(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMa
 async fn get_run(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
     let who = a.who(&h).await?;
     let r = a.run_for(&who, &id).await?;
-    ok(a.show(&r))
+    let mut v = a.show(&r);
+    v["mode"] = json!(a.trial(&r.id).await?.map_or("live".to_string(), |t| t.mode));
+    ok(v)
+}
+
+/// `GET /runs/:id/snapshot`: what the run changed (rows with before and after, effects, and for a trial the
+/// policy's verdict and its checks), kept when it was proposed.
+async fn snapshot(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.snapshot(&who, &id).await?)
+}
+
+/// `GET /compare?a=<run>&b=<run>&ignore=col,table.col`: two runs' snapshots, row by row.
+async fn compare(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
+    let who = a.who(&h).await?;
+    let (Some(x), Some(y)) = (q.get("a"), q.get("b")) else { return Err(Fail::bad("a and b: two run ids")) };
+    let ignore: Vec<String> = q.get("ignore").map(|i| i.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+    ok(a.compare_runs(&who, x, y, &ignore).await?)
 }
 
 async fn run_sql(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {

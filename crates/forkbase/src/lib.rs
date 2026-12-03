@@ -9,6 +9,7 @@
 //!
 //! `Running::stop` takes it down in the other order.
 
+pub mod evals;
 pub mod http;
 pub mod mcp;
 pub mod oauth;

@@ -165,6 +165,7 @@ impl Agents {
             })?,
         };
         let act_as = self.act_as(who, &req["act_as"]).await?;
+        let trial = crate::trials::TrialSpec::parse(req)?;
         let epoch = match self.ws() {
             Some(ws) => Some(ws.ensure(self).await?),
             None => None,
@@ -175,11 +176,12 @@ impl Agents {
         let world = format!("world_{}", &id["run_".len()..]);
         let mut spec = json!({
             "name": id,
-            "can": CAN,
+            "can": if trial.is_some() { crate::trials::CAN.to_vec() } else { CAN.to_vec() },
             "policy": policy,
             "valid_for": ttl * 1000,
             "world_ttl": (ttl + self.cfg().hold_ttl_s) * 1000,
-            "max_worlds": 1,
+            // a trial's setup world, and its own world forked from it
+            "max_worlds": if trial.is_some() { 2 } else { 1 },
         });
         if let Some(a) = &act_as {
             spec["pg_role"] = a["role"].clone();
@@ -189,9 +191,17 @@ impl Agents {
         let engine_token = made["token"].as_str().unwrap_or_default().to_string();
         let intent = req["intent"].as_str().filter(|s| !s.is_empty()).map(String::from);
         let fork_meta = json!({ "run": id, "intent": intent, "agent": agent.as_ref().map(|a| a.name.clone()) });
-        if let Err(e) = self.engine().op("fork", json!({ "name": world, "meta": fork_meta }), Some(&engine_token)).await {
+        let mut setup_world = None;
+        let forked = match &trial {
+            None => self.engine().op("fork", json!({ "name": world, "meta": fork_meta }), Some(&engine_token)).await.map(|_| ()).map_err(Fail::from),
+            Some(t) => self.trial_worlds(t, &world, &engine_token, &fork_meta).await.map(|s| setup_world = s),
+        };
+        if let Err(e) = forked {
+            for w in [Some(world.clone()), Some(format!("setup_{}", &world["world_".len()..]))].into_iter().flatten() {
+                let _ = self.engine().op("discard", json!({ "branch": w }), None).await;
+            }
             let _ = self.engine().op("drop_agent", json!({ "name": id }), None).await;
-            return Err(e.into());
+            return Err(e);
         }
         let token = fb_core::token("fbr_");
         let now = now_ms();
@@ -218,10 +228,14 @@ impl Agents {
             ],
         )
         .await?;
+        if let Some(t) = &trial {
+            self.keep_trial(&id, t, setup_world.as_deref()).await?;
+        }
         self.emit("run.created", Some(&id), json!({ "run": id, "agent": agent.as_ref().map(|a| a.name.clone()), "intent": intent, "policy": policy }))
             .await;
         let run = self.run(&id).await?;
         let mut out = self.show(&run);
+        out["mode"] = json!(trial.as_ref().map_or("live", |t| t.mode.as_str()));
         out["token"] = token.into();
         out["database_url"] =
             format!("postgres://{id}:{engine_token}@{}/{world}?sslmode=require", self.pg_host()).into();
@@ -284,7 +298,17 @@ impl Agents {
             }
             Who::Run(id) => c.query(&format!("select {COLUMNS} from agents.runs where id = $1"), &[id]).await?,
         };
-        Ok(json!({ "runs": rows.iter().map(|r| self.show(&row(r))).collect::<Vec<_>>() }))
+        let runs: Vec<Run> = rows.iter().map(row).collect();
+        let modes = self.modes(&runs.iter().map(|r| r.id.clone()).collect::<Vec<_>>()).await?;
+        let list: Vec<Value> = runs
+            .iter()
+            .map(|r| {
+                let mut v = self.show(r);
+                v["mode"] = json!(modes.get(&r.id).map_or("live", String::as_str));
+                v
+            })
+            .collect();
+        Ok(json!({ "runs": list }))
     }
 
     /// `POST /runs/:id/sql`: SQL in the run's world, as its engine agent.
@@ -312,7 +336,14 @@ impl Agents {
     pub async fn changes(&self, who: &Who, id: &str, limit: u64, view: Option<&str>) -> Res<Value> {
         let run = self.run_for(who, id).await?;
         if !matches!(run.status.as_str(), status::OPEN | status::HELD) {
-            return Ok(json!({ "status": run.status, "changes": [], "outcome": run.outcome }));
+            // an ended run's world is gone: its snapshot, if one was kept, shows what it changed
+            let snap = self.snapshot(who, id).await.ok();
+            return Ok(json!({
+                "status": run.status, "outcome": run.outcome, "from_snapshot": snap.is_some(),
+                "changes": snap.as_ref().map_or(json!([]), |s| s["changes"].clone()),
+                "effects": snap.as_ref().map(|s| s["effects"].clone()),
+                "truncated": snap.as_ref().map(|s| s["truncated"].clone()),
+            }));
         }
         match view {
             Some("sql") => {
@@ -338,10 +369,15 @@ impl Agents {
         if run.status != status::OPEN {
             return Err(Fail::conflict("not_open", format!("run {id} is {}", run.status)));
         }
+        if let Some(trial) = self.trial(id).await? {
+            return self.finish_trial(who, &run, &trial).await;
+        }
         let token = self.engine_token(&run)?;
         if !self.set_status(id, &[status::OPEN], status::MERGING, None, None).await? {
             return Err(Fail::conflict("not_open", format!("run {id} is being decided by another request")));
         }
+        // what it changes, kept past the merge (and for a replay)
+        self.snapshot_live(&run).await;
         let policy = run.policy.clone().unwrap_or_else(|| self.cfg().default_policy.clone());
         self.observe().record(
             id,
@@ -508,9 +544,15 @@ impl Agents {
         Ok(json!({ "status": status::DISCARDED }))
     }
 
-    async fn end_world(&self, run: &Run) {
+    pub(crate) async fn end_world(&self, run: &Run) {
         if let Err(e) = self.engine().op("discard", json!({ "branch": run.world }), None).await {
             tracing::debug!(run = %run.id, "discarding the run's world: {}", e.message);
+        }
+        if let Ok(Some(t)) = self.trial(&run.id).await
+            && let Some(setup) = t.setup_world
+            && let Err(e) = self.engine().op("discard", json!({ "branch": setup }), None).await
+        {
+            tracing::debug!(run = %run.id, "discarding the trial's setup world: {}", e.message);
         }
         self.drop_engine_agent(run).await;
     }
@@ -567,6 +609,9 @@ impl Agents {
             .await?;
         drop(c);
         let mut n = self.recover_merging().await?;
+        if let Err(e) = self.sweep_snapshots().await {
+            tracing::debug!("deleting old snapshots: {}", e.message);
+        }
         for r in rows.iter().map(row) {
             if self.set_status(&r.id, &[status::OPEN, status::HELD], status::EXPIRED, None, Some("time")).await? {
                 self.end_world(&r).await;
@@ -595,6 +640,11 @@ impl Agents {
                 Ok(_) => {
                     let back = if r.outcome.is_some() { status::HELD } else { status::OPEN };
                     self.set_status(&r.id, &[status::MERGING], back, None, None).await?;
+                }
+                Err(e) if e.status == 404 && self.is_trial(&r.id).await => {
+                    // a trial never merges: its world went with its end
+                    self.set_status(&r.id, &[status::MERGING], status::DISCARDED, None, Some("trial")).await?;
+                    self.drop_engine_agent(&r).await;
                 }
                 Err(e) if e.status == 404 => {
                     let mut outcome = r.outcome.clone().unwrap_or_else(|| json!({}));

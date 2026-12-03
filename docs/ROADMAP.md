@@ -15,6 +15,7 @@ the `forkbase` schema, token prefixes `fb*_`, SDK packages) with no aliases, sin
 | M6 | Agent runtime and jobs: deploy TypeScript and Python agents, limits, a step journal and retries, cron, delayed jobs, triggers (adds the dashboard's jobs pages) | done |
 | M7 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | done |
 | M8 | Observability (run ledger, OpenTelemetry), docs, signed releases (`--profile dist`) and image, example app | done |
+| M9 | Dry runs, evals and replay: a run's `mode`; trials that can't merge, send or trigger; snapshots of every run; `forkbase try`, `eval`, `replay`; the Try tab; a trial worker pool ([evals](evals.md)) | done |
 
 ## Design notes
 

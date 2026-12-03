@@ -91,6 +91,13 @@ Always read the changes before proposing: it's what a person will review.
 | `POST /runs/{id}/reject` | service | `{"reason": "..."}`; nothing merges |
 | `POST /runs/{id}/undo` | service | put back what a merged run changed; `{"skip_changed": true}` leaves rows changed since |
 
+| `GET /runs/{id}/snapshot` | service, agent, run | what the run changed, kept when it was proposed: rows with before and after, effects, and for a trial the policy's verdict and its checks |
+| `GET /compare?a=&b=&ignore=` | service, agent | two runs' snapshots, row by row |
+
+A run started with `"mode": "dry"` (or `eval`, `replay`) is a **trial**: it can't merge, sends nothing and records no
+events; proposing it keeps its snapshot, asks its policy what it would decide and discards it. It may have `setup`
+and `checks`. See [Dry runs, evals and replay](evals.md).
+
 Undo refuses (409) a run that isn't `merged`, and in postgres mode a run that merged before the engine was attached
 again (`reattached`).
 

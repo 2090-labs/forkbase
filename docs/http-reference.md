@@ -91,6 +91,8 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | POST | `/runs/{id}/sql` | S, G, R |
 | GET | `/runs/{id}/changes?view=rows\|summary\|sql&limit=` | S, G, R |
 | GET | `/runs/{id}/ledger?after=&limit=&format=jsonl` | S, G, R |
+| GET | `/runs/{id}/snapshot` | S, G, R |
+| GET | `/compare?a=&b=&ignore=` | S, G |
 | POST | `/runs/{id}/propose`, `/runs/{id}/discard` | S, G, R |
 | POST | `/runs/{id}/approve`, `/runs/{id}/reject`, `/runs/{id}/undo` | S |
 | GET, POST | `/approvals/{token}` | — (a signed approval link) |
@@ -110,6 +112,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, PATCH, DELETE | `/functions/{name}` | S |
 | POST | `/functions/{name}/invoke?wait=` | S |
 | GET | `/jobs?function=&status=&before=&limit=` | S |
+| POST | `/replay?wait=` | S |
 | GET | `/jobs/{id}` | S |
 | POST | `/jobs/{id}/cancel`, `/jobs/{id}/retry` | S |
 | POST, GET | `/schedules` | S |
