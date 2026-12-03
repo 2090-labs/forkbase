@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.3 (2026-12-03)
+
+- **Installer**: refuses a project folder it can't use (a stray `\` or space, a name starting with `.` or `-`, your
+  home folder itself) and asks again, instead of setting the project up there. `--project` with such a folder stops
+  with the reason. Install from `https://forkbase.tech/install.sh`, which starts at once.
 - **MCP with your team role**: connect an MCP client (Claude Code, Cursor, Codex, claude.ai, ChatGPT) over OAuth "as
   me" and it works with your role: a viewer reads, an operator also decides agents' runs and jobs, an admin does
   everything, through every route of the HTTP API (`api_request`) and SQL (`execute_sql`, admins). Pick a lower role

@@ -216,11 +216,15 @@ setup_project() {
         def="$PWD/myapp"
         k=2
         while [ -e "$def" ] && [ ! -f "$def/forkbase.toml" ]; do def="$PWD/myapp-$k"; k=$((k + 1)); done
-        project=$(prompt "Project folder" "$(tilde "$def")")
+        while :; do
+            project=$(full_path "$(prompt "Project folder" "$(tilde "$def")")")
+            why=$(bad_folder "$project") || break
+            warn "$why"
+        done
+    else
+        project=$(full_path "$project")
+        why=$(bad_folder "$project") && fail "--project $(tilde "$project"): $why"
     fi
-    case "$project" in "~"/*) project="$HOME/${project#"~"/}" ;; "~") project=$HOME ;; /*) ;; *) project="$PWD/$project" ;; esac
-    while :; do case "$project" in "$PWD/./"*) project="$PWD/${project#"$PWD/./"}" ;; *) break ;; esac; done
-    project=${project%/}
 
     if [ -f "$project/forkbase.toml" ]; then
         step_ok "Folder" "$(tilde "$project") has a project already: using it as it is"
@@ -782,7 +786,7 @@ setup_ui() {
 now() { date +%s; }
 fsize() { if [ -f "$1" ]; then wc -c <"$1" | tr -d ' '; else echo 0; fi; }
 # shellcheck disable=SC2088 # a ~ to read, not to expand
-tilde() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf %s "$1" ;; esac; }
+tilde() { case "$1" in "$HOME") printf "~" ;; "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf %s "$1" ;; esac; }
 hbytes() { awk -v x="$1" 'BEGIN { if (x >= 1048576) printf "%.1f MB", x / 1048576; else if (x >= 1024) printf "%d KB", x / 1024; else printf "%d B", x }'; }
 rate() { [ "$2" -gt 0 ] && awk -v b="$1" -v s="$2" 'BEGIN { x = b / s; if (x >= 1048576) printf ", %.1f MB/s", x / 1048576; else printf ", %d KB/s", x / 1024 }'; return 0; }
 dur() { if [ "$1" -ge 60 ]; then printf '%dm %02ds' $(($1 / 60)) $(($1 % 60)); else printf '%ds' "$1"; fi; }
@@ -819,6 +823,28 @@ ask() {
     [Yy]*) return 0 ;;
     [Nn]*) return 1 ;;
     *) [ "$2" = y ] ;;
+    esac
+}
+
+# full_path <folder>: the folder as an absolute path, with ~ and a leading ./ expanded and no trailing /
+full_path() {
+    p=$1
+    case "$p" in "~"/*) p="$HOME/${p#"~"/}" ;; "~") p=$HOME ;; /*) ;; *) p="$PWD/$p" ;; esac
+    while :; do case "$p" in "$PWD/./"*) p="$PWD/${p#"$PWD/./"}" ;; *) break ;; esac; done
+    while :; do case "$p" in */) p=${p%/} ;; *) break ;; esac; done
+    printf '%s' "${p:-/}"
+}
+
+# bad_folder <absolute path>: why it can't hold a project (and success), or nothing (and failure) when it can. A
+# stray key at the folder prompt (a \ or a space) must not become the project's folder.
+bad_folder() {
+    case "$1" in
+    / | "$HOME") echo "pick a folder of its own, not $(tilde "$1")" ;;
+    *) name=${1##*/}
+       case "$name" in
+       [A-Za-z0-9]*) case "$name" in *[!A-Za-z0-9._\ -]*) ;; *) return 1 ;; esac ;;
+       esac
+       echo "\"$name\" isn't a usable folder name: use letters, digits, . _ - or spaces, starting with a letter or digit" ;;
     esac
 }
 
