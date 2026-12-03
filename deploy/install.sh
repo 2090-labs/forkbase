@@ -36,7 +36,7 @@ set -eu
 main() {
 REPO="2090-labs/forkbase"
 ENGINE_REPO="2090-labs/Chronos-DB"
-ENGINE_VERSION="v0.9.2" # the engine this release was tested with
+ENGINE_VERSION="v0.9.3" # the engine this release was tested with
 SIGNER_ACCOUNT="chronos-release@project-7a947b34-cb98-4716-8f2.iam.gserviceaccount.com" # the release builds' signer
 DOCS="https://forkbase.tech/docs/getting-started"
 VERSION="${FORKBASE_VERSION:-__VERSION__}" # filled in at release time; a copy from the repo installs latest

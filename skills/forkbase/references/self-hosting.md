@@ -70,7 +70,7 @@ signed tarballs instead, in a minute, for both architectures:
 
 ```bash
 docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=0.2.0 --build-arg ENGINE_VERSION=0.9.2 -t forkbase:0.2.0 .
+  --build-arg VERSION=0.2.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.2.0 .
 ```
 
 Python jobs need `python3` in the image: build `FROM` it, or run jobs on a server that has it (`jobs.enabled`).
