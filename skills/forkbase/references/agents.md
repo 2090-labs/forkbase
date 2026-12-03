@@ -161,7 +161,9 @@ max_age = "30m"
 
 A file's `[forkbase]` table holds rules Forkbase checks itself before the engine's: `[forkbase.actions]` lists where
 the `slack.post`, `email.send` and `http.request` actions a run queues may go, and `invalid_effects` says whether an
-invalid one holds the run ([gateway](gateway.md#actions-in-policies)).
+invalid one holds the run ([gateway](gateway.md#actions-in-policies)); `models`, `max_cost_usd`, `max_tokens`,
+`agent_daily_cost_usd`, `over_budget` and `require_run` limit the models a run calls through Forkbase and what they
+cost ([gateway](gateway.md#budgets-in-policies)).
 
 ### Policy rules
 

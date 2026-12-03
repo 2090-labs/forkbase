@@ -178,6 +178,7 @@ fn target_of(path: &str) -> Option<String> {
         "/rest/v1/",
         "/gateway/v1/connections/",
         "/gateway/v1/actions/",
+        "/gateway/v1/prices/",
     ] {
         if let Some(rest) = path.strip_prefix(base) {
             let t = rest.split('/').next().unwrap_or("");
@@ -712,6 +713,9 @@ mod tests {
         assert!(allowed(Role::Operator, &Method::POST, "/gateway/v1/actions/eff_1/dismiss").is_ok());
         assert!(allowed(Role::Operator, &Method::GET, "/gateway/v1/connections").is_err());
         assert!(allowed(Role::Operator, &Method::GET, "/gateway/v1/actions").is_ok());
+        assert!(allowed(Role::Viewer, &Method::GET, "/gateway/v1/prices").is_ok());
+        assert!(allowed(Role::Operator, &Method::PUT, "/gateway/v1/prices/gpt-5").is_err());
+        assert_eq!(target_of("/gateway/v1/prices/claude-haiku-5-5").as_deref(), Some("claude-haiku-5-5"));
     }
 
     #[test]

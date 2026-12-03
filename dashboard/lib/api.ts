@@ -226,7 +226,11 @@ export type Run = {
   expires_at: number;
   /** Before the merge: the actions it queued, checked; after: what Forkbase sent. */
   actions?: RunAction[];
+  /** What its model calls through /llm/v1 (and those it reported) used and cost. */
+  usage?: RunUsage;
 };
+
+export type RunUsage = { calls: number; input_tokens: number; output_tokens: number; cost_usd: number; unmetered: number; unpriced: number };
 
 export type RunAction = { id?: string; channel: string; summary: string | null; status?: string; attempts?: number; problem?: string | null; error?: string | null };
 

@@ -18,6 +18,8 @@ pub fn router(g: Gateway) -> Router {
         .route(&format!("{p}/connections/{{name}}/test"), post(test))
         .route(&format!("{p}/actions"), get(actions))
         .route(&format!("{p}/actions/{{id}}/{{what}}"), post(decide))
+        .route(&format!("{p}/prices"), get(prices))
+        .route(&format!("{p}/prices/{{model}}"), axum::routing::put(put_price).delete(delete_price))
         .with_state(g)
 }
 
@@ -113,4 +115,19 @@ async fn actions(State(g): State<Gateway>, h: HeaderMap, Query(q): Query<HashMap
 async fn decide(State(g): State<Gateway>, h: HeaderMap, Path((id, what)): Path<(String, String)>) -> Out {
     g.service(&h).await?;
     Ok(Json(g.decide_action(&id, &what).await?).into_response())
+}
+
+async fn prices(State(g): State<Gateway>, h: HeaderMap) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.list_prices().await?).into_response())
+}
+
+async fn put_price(State(g): State<Gateway>, h: HeaderMap, Path(model): Path<String>, b: axum::body::Bytes) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.put_price(&model, &body(&b)?).await?).into_response())
+}
+
+async fn delete_price(State(g): State<Gateway>, h: HeaderMap, Path(model): Path<String>) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.delete_price(&model).await?).into_response())
 }

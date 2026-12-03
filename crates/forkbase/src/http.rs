@@ -1,6 +1,6 @@
 //! The HTTP API's routes. M0 serves what an operator needs: `/` (what this is), `/health` (200 when the database,
 //! and in chronos mode the engine, answer; 503 otherwise) and `/metrics` (Prometheus text). Each later service mounts
-//! under its own prefix (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/jobs/v1`, `/gateway/v1`, `/mcp`), and the
+//! under its own prefix (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/jobs/v1`, `/gateway/v1`, `/llm/v1`, `/mcp`), and the
 //! dashboard at `/dashboard` with its API at `/platform/v1`.
 
 use crate::App;
@@ -47,6 +47,7 @@ async fn root(State(app): State<App>) -> Json<Value> {
         "agents": app.agents.as_ref().map(|_| fb_agents::PREFIX),
         "jobs": fb_jobs::PREFIX,
         "gateway": fb_gateway::PREFIX,
+        "llm": fb_gateway::LLM_PREFIX,
         "dashboard": crate::studio::PAGES,
     }))
 }

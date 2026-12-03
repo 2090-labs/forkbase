@@ -303,11 +303,70 @@ pub struct Rules {
     /// `invalid_effects = "hold"` (the default): an effect on a built-in channel whose payload isn't valid holds the
     /// run. `"allow"`: it merges, and the action fails when it is sent.
     pub hold_invalid: bool,
+    /// `models`: the models its runs may call through `/llm/v1`, as `connection/model` or a model's name (`*` for any
+    /// model, `connection/*` for any of a connection's). None: any.
+    pub models: Option<Vec<String>>,
+    /// `max_cost_usd`: what one run may spend on models.
+    pub max_cost_usd: Option<f64>,
+    /// `max_tokens`: the tokens (input and output) one run may use.
+    pub max_tokens: Option<i64>,
+    /// `agent_daily_cost_usd`: what an agent's runs (and its own token) may spend on models in a UTC day.
+    pub agent_daily_cost_usd: Option<f64>,
+    /// `over_budget`: what proposing a run that spent past `max_cost_usd` or `max_tokens` does: `hold` (the default),
+    /// `reject` or `allow`.
+    pub over_budget: OverBudget,
+    /// `require_run`: an agent's own token may not call models; only its runs may.
+    pub require_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverBudget {
+    Hold,
+    Reject,
+    Allow,
 }
 
 impl Default for Rules {
     fn default() -> Rules {
-        Rules { actions: None, hold_invalid: true }
+        Rules {
+            actions: None,
+            hold_invalid: true,
+            models: None,
+            max_cost_usd: None,
+            max_tokens: None,
+            agent_daily_cost_usd: None,
+            over_budget: OverBudget::Hold,
+            require_run: false,
+        }
+    }
+}
+
+/// A dollar amount from a rule: a number of 0 or more.
+fn dollars(key: &str, v: &toml::Value) -> Result<f64, String> {
+    let n = v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).ok_or_else(|| format!("forkbase.{key}: a number of dollars"))?;
+    if !(0.0..=1_000_000.0).contains(&n) {
+        return Err(format!("forkbase.{key}: from 0 to 1000000"));
+    }
+    Ok(n)
+}
+
+impl Rules {
+    /// Whether the policy lets its runs call `model` on `connection`.
+    pub fn allows_model(&self, connection: &str, model: &str) -> bool {
+        let Some(list) = &self.models else { return true };
+        list.iter().any(|p| {
+            p == "*"
+                || p == model
+                || match p.split_once('/') {
+                    Some((c, m)) => c == connection && (m == "*" || m == model),
+                    None => false,
+                }
+        })
+    }
+
+    /// Whether the policy sets a budget for models.
+    pub fn has_budget(&self) -> bool {
+        self.max_cost_usd.is_some() || self.max_tokens.is_some() || self.agent_daily_cost_usd.is_some()
     }
 }
 
@@ -357,7 +416,36 @@ impl Rules {
                         _ => return Err("forkbase.invalid_effects: \"hold\" or \"allow\"".into()),
                     }
                 }
-                other => return Err(format!("forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects)")),
+                "models" => {
+                    let list = v
+                        .as_array()
+                        .ok_or("forkbase.models: a list of models")?
+                        .iter()
+                        .map(|x| x.as_str().map(String::from).ok_or_else(|| "forkbase.models: a list of models".to_string()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    rules.models = Some(list);
+                }
+                "max_cost_usd" => rules.max_cost_usd = Some(dollars(k, v)?),
+                "agent_daily_cost_usd" => rules.agent_daily_cost_usd = Some(dollars(k, v)?),
+                "max_tokens" => {
+                    let n = v.as_integer().filter(|n| *n >= 0).ok_or("forkbase.max_tokens: a number of tokens, 0 or more")?;
+                    rules.max_tokens = Some(n);
+                }
+                "over_budget" => {
+                    rules.over_budget = match v.as_str() {
+                        Some("hold") => OverBudget::Hold,
+                        Some("reject") => OverBudget::Reject,
+                        Some("allow") => OverBudget::Allow,
+                        _ => return Err("forkbase.over_budget: \"hold\", \"reject\" or \"allow\"".into()),
+                    }
+                }
+                "require_run" => rules.require_run = v.as_bool().ok_or("forkbase.require_run: true or false")?,
+                other => {
+                    return Err(format!(
+                        "forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects, models, max_cost_usd, \
+                         max_tokens, agent_daily_cost_usd, over_budget, require_run)"
+                    ))
+                }
             }
         }
         Ok(rules)
@@ -491,5 +579,26 @@ mod tests {
         assert_eq!(d.len(), 2);
         assert_eq!(d[0]["summary"], "post to #claims: hi");
         assert!(d[0]["problem"].is_null() && d[1]["problem"].is_string());
+    }
+
+    #[test]
+    fn model_rules_parse() {
+        let r = Rules::parse(
+            "[forkbase]\nmodels = [\"anthropic/claude-haiku-5-5\", \"local/*\", \"gpt-5\"]\nmax_cost_usd = 2\nmax_tokens = 50000\nagent_daily_cost_usd = 0.5\nover_budget = \"reject\"\nrequire_run = true\n",
+        )
+        .unwrap();
+        assert_eq!(r.max_cost_usd, Some(2.0));
+        assert_eq!(r.max_tokens, Some(50000));
+        assert_eq!(r.agent_daily_cost_usd, Some(0.5));
+        assert_eq!(r.over_budget, OverBudget::Reject);
+        assert!(r.require_run && r.has_budget());
+        assert!(r.allows_model("anthropic", "claude-haiku-5-5"));
+        assert!(!r.allows_model("anthropic", "claude-opus-5-5"));
+        assert!(r.allows_model("local", "llama"));
+        assert!(r.allows_model("openai", "gpt-5"));
+        assert!(Rules::default().allows_model("x", "y"));
+        assert!(Rules::parse("[forkbase]\nmax_cost_usd = -1\n").is_err());
+        assert!(Rules::parse("[forkbase]\nover_budget = \"maybe\"\n").is_err());
+        assert!(Rules::parse("[forkbase]\nmax_tokens = 1.5\n").is_err());
     }
 }

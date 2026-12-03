@@ -13,6 +13,13 @@
   `[forkbase.actions]` lists where they may go, and anything else holds the run for a person. `gateway.actions`
   (auto, on, off) leaves effects to your own webhook consumer when it hears them. The Connections and Actions pages
   in the dashboard ([gateway](docs/gateway.md)).
+- **Model gateway**: agents call Anthropic (`/llm/v1/messages`), OpenAI or an OpenAI-compatible server
+  (`/llm/v1/chat/completions`) through Forkbase with their run's token; the provider's key stays in a connection.
+  Streams pass through as sent. A policy's `models`, `max_cost_usd`, `max_tokens` and `agent_daily_cost_usd` are
+  checked before each call (402 when spent), a token budget lowers the call's `max_tokens`, and a run over budget
+  is held or rejected at propose (`over_budget`). Each call's tokens and cost land on the run, the overview, the
+  ledger, OpenTelemetry (`chat <model>` spans) and `/metrics`; a price table with Anthropic's prices, editable on
+  the new Models page; evals' `max_cost_usd` and `max_tokens` ([gateway](docs/gateway.md#models)).
 
 ## 0.2.3 (2026-12-03)
 
