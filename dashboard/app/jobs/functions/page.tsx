@@ -80,7 +80,7 @@ export default function Functions() {
                         <div className="t mono">{f.name} {f.disabled && <Pill>disabled</Pill>}</div>
                         <div className="sub"><span className="mono">{f.entry}</span> · v{f.version} · {f.timeout_s} s · {f.memory_mb} MB · {f.max_attempts} {f.max_attempts === 1 ? "attempt" : "attempts"}</div>
                       </td>
-                      <td><Pill>{f.runtime === "node" ? "Node.js" : "Python"}</Pill></td>
+                      <td><Pill>{runtimeLabel(f.runtime)}</Pill></td>
                       <td className="mono muted">{f.agent ?? "—"}</td>
                       <td className="right num">
                         <span className="muted">{num(c.succeeded ?? 0)} ok</span>
@@ -124,7 +124,7 @@ function Deploy({ open, onClose, onDone, runtimes, from }: { open: boolean; onCl
     if (!open) return;
     setErr(null);
     if (from) {
-      setRuntime(from.runtime);
+      if (from.runtime !== "agent") setRuntime(from.runtime);
       setName(from.name);
       setEntry(from.entry);
       setCode(from.files?.[from.entry] ?? "");
@@ -320,7 +320,7 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
         onClose={onClose}
         wide
         title={f ? f.name : name ?? "Function"}
-        head={f && <><Pill>{f.runtime === "node" ? "Node.js" : "Python"}</Pill><Pill>v{f.version}</Pill>{f.disabled && <Pill tone="held">disabled</Pill>}</>}
+        head={f && <><Pill>{runtimeLabel(f.runtime)}</Pill><Pill>v{f.version}</Pill>{f.disabled && <Pill tone="held">disabled</Pill>}</>}
         foot={
           f && (
             <>
@@ -328,7 +328,11 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
               <span className="sp" />
               <Btn kind="danger" onClick={() => void remove()}>Delete</Btn>
               <Btn onClick={() => void toggle()}>{f.disabled ? "Enable" : "Disable"}</Btn>
-              <Btn icon="upload" onClick={() => setRedeploy(true)}>Deploy again</Btn>
+              {f.runtime === "agent" ? (
+                <Link className="btn" href="/agents/declared/">Edit the agent</Link>
+              ) : (
+                <Btn icon="upload" onClick={() => setRedeploy(true)}>Deploy again</Btn>
+              )}
             </>
           )
         }
@@ -336,7 +340,7 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
         <Failed error={fn.error} what="the function" />
         {f && (
           <>
-            {rt.data && !rt.data[f.runtime] && <Callout tone="info" title={`${f.runtime === "node" ? "Node.js" : "Python"} isn't installed on this server`}>Its jobs wait for a server that has it.</Callout>}
+            {rt.data && f.runtime !== "agent" && !rt.data[f.runtime] && <Callout tone="info" title={`${f.runtime === "node" ? "Node.js" : "Python"} isn't installed on this server`}>Its jobs wait for a server that has it.</Callout>}
             <Tabs small label="Function" value={tab} onChange={setTab} tabs={[{ id: "code", label: "Code" }, { id: "run", label: "Run" }, ...(f.agent ? [{ id: "try" as const, label: "Try" }] : []), { id: "settings", label: "Settings" }]} />
             {tab === "code" && (
               <div className="stack">
@@ -537,4 +541,9 @@ function TryPanel({ fn, onJob }: { fn: Fn; onJob: (id: string) => void }) {
       )}
     </div>
   );
+}
+
+/** How a runtime is shown: a declared agent's is Forkbase's own loop. */
+function runtimeLabel(r: Fn["runtime"]) {
+  return r === "node" ? "Node.js" : r === "python" ? "Python" : "Declared agent";
 }

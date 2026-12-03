@@ -803,6 +803,7 @@ dependencies = [
  "fb-gateway",
  "fb-realtime",
  "libc",
+ "reqwest",
  "serde_json",
  "tokio",
  "tokio-postgres",

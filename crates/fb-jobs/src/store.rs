@@ -71,6 +71,8 @@ pub fn runtime_of(file: &str) -> Option<&'static str> {
     match ext {
         "js" | "mjs" | "cjs" | "ts" | "mts" => Some("node"),
         "py" => Some("python"),
+        // a declared agent: its file, run by Forkbase's own loop
+        "md" => Some("agent"),
         _ => None,
     }
 }
@@ -230,7 +232,7 @@ impl Jobs {
                 entry = if fs.len() == 1 {
                     fs.keys().next().cloned()
                 } else {
-                    ["index.ts", "index.mjs", "index.js", "main.py", "main.ts"].iter().find(|e| fs.contains_key(**e)).map(|e| e.to_string())
+                    ["index.ts", "index.mjs", "index.js", "main.py", "main.ts", crate::agent::def::FILE].iter().find(|e| fs.contains_key(**e)).map(|e| e.to_string())
                 };
             }
             let e = entry.clone().ok_or_else(|| Fail::bad("entry: which file is run (index.ts, main.py, ...)"))?;
@@ -246,7 +248,24 @@ impl Jobs {
         if files.is_none() && existing.as_ref().is_some_and(|f| f.entry != entry) {
             return Err(Fail::bad("entry changes with a deploy of files"));
         }
-        let runtime = runtime_of(&entry).ok_or_else(|| Fail::bad(format!("entry {entry}: .ts, .mts, .js, .mjs, .cjs or .py")))?;
+        let runtime = runtime_of(&entry).ok_or_else(|| Fail::bad(format!("entry {entry}: .ts, .mts, .js, .mjs, .cjs, .py or .md (a declared agent)")))?;
+        if runtime == "agent" && entry != crate::agent::def::FILE {
+            return Err(Fail::bad(format!("a declared agent's file is deployed as {}, not {entry}", crate::agent::def::FILE)));
+        }
+        // a declared agent's file says its identity, policy, limits and triggers
+        let declared = match (&files, runtime) {
+            (Some(fs), "agent") => {
+                let text = fs.get(&entry).and_then(Value::as_str).unwrap_or_default();
+                let d = crate::agent::def::parse(text, fs).map_err(|e| Fail::bad(format!("{entry}: {e}")))?;
+                if d.name != name {
+                    return Err(Fail::bad(format!("{entry} names the agent {}, deployed as {name}: deploy it as {}", d.name, d.name)));
+                }
+                let agents = self.agents().ok_or_else(|| Fail::bad("declared agents run in worlds; agents are off on this server"))?;
+                agents.ensure_agent(&d.agent, d.policy.as_deref()).await?;
+                Some(d)
+            }
+            _ => None,
+        };
         if let Some(r) = req["runtime"].as_str()
             && r != runtime
         {
@@ -260,16 +279,28 @@ impl Jobs {
             }
         };
         let ex = existing.as_ref();
-        let timeout_s = num("timeout_s", ex.map(|f| f.timeout_s), cfg.timeout_s, 1, cfg.max_timeout_s)?;
+        let mut timeout_s = num("timeout_s", ex.map(|f| f.timeout_s), cfg.timeout_s, 1, cfg.max_timeout_s)?;
+        if let Some(t) = declared.as_ref().and_then(|d| d.timeout_s) {
+            if t > cfg.max_timeout_s {
+                return Err(Fail::bad(format!("limits.timeout_s: at most {} on this server", cfg.max_timeout_s)));
+            }
+            timeout_s = t as i32;
+        }
         let memory_mb = num("memory_mb", ex.map(|f| f.memory_mb), cfg.memory_mb, 64, cfg.max_memory_mb)?;
         let max_attempts = num("max_attempts", ex.map(|f| f.max_attempts), cfg.max_attempts as u64, 1, 100)?;
         let concurrency = num("concurrency", ex.map(|f| f.concurrency), 0, 0, 1000)?;
-        let agent = match &req["agent"] {
+        let agent = match (&req["agent"], &declared) {
+            (_, Some(d)) => Some(d.agent.clone()),
+            (v, None) => match v {
             Value::Null => ex.and_then(|f| f.agent.clone()),
             Value::String(s) if s.is_empty() => None,
             Value::String(s) => Some(s.clone()),
             _ => return Err(Fail::bad("agent: an agent's name, or \"\" for none")),
+            },
         };
+        if runtime == "agent" && agent.is_none() {
+            return Err(Fail::bad("a declared agent runs as its agent: deploy its file again"));
+        }
         if let Some(a) = &agent {
             if self.agents().is_none() {
                 return Err(Fail::bad("agent: agents are off on this server (no chronos engine)"));
@@ -280,6 +311,8 @@ impl Jobs {
             }
         }
         let propose = match &req["propose"] {
+            // a declared agent's changes are always proposed: that is what its policy and reviewers see
+            _ if runtime == "agent" => true,
             Value::Null => ex.map(|f| f.propose).unwrap_or(true),
             Value::Bool(b) => *b,
             _ => return Err(Fail::bad("propose: true or false")),
@@ -371,10 +404,16 @@ impl Jobs {
         if let Some(names) = &connections {
             self.connections().bind(name, names).await?;
         }
+        if let Some(d) = &declared {
+            self.sync_declared(name, d).await?;
+        }
         let f = self.function(name).await?;
         let mut out = self.show_function(&f);
         out["connections"] = json!(self.connections().bindings(name).await?);
-        if self.runtime(&f.runtime).is_none() {
+        if let Some(d) = &declared {
+            out["declared"] = d.summary();
+        }
+        if f.runtime != "agent" && self.runtime(&f.runtime).is_none() {
             out["warning"] = json!(format!("{} is not installed on this server: its jobs wait for one that has it", f.runtime));
         }
         Ok((made, out))
@@ -399,6 +438,65 @@ impl Jobs {
         c.execute("delete from gateway.bindings where function_name = $1", &[&f.name]).await?;
         self.load_triggers().await?;
         Ok(json!({ "name": name, "deleted": true }))
+    }
+
+    /// A declared agent's triggers and schedules: the ones its file lists, in place of the ones it had.
+    async fn sync_declared(&self, name: &str, d: &crate::agent::def::Def) -> Res<()> {
+        let f = self.function(name).await?;
+        let c = self.db().conn().await?;
+        c.execute("delete from jobs.triggers where function_id = $1", &[&f.id]).await?;
+        c.execute("delete from jobs.schedules where function_id = $1", &[&f.id]).await?;
+        drop(c);
+        use crate::agent::def::Trigger;
+        for t in &d.triggers {
+            match t {
+                Trigger::Table { table, ops } => {
+                    self.create_trigger(&json!({ "function": name, "table": table, "ops": ops })).await?;
+                }
+                Trigger::Event(e) => {
+                    self.create_trigger(&json!({ "function": name, "event": e })).await?;
+                }
+                Trigger::Cron { cron, payload } => {
+                    self.create_schedule(&json!({ "function": name, "cron": cron, "payload": payload })).await?;
+                }
+            }
+        }
+        self.load_triggers().await?;
+        Ok(())
+    }
+
+    /// Queues a job of `f` a declared agent's job `parent` calls as a tool: it runs in the parent's world, once,
+    /// and its key (`dedupe`) makes the same call give the same job back.
+    pub(crate) async fn enqueue_child(&self, parent: &str, f: &Function, payload: &Value, dedupe: &str) -> Res<Value> {
+        let text = payload.to_string();
+        if text.len() > MAX_JSON {
+            return Err(Fail::bad(format!("payload: at most {} KB of JSON", MAX_JSON / 1024)));
+        }
+        let id = fb_core::id("job_");
+        let now = now_ms();
+        let c = self.db().conn().await?;
+        let made = c
+            .execute(
+                "insert into jobs.jobs (id, function_id, function, version, status, payload, max_attempts, run_at, source, \
+                 depth, dedupe, created_at, updated_at, parent_job, agent_run, world) \
+                 select $1, $2, $3, $4, 'queued', $5, 1, $6, 'agent', p.depth + 1, $7, $6, $6, p.id, p.agent_run, p.world \
+                 from jobs.jobs p where p.id = $8",
+                &[&id, &f.id, &f.name, &f.version, &text, &now, &dedupe, &parent],
+            )
+            .await;
+        let id = match made {
+            Ok(1) => {
+                self.wake();
+                id
+            }
+            Ok(_) => return Err(Fail::not_found(format!("no job {parent}"))),
+            Err(e) if e.as_db_error().map(|d| d.code().code()) == Some("23505") => {
+                let rows = c.query("select id from jobs.jobs where dedupe = $1", &[&dedupe]).await?;
+                rows.first().map(|r| r.get::<_, String>(0)).ok_or_else(|| Fail::internal("a job's key collided but no job holds it"))?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        self.job(&id).await
     }
 
     /// Queues a job of `f`. With `dedupe` (an idempotency key) a second call gives the first job back. Returns (made,

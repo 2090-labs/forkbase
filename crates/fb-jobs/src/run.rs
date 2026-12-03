@@ -50,10 +50,12 @@ impl Tail {
 
 /// How an attempt ended.
 #[derive(Debug)]
-enum Ended {
+pub(crate) enum Ended {
     Ok(Value),
     Sleep(i64),
     Failed { error: String, timed_out: bool },
+    /// Failed, and trying again would fail the same way (a declared agent past its limits): no more attempts.
+    Fatal(String),
     Canceled,
 }
 
@@ -78,7 +80,11 @@ impl Jobs {
         if self.inner.slots.available_permits() == 0 && self.inner.trial_slots.available_permits() == 0 {
             return Ok(0);
         }
-        let runtimes: Vec<&str> = ["node", "python"].into_iter().filter(|r| self.runtime(r).is_some()).collect();
+        // declared agents run in this process: any server with agents runs them
+        let runtimes: Vec<&str> = ["node", "python", "agent"]
+            .into_iter()
+            .filter(|r| if *r == "agent" { self.agents().is_some() } else { self.runtime(r).is_some() })
+            .collect();
         if runtimes.is_empty() {
             return Ok(0);
         }
@@ -215,7 +221,7 @@ impl Jobs {
         let c = self.db().conn().await?;
         let rows = c
             .query(
-                "select function_id, version, payload, max_attempts, agent_run, world, depth, function from jobs.jobs where id = $1",
+                "select function_id, version, payload, max_attempts, agent_run, world, depth, function, parent_job from jobs.jobs where id = $1",
                 &[&id],
             )
             .await?;
@@ -223,6 +229,7 @@ impl Jobs {
         let r = rows.first().ok_or_else(|| Fail::not_found(format!("no job {id}")))?;
         let (fid, version, payload, max_attempts): (String, i32, String, i32) = (r.get(0), r.get(1), r.get(2), r.get(3));
         let (agent_run, world, depth, fname): (Option<String>, Option<String>, i32, String) = (r.get(4), r.get(5), r.get(6), r.get(7));
+        let parent: Option<String> = r.get(8);
         let f = self.function_by_id(&fid).await?.ok_or_else(|| Fail::conflict("gone", format!("function {fname} was deleted")))?;
         let (files, entry, _) = self.files(&f, Some(version)).await?;
         // the version's entry decides the runtime: a job keeps the code, and the language, it was started with
@@ -231,22 +238,34 @@ impl Jobs {
             f.runtime = rt.to_string();
         }
         let trial = self.trial_of(id).await?;
-        let world = self.world_for(id, &f, agent_run, world, trial.as_ref()).await?;
-        let dir = self.inner.work.join(format!("{id}-{n}"));
-        let started = std::time::Instant::now();
-        let (ended, exit, logs) = match self.prepare(&dir, &f, &files, &entry) {
-            Ok(entry_path) => {
-                let mode = trial.as_ref().and_then(|t| t["mode"].as_str()).unwrap_or("live");
-                self.spawn(id, n, token, &f, &dir, &entry_path, &payload, world.as_ref(), mode).await?
-            }
-            Err(e) => (Ended::Failed { error: format!("preparing its folder: {e}"), timed_out: false }, None, String::new()),
+        if f.runtime == "agent" && parent.is_none() && agent_run.is_none() {
+            self.prepare_declared(&files).await;
+        }
+        let world = match &parent {
+            // a job a declared agent called as a tool works in that agent's world, or not at all
+            Some(p) => Some(self.parent_world(p, agent_run, world).await?),
+            None => self.world_for(id, &f, agent_run, world, trial.as_ref()).await?,
         };
-        let _ = std::fs::remove_dir_all(&dir);
+        let started = std::time::Instant::now();
+        let mode = trial.as_ref().and_then(|t| t["mode"].as_str()).unwrap_or("live");
+        let (ended, exit, logs) = if f.runtime == "agent" {
+            let (ended, logs) = self.run_declared(id, n, &f, &files, &payload, world.as_ref(), mode).await;
+            (ended, None, logs)
+        } else {
+            let dir = self.inner.work.join(format!("{id}-{n}"));
+            let out = match self.prepare(&dir, &f, &files, &entry) {
+                Ok(entry_path) => self.spawn(id, n, token, &f, &dir, &entry_path, &payload, world.as_ref(), mode).await?,
+                Err(e) => (Ended::Failed { error: format!("preparing its folder: {e}"), timed_out: false }, None, String::new()),
+            };
+            let _ = std::fs::remove_dir_all(&dir);
+            out
+        };
         tracing::debug!(job = %id, attempt = n, ms = started.elapsed().as_millis() as u64, ?ended, "jobs: attempt ended");
         match ended {
             Ended::Ok(result) => {
                 // a trial always ends by proposing: that is what keeps its snapshot and asks its policy, never a merge
-                let merge = match (&world, f.propose || trial.is_some()) {
+                // a job called by a declared agent leaves its changes in the agent's world: the agent proposes them
+                let merge = match (&world, parent.is_none() && (f.propose || trial.is_some())) {
                     (Some(w), true) => {
                         // an error (the engine or database away) is tried again for a while before the job fails
                         let mut m = self.propose_world(w).await;
@@ -301,6 +320,7 @@ impl Jobs {
                 .await?;
                 self.end_world(id, "canceled").await;
             }
+            Ended::Fatal(error) => self.finish_failed(id, n, &error, exit, Some(&logs)).await,
             Ended::Failed { error, timed_out } => {
                 let status = if timed_out { "timed_out" } else { "failed" };
                 self.end_attempt(id, n, status, Some(&error), exit, &logs).await;
@@ -359,6 +379,22 @@ impl Jobs {
         Ok(Some(w))
     }
 
+    /// The world of a declared agent's job, for a job it called as a tool: the one the parent works in, while it is
+    /// open.
+    async fn parent_world(&self, parent: &str, run: Option<String>, sealed: Option<String>) -> Res<Value> {
+        let agents = self.agents().ok_or_else(|| Fail::conflict("gone", "agents are off on this server"))?;
+        let (Some(run), Some(sealed)) = (run, sealed) else {
+            return Err(Fail::conflict("gone", format!("job {parent}, which called it, has no world")));
+        };
+        if agents.run_status(&run).await.ok().as_deref() != Some("open") {
+            return Err(Fail::conflict("gone", format!("the world of job {parent}, which called it, has ended")));
+        }
+        self.sealer()
+            .open(&sealed)
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .ok_or_else(|| Fail::conflict("gone", "its world's details can't be read"))
+    }
+
     /// Proposes a world's changes: `{"status": "merged" | "held" | "conflict" | "error", ...}`.
     async fn propose_world(&self, w: &Value) -> Value {
         let Some(agents) = self.agents() else { return json!({ "status": "error", "message": "agents are off" }) };
@@ -412,7 +448,11 @@ impl Jobs {
     pub(crate) async fn end_world(&self, id: &str, why: &str) {
         let Some(agents) = self.agents() else { return };
         let Ok(c) = self.db().conn().await else { return };
-        let Ok(rows) = c.query("select agent_run from jobs.jobs where id = $1", &[&id]).await else { return };
+        let Ok(rows) = c.query("select agent_run, parent_job from jobs.jobs where id = $1", &[&id]).await else { return };
+        // a job a declared agent called works in that agent's world, which isn't its to end
+        if rows.first().and_then(|r| r.get::<_, Option<String>>(1)).is_some() {
+            return;
+        }
         let Some(run) = rows.first().and_then(|r| r.get::<_, Option<String>>(0)) else { return };
         if agents.run_status(&run).await.ok().as_deref() == Some("open")
             && let Err(e) = agents.discard_run(&run).await

@@ -129,6 +129,86 @@ and `checks`. See [Dry runs, evals and replay](evals.md).
 Undo refuses (409) a run that isn't `merged`, and in postgres mode a run that merged before the engine was attached
 again (`reattached`).
 
+## Declared agents
+
+An agent written as a file instead of code: its model, the tables and tools it may use, what starts it, its limits
+and its prompt. Forkbase runs the loop (model, tools, model, ... until it answers) inside a job, in a world of its
+own, and proposes its changes when it ends, like any agent function. It needs agents on (a Chronos engine).
+
+```markdown
+---
+name: triage                       # its function's name (letters, digits, _)
+description: Triage new claims
+model: claude-haiku-5-5            # or connection/model; called through the model gateway
+agent: claims_bot                  # the agent its runs belong to (default: its name; made if missing)
+policy: small_claims               # that agent's merge policy (optional)
+tools:
+  - sql: { read: [policies, customers], write: [claims] }
+  - action: [email.send]           # sent by Forkbase after the merge
+  - fn: [lookup-customer]          # a deployed function, run in its world
+  - agent: [fraud_check]           # another declared agent, asked a question
+triggers:
+  - table: claims
+    on: [insert]
+  - event: run.held
+  - cron: "@daily"
+limits: { max_steps: 8, max_cost_usd: 0.50, timeout_s: 300, max_tokens: 4096 }
+temperature: 0.2
+output: { schema: ./triage.schema.json }
+---
+You triage new insurance claims. ...
+```
+
+```bash
+forkbase deploy agents/triage.md                 # named by its frontmatter; sends the schema file it names
+forkbase invoke triage --payload '{"claim": 42}' --wait 120
+forkbase try triage --payload '{"claim": 42}'    # a dry run; evals and replay work as for any function
+```
+
+Over HTTP it is a deploy like any other: `POST /jobs/v1/functions {"name": "triage", "files": {"agent.md": "...",
+"triage.schema.json": "..."}}`. The file is checked at deploy (an unknown setting is an error, not ignored); its
+`triggers` replace the function's triggers and schedules; `limits.timeout_s` is the job's timeout. The dashboard's
+**Agents ▸ Declared agents** page lists them and writes or edits one, as a form or as the file.
+
+**Settings.** Only the frontmatter above: a block of `key: value` lines with lists (`- item` or `[a, b]`) and maps
+(`{ k: v }` or indented). Anchors, tags and several documents are refused.
+
+**The loop.** The job's payload is the first message (a string as it is, `{"message": "..."}` as its text, any other
+JSON as JSON). Each model call goes to this server's own `/llm/v1` with the run's token, so the run's budgets, the
+policy's `models` and the price table apply and its tokens land on the run. Anthropic's format is used for a
+connection of kind `anthropic` or a model named `claude-*`; OpenAI's otherwise. It stops when the model answers
+without a tool call.
+
+**Tools.**
+
+| Tool | What it does |
+|---|---|
+| `sql_query` | one SELECT (or WITH) in its world; at most 200 rows and 64 KB back |
+| `sql_execute` | one INSERT, UPDATE or DELETE in its world, on its `write` tables only |
+| `email_send`, `slack_post`, ... (one per `action`) | queues that effect with `NOTIFY ON MERGE`: sent after the merge, never if it is rejected |
+| `fn_<name>` | runs that function as a job in the agent's world (its changes are the agent's, proposed with them) and returns its result |
+| `agent_<name>` | asks another declared agent; it reads the world under its own grants and changes nothing |
+
+Its SQL runs as a database role of its own, `fbagent_<name>_<hash>`, granted SELECT on its `read` tables and INSERT,
+UPDATE, DELETE on its `write` tables (write tables are readable too), so any other table is "permission denied".
+Each call is one statement that starts with a word its tool allows; a second statement, `SET`, `RESET`, `NOTIFY`,
+`COPY` and the like are refused before they run. A tool's error goes back to the model to work around; three in a
+row stop the run.
+
+**The journal.** Each model call and each tool call is a step of the job (`model.1`, `tool.1.0`, ...). An attempt
+that ends early (the provider failed, the server restarted) is tried again and goes on from the last step, without
+calling the model or running a tool twice. Each tool call is a `tool` entry in the run's ledger, and the run's end an
+`agent` entry (OpenTelemetry `execute_tool` spans under the run's `invoke_agent` span).
+
+**Limits.** `max_steps` (default 20, at most 200) model calls; `max_cost_usd` of the run's model spend, checked
+after each call (a 402 from the model gateway stops it too); `timeout_s`; `max_tokens` per call (a reply cut there
+fails the run). These end the job without another attempt.
+
+**Its answer.** With `output.schema` (a JSON Schema: `type`, `enum`, `const`, `properties`, `required`,
+`additionalProperties`, `items`, `minimum`/`maximum`, lengths, `anyOf`), the answer is read as JSON (a ```` ```json
+```` fence is fine), checked, and asked for once more if it doesn't fit; it is the job's result. Without one, the
+result is the answer's text.
+
 ## Policies as code
 
 Write one file per policy in `agents.policies` (default `policies/` beside `forkbase.toml`). The file name is the

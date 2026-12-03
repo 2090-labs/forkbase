@@ -18,6 +18,7 @@
 //! table made later is taken by attaching again, once no run is open (`workspace`).
 
 pub mod actions;
+mod declared;
 mod ledger;
 mod notify;
 mod policies;

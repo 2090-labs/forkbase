@@ -12,6 +12,7 @@
 //!   at its time limit; memory is capped (Node's heap; Python's address space on Linux). The end of its output is kept.
 //!   This runs code the service key's holder deployed: it is isolation from mistakes, not a sandbox for strangers.
 
+pub mod agent;
 mod cron;
 mod routes;
 mod run;
@@ -61,6 +62,8 @@ struct Inner {
     worker: String,
     /// Where a job's process reaches this server.
     base_url: String,
+    /// Declared agents' model calls, to this server's own model gateway.
+    http: reqwest::Client,
     work: PathBuf,
     node: Option<Runtime>,
     python: Option<Runtime>,
@@ -107,6 +110,7 @@ impl Jobs {
                 connections,
                 worker: fb_core::id("wrk_"),
                 base_url: s.base_url.trim_end_matches('/').to_string(),
+                http: reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).build().unwrap_or_default(),
                 work: s.data.join("jobs").join("work"),
                 node,
                 python,
