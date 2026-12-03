@@ -41,7 +41,7 @@ const small = await call("POST", "/api/claims", { customer: "Ada", amount: 400, 
 check(small.function === "settle-small", "a $400 claim goes to settle-small");
 const s = await until("the small claim's decision", async () => {
   const c = await claim(small.id);
-  return c?.run?.status === "merged" && c;
+  return c?.run?.status === "merged" && c.status !== "new" && c; // the app reads the row before the run
 }, 90, () => claim(small.id));
 check(s.status === "approved" && Number(s.payout_cents) === 15_000, "approved, $150 paid after the $250 deductible, merged by policy");
 
@@ -56,7 +56,7 @@ check(held.status === "new", "held: main still shows it new");
 await call("POST", `/api/runs/${held.run.id}/approve`);
 const l = await until("the approved claim", async () => {
   const c = await claim(large.id);
-  return c?.run?.status === "merged" && c;
+  return c?.run?.status === "merged" && c.status !== "new" && c; // the app reads the row before the run
 });
 check(l.status === "approved" && Number(l.payout_cents) === 795_000, "approved by a person: $7,950 paid");
 
@@ -71,8 +71,8 @@ check(ledger.entries.some((e) => e.kind === "job.attempt" && e.status === "ok"),
 const denied = await call("POST", "/api/claims", { customer: "Linus", amount: 300, description: "Mold behind the bathroom tiles" });
 const d = await until("the denied claim", async () => {
   const c = await claim(denied.id);
-  return c?.run?.status === "merged" && c;
+  return c?.run?.status === "merged" && c.status !== "new" && c; // the app reads the row before the run
 });
-check(d.status === "denied" && Number(d.payout_cents) === 0, "mold is excluded: denied");
+check(d.status === "denied" && Number(d.payout_cents) === 0, `mold is excluded: denied (got ${JSON.stringify(d)})`);
 
 console.log("claims desk: all good");
