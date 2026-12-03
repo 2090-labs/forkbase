@@ -21,6 +21,7 @@ fb-storage = { path = "crates/fb-storage" }
 fb-agents = { path = "crates/fb-agents" }
 fb-jobs = { path = "crates/fb-jobs" }
 fb-observe = { path = "crates/fb-observe" }
+fb-gateway = { path = "crates/fb-gateway" }
 
 aes-gcm = "0.10"
 anyhow = "1"

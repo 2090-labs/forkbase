@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Dry runs, evals and replay**: a run has a `mode` (`live`, `dry`, `eval`, `replay`); a dry run, eval or replay runs
+  the agent for real in its world but can't merge, send an effect or trigger anything, and says what its policy
+  would have done. Every run keeps a snapshot. `forkbase try`, `forkbase eval` (TOML suites, `repeat`, JUnit output) and
+  `forkbase replay` (a past run against today's code), the Try tab in the dashboard, and a worker pool of their own
+  (`jobs.trial_workers`) so trials never crowd out live jobs ([evals](docs/evals.md)).
+- **Connections and actions**: sealed connections (Slack, SMTP, HTTP, model providers, MCP) that functions are
+  bound to, so their secrets never reach the agent. `slack.post`, `email.send` and `http.request` effects are sent
+  by Forkbase itself after the merge, never before, with retries and the result on the run; a policy's
+  `[forkbase.actions]` lists where they may go, and anything else holds the run for a person. `gateway.actions`
+  (auto, on, off) leaves effects to your own webhook consumer when it hears them. The Connections and Actions pages
+  in the dashboard ([gateway](docs/gateway.md)).
+
 ## 0.2.3 (2026-12-03)
 
 - **Installer**: refuses a project folder it can't use (a stray `\` or space, a name starting with `.` or `-`, your

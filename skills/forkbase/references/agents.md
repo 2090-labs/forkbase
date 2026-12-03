@@ -159,6 +159,10 @@ check_reads = true
 max_age = "30m"
 ```
 
+A file's `[forkbase]` table holds rules Forkbase checks itself before the engine's: `[forkbase.actions]` lists where
+the `slack.post`, `email.send` and `http.request` actions a run queues may go, and `invalid_effects` says whether an
+invalid one holds the run ([gateway](gateway.md#actions-in-policies)).
+
 ### Policy rules
 
 A merge that breaks any rule is **held** for a person. A rule left out doesn't limit.
@@ -252,6 +256,11 @@ A failed delivery (not 2xx) is retried with backoff.
 An agent's world can queue a side effect (an email, a payment call) with the engine's `NOTIFY ON MERGE`. It is sent
 as an `effect.<channel>` event only once the merge lands, never for a run that was held and rejected or discarded.
 `max_effects`, `effects_per_hour` and `review_channels` put effects under policy too.
+
+Three channels Forkbase performs itself, with a [connection](gateway.md) that keeps the key: `slack.post`,
+`email.send` and `http.request`. Their payloads are checked when the run is proposed, a policy's
+`[forkbase.actions]` lists where they may go (anything else holds the run), the approval view shows each one, and
+`GET /runs/{id}` shows what was sent. See [Gateway: actions](gateway.md#actions).
 
 ## Postgres mode details
 

@@ -77,6 +77,7 @@ forkbase deploy ./nightly.py --cron "0 3 * * *"
 | `source` | | one file's text instead of `files` (with `runtime`: `node` or `python`) |
 | `entry` | `index.ts` / `main.py` | the file that's run |
 | `env` | | `{"NAME": "value"}`; sealed at rest; `null` removes one |
+| `connections` | | the [gateway's connections](gateway.md#functions) it may use, each as `FORKBASE_CONNECTION_<NAME>` (JSON); a list given replaces the last |
 | `timeout_s` | `jobs.timeout_s` (300) | up to `jobs.max_timeout_s` (3600) |
 | `memory_mb` | `jobs.memory_mb` (512) | 64 to `jobs.max_memory_mb` (4096) |
 | `max_attempts` | `jobs.max_attempts` (3) | 1 to 100 |

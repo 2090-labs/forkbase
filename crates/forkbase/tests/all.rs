@@ -10,6 +10,7 @@ mod builder;
 mod claims;
 mod daily;
 mod e2e;
+mod gateway;
 mod jobs;
 mod mcp;
 mod ops;

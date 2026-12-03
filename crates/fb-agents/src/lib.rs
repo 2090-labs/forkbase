@@ -17,6 +17,7 @@
 //! Postgres (its `public` tables with a primary key): merges are written back there, in one checked transaction. A
 //! table made later is taken by attaching again, once no run is open (`workspace`).
 
+pub mod actions;
 mod ledger;
 mod notify;
 mod policies;
@@ -43,7 +44,7 @@ use std::sync::Arc;
 pub const PREFIX: &str = "/agents/v1";
 
 /// Forkbase's own schemas: an agent never changes them, and in chronos mode never reads their values.
-pub const SYSTEM_SCHEMAS: [&str; 7] = ["auth", "storage", "forkbase", "agents", "jobs", "mcp", "observe"];
+pub const SYSTEM_SCHEMAS: [&str; 8] = ["auth", "storage", "forkbase", "agents", "jobs", "mcp", "observe", "gateway"];
 
 /// An error as the API sends it: `{"code", "message", ...}`.
 #[derive(Debug, Clone)]
@@ -167,6 +168,11 @@ struct Inner {
     system_tables: tokio::sync::RwLock<Vec<String>>,
     /// The run ledger.
     observe: fb_observe::Observe,
+    /// `gateway.actions`: auto, on or off.
+    actions: String,
+    /// Effects queued before this time (Unix ms, kept in `gateway.settings`) are never performed: an upgrade doesn't
+    /// send what a webhook consumer may already have handled.
+    actions_since: std::sync::atomic::AtomicI64,
 }
 
 /// What `Agents::new` needs beside the database and auth.
@@ -186,6 +192,8 @@ pub struct Setup {
     pub database_url: Option<String>,
     /// The run ledger, where every step of every run is recorded.
     pub observe: fb_observe::Observe,
+    /// `gateway.actions`: whether Forkbase performs effects on the built-in channels (auto, on, off).
+    pub actions: String,
 }
 
 impl Agents {
@@ -220,6 +228,8 @@ impl Agents {
                 ws,
                 system_tables: tokio::sync::RwLock::new(vec![]),
                 observe: s.observe,
+                actions: s.actions,
+                actions_since: std::sync::atomic::AtomicI64::new(i64::MAX),
             }),
         })
     }
@@ -262,6 +272,7 @@ impl Agents {
     /// merges can be undone, applies the policies. Postgres mode: serves the attached engine left by the last start,
     /// or else attaches one at the first run.
     pub async fn prepare(&self) -> Result<(), String> {
+        self.prepare_actions().await.map_err(|e| format!("actions: {}", e.message))?;
         match self.mode() {
             DbMode::Chronos => {
                 let tables = self.mask_system_tables().await?;
@@ -273,6 +284,43 @@ impl Agents {
                 self.sync_policies().await
             }
             DbMode::Postgres => self.ws().expect("postgres mode").resume(self).await.map_err(|e| e.message),
+        }
+    }
+
+    /// Since when effects are performed: kept from the first start of a version with actions.
+    async fn prepare_actions(&self) -> Res<()> {
+        let c = self.db().conn().await?;
+        c.execute(
+            "insert into gateway.settings (key, value) values ('actions_since', $1) on conflict (key) do nothing",
+            &[&now_ms().to_string()],
+        )
+        .await?;
+        let rows = c.query("select value from gateway.settings where key = 'actions_since'", &[]).await?;
+        let since = rows.first().and_then(|r| r.get::<_, String>(0).parse::<i64>().ok()).unwrap_or_else(now_ms);
+        self.inner.actions_since.store(since, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether Forkbase performs an effect on a built-in channel queued at `queued` (Unix ms): `gateway.actions` is on,
+    /// or auto with no webhook that hears it (a consumer of its own would send it twice).
+    pub(crate) async fn performs(&self, channel: &str, queued: i64) -> Res<bool> {
+        if !actions::built_in(channel) || queued < self.inner.actions_since.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(false);
+        }
+        match self.inner.actions.as_str() {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            _ => {
+                let c = self.db().conn().await?;
+                let kind = format!("effect.{channel}");
+                for r in c.query("select events from agents.webhooks", &[]).await? {
+                    let filters: Vec<String> = serde_json::from_str(&r.get::<_, String>(0)).unwrap_or_default();
+                    if filters.iter().any(|f| notify::matches(f, &kind)) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
         }
     }
 
@@ -296,8 +344,11 @@ impl Agents {
         let c = self.db().conn().await.map_err(|e| e.to_string())?;
         let rows = c
             .query(
-                "select table_schema, table_name, column_name from information_schema.columns \
-                 where table_schema in ('auth', 'storage', 'forkbase', 'agents', 'jobs', 'mcp', 'observe') order by 1, 2, 3",
+                &format!(
+                    "select table_schema, table_name, column_name from information_schema.columns \
+                     where table_schema in ({}) order by 1, 2, 3",
+                    SYSTEM_SCHEMAS.map(lit).join(", ")
+                ),
                 &[],
             )
             .await

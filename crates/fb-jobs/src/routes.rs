@@ -78,6 +78,7 @@ async fn get_function(State(j): State<Jobs>, h: HeaderMap, Path(name): Path<Stri
     };
     let (files, entry, v) = j.files(&f, version).await?;
     let mut out = j.show_function(&f);
+    out["connections"] = json!(j.connections().bindings(&f.name).await?);
     out["files"] = Value::Object(files);
     out["shown_version"] = json!(v);
     out["shown_entry"] = json!(entry);

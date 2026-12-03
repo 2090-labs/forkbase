@@ -623,6 +623,15 @@ impl Jobs {
                 cmd.env(k, v);
             }
         }
+        // the connections it is bound to, read now: a rotated key reaches the next attempt
+        match self.connections().env_for(&f.name).await {
+            Ok(vars) => {
+                for (k, v) in vars {
+                    cmd.env(k, v);
+                }
+            }
+            Err(e) => tracing::warn!(function = %f.name, "reading its connections: {}", e.message),
+        }
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         {

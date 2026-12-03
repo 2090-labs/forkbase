@@ -40,6 +40,8 @@ pub struct App {
     /// Agents' runs; None in postgres mode when no chronos engine is installed.
     pub agents: Option<fb_agents::Agents>,
     pub jobs: fb_jobs::Jobs,
+    /// Connections and actions.
+    pub gateway: fb_gateway::Gateway,
     /// Where this server is reached (`auth.external_url`): the OAuth issuer, approval links.
     pub external: String,
     /// The instance's secret OAuth requests are sealed with.
@@ -237,6 +239,18 @@ async fn bring_up(
         },
     );
     workers.extend(jobs.start().await);
+    let gateway = fb_gateway::Gateway::new(
+        db.clone(),
+        auth.clone(),
+        agents.clone(),
+        fb_gateway::Setup {
+            cfg: cfg.gateway.clone(),
+            secret: secrets.jwt_secret.clone(),
+            policies: cfg.agents.policies.clone(),
+            observe: observe.clone(),
+        },
+    );
+    workers.extend(gateway.start());
     let pruning = auth.start_pruning();
     let app = App {
         db,
@@ -250,6 +264,7 @@ async fn bring_up(
         storage,
         agents,
         jobs,
+        gateway,
         external: auth_cfg.external_url.clone().unwrap_or_default().trim_end_matches('/').to_string(),
         oauth_secret: secrets.jwt_secret.clone(),
         requests: Default::default(),
@@ -307,6 +322,7 @@ async fn agents(
         spec,
         database_url: cfg.database_url.clone(),
         observe: observe.clone(),
+        actions: cfg.gateway.actions.clone(),
     };
     let a = fb_agents::Agents::new(db.clone(), auth.clone(), setup)?;
     a.prepare().await.map_err(|e| format!("agents: {e}"))?;

@@ -224,7 +224,11 @@ export type Run = {
   created_at: number;
   updated_at: number;
   expires_at: number;
+  /** Before the merge: the actions it queued, checked; after: what Forkbase sent. */
+  actions?: RunAction[];
 };
+
+export type RunAction = { id?: string; channel: string; summary: string | null; status?: string; attempts?: number; problem?: string | null; error?: string | null };
 
 export type Agent = { id: string; name: string; policy: string | null; disabled: boolean; created_at: number };
 export type Change = { key: string; before: Record<string, any> | null; after: Record<string, any> | null; columns?: string[] | null };

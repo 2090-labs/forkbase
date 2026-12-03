@@ -1,0 +1,495 @@
+//! Actions: effects on the built-in channels, which Forkbase performs itself once the run that queued them merges.
+//!
+//! A world queues `NOTIFY ON MERGE "slack.post", '{"channel": "#claims", "text": "..."}'`; when the run merges, the
+//! engine releases it to main's outbox, and Forkbase keeps it as an action (`gateway.actions`) that the gateway's
+//! executor sends: a Slack message, an email, or an HTTP request to an `http` connection's base URL. Other channels
+//! stay events only, as before.
+//!
+//! Before a run merges, its queued effects are checked here: a payload that isn't valid, or a target the policy's
+//! `[forkbase.actions]` allowlist doesn't name, holds the run for a person (with the reason).
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// The channels Forkbase performs.
+pub const CHANNELS: [&str; 3] = ["slack.post", "email.send", "http.request"];
+
+/// Whether Forkbase performs effects on `channel`.
+pub fn built_in(channel: &str) -> bool {
+    CHANNELS.contains(&channel)
+}
+
+/// The most recipients one `email.send` takes.
+pub const MAX_RECIPIENTS: usize = 20;
+
+/// HTTP methods an `http.request` may use.
+const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+/// Headers an `http.request` payload may not set: the connection and Forkbase set them.
+const RESERVED_HEADERS: [&str; 7] =
+    ["host", "content-length", "transfer-encoding", "connection", "idempotency-key", "authorization", "cookie"];
+
+/// An action's payload, checked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Slack { connection: Option<String>, channel: String, text: String, blocks: Option<Value>, thread_ts: Option<String> },
+    Email { connection: Option<String>, to: Vec<String>, subject: String, text: String, html: Option<String> },
+    Http { connection: String, method: String, path: String, body: Option<Value>, headers: BTreeMap<String, String> },
+}
+
+/// An effect's payload as JSON: the engine gives it as text.
+pub fn payload_of(v: &Value) -> Value {
+    match v {
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
+        v => v.clone(),
+    }
+}
+
+fn text_field(p: &Value, key: &str, max: usize, required: bool) -> Result<Option<String>, String> {
+    match &p[key] {
+        Value::Null if required => Err(format!("{key} is missing")),
+        Value::Null => Ok(None),
+        Value::String(s) if s.is_empty() && required => Err(format!("{key} is empty")),
+        Value::String(s) if s.chars().count() > max => Err(format!("{key} is longer than {max} characters")),
+        Value::String(s) => Ok(Some(s.clone())),
+        _ => Err(format!("{key} is text")),
+    }
+}
+
+fn no_breaks(key: &str, s: &str) -> Result<(), String> {
+    if s.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+        return Err(format!("{key} has a line break"));
+    }
+    Ok(())
+}
+
+fn connection_name(p: &Value) -> Result<Option<String>, String> {
+    let c = text_field(p, "connection", 41, false)?;
+    if let Some(c) = &c
+        && !valid_name(c)
+    {
+        return Err(format!("connection {c:?} isn't a connection's name"));
+    }
+    Ok(c)
+}
+
+/// A connection's name: a lowercase letter, then 1 to 40 lowercase letters, digits or `_`.
+pub fn valid_name(n: &str) -> bool {
+    let b = n.as_bytes();
+    (2..=41).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// One email address, strictly: `local@domain`, no display name, spaces, quotes, brackets or line breaks. The domain
+/// comes back lowercase.
+pub fn email_address(a: &str) -> Result<String, String> {
+    let bad = || format!("{a:?} isn't an email address");
+    if a.len() > 254 || a.chars().any(|c| c.is_whitespace() || c.is_control() || "<>()[]\\,;:\"".contains(c)) {
+        return Err(bad());
+    }
+    let (local, domain) = a.split_once('@').ok_or_else(bad)?;
+    if local.is_empty() || local.len() > 64 || domain.contains('@') || domain.starts_with('.') || domain.ends_with('.') {
+        return Err(bad());
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2
+        || labels.iter().any(|l| l.is_empty() || l.len() > 63 || l.starts_with('-') || l.ends_with('-'))
+        || !domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err(bad());
+    }
+    Ok(format!("{local}@{}", domain.to_ascii_lowercase()))
+}
+
+/// An `http.request` path, made safe to put after a base URL: it starts with one `/`, has no `..` segment, backslash,
+/// fragment, control character or scheme. The query is kept.
+pub fn clean_path(p: &str) -> Result<String, String> {
+    let bad = |why: &str| format!("path {p:?} {why}");
+    if !p.starts_with('/') {
+        return Err(bad("starts with /"));
+    }
+    if p.starts_with("//") {
+        return Err(bad("can't start with //"));
+    }
+    if p.len() > 2048 {
+        return Err(bad("is longer than 2048 characters"));
+    }
+    if p.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\' || c == '#') {
+        return Err(bad("has a space, backslash, # or control character"));
+    }
+    let (path, _) = p.split_once('?').unwrap_or((p, ""));
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return Err(bad("has an encoded dot or slash"));
+    }
+    if path.split('/').any(|s| s == ".." || s == ".") {
+        return Err(bad("has a . or .. segment"));
+    }
+    Ok(p.to_string())
+}
+
+impl Action {
+    /// The action an effect on `channel` asks for; why not, when its payload isn't valid.
+    pub fn parse(channel: &str, payload: &Value) -> Result<Action, String> {
+        if !payload.is_object() {
+            return Err("its payload isn't a JSON object".into());
+        }
+        let p = payload;
+        match channel {
+            "slack.post" => {
+                let connection = connection_name(p)?;
+                let channel = text_field(p, "channel", 80, true)?.unwrap_or_default();
+                if channel.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(format!("channel {channel:?} has a space"));
+                }
+                let text = text_field(p, "text", 40_000, true)?.unwrap_or_default();
+                let blocks = match &p["blocks"] {
+                    Value::Null => None,
+                    Value::Array(a) if a.len() <= 50 => Some(Value::Array(a.clone())),
+                    Value::Array(_) => return Err("blocks: at most 50".into()),
+                    _ => return Err("blocks is a list".into()),
+                };
+                let thread_ts = text_field(p, "thread_ts", 40, false)?;
+                Ok(Action::Slack { connection, channel, text, blocks, thread_ts })
+            }
+            "email.send" => {
+                let connection = connection_name(p)?;
+                let to: Vec<String> = match &p["to"] {
+                    Value::String(s) => vec![s.clone()],
+                    Value::Array(a) => a.iter().map(|x| x.as_str().map(String::from).ok_or("to: a list of addresses")).collect::<Result<_, _>>()?,
+                    Value::Null => return Err("to is missing".into()),
+                    _ => return Err("to: an address or a list of them".into()),
+                };
+                if to.is_empty() {
+                    return Err("to is empty".into());
+                }
+                if to.len() > MAX_RECIPIENTS {
+                    return Err(format!("to: at most {MAX_RECIPIENTS} recipients"));
+                }
+                let to = to.iter().map(|a| email_address(a)).collect::<Result<Vec<_>, _>>()?;
+                let subject = text_field(p, "subject", 998, true)?.unwrap_or_default();
+                no_breaks("subject", &subject)?;
+                let text = text_field(p, "text", 200_000, true)?.unwrap_or_default();
+                let html = text_field(p, "html", 400_000, false)?;
+                Ok(Action::Email { connection, to, subject, text, html })
+            }
+            "http.request" => {
+                let connection = connection_name(p)?.ok_or("connection is missing: an http.request names its connection")?;
+                let method = text_field(p, "method", 10, false)?.unwrap_or_else(|| "POST".into()).to_ascii_uppercase();
+                if !METHODS.contains(&method.as_str()) {
+                    return Err(format!("method {method} isn't one of {}", METHODS.join(", ")));
+                }
+                let path = clean_path(&text_field(p, "path", 2048, true)?.unwrap_or_default())?;
+                let body = match &p["body"] {
+                    Value::Null => None,
+                    v => Some(v.clone()),
+                };
+                let mut headers = BTreeMap::new();
+                match &p["headers"] {
+                    Value::Null => {}
+                    Value::Object(m) => {
+                        if m.len() > 20 {
+                            return Err("headers: at most 20".into());
+                        }
+                        for (k, v) in m {
+                            let name = k.to_ascii_lowercase();
+                            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+                                return Err(format!("header {k:?} isn't a header's name"));
+                            }
+                            if RESERVED_HEADERS.contains(&name.as_str()) {
+                                return Err(format!("header {k} is set by Forkbase, not the payload"));
+                            }
+                            let v = v.as_str().ok_or_else(|| format!("header {k}: text"))?;
+                            no_breaks(&format!("header {k}"), v)?;
+                            if v.len() > 1024 {
+                                return Err(format!("header {k} is longer than 1024 characters"));
+                            }
+                            headers.insert(name, v.to_string());
+                        }
+                    }
+                    _ => return Err("headers: an object of names and values".into()),
+                }
+                Ok(Action::Http { connection, method, path, body, headers })
+            }
+            other => Err(format!("{other} isn't a channel Forkbase performs")),
+        }
+    }
+
+    pub fn channel(&self) -> &'static str {
+        match self {
+            Action::Slack { .. } => "slack.post",
+            Action::Email { .. } => "email.send",
+            Action::Http { .. } => "http.request",
+        }
+    }
+
+    /// The kind of connection it is sent with.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Action::Slack { .. } => "slack",
+            Action::Email { .. } => "smtp",
+            Action::Http { .. } => "http",
+        }
+    }
+
+    /// The connection the payload names (None: the only one of its kind).
+    pub fn connection(&self) -> Option<&str> {
+        match self {
+            Action::Slack { connection, .. } | Action::Email { connection, .. } => connection.as_deref(),
+            Action::Http { connection, .. } => Some(connection),
+        }
+    }
+
+    /// What the policy's allowlist is matched against: the Slack channel, each recipient, or
+    /// `<connection>:<METHOD> <path without its query>`.
+    pub fn targets(&self) -> Vec<String> {
+        match self {
+            Action::Slack { channel, .. } => vec![channel.clone()],
+            Action::Email { to, .. } => to.clone(),
+            Action::Http { connection, method, path, .. } => {
+                vec![format!("{connection}:{method} {}", path.split('?').next().unwrap_or(path))]
+            }
+        }
+    }
+
+    /// One line a person reads before approving: where it goes and the first 80 characters of what it says.
+    pub fn summary(&self) -> String {
+        fn cut(s: &str) -> String {
+            let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            if one.chars().count() > 80 { format!("{}…", one.chars().take(80).collect::<String>()) } else { one }
+        }
+        match self {
+            Action::Slack { channel, text, .. } => format!("post to {channel}: {}", cut(text)),
+            Action::Email { to, subject, .. } => format!("email {}: {}", to.join(", "), cut(subject)),
+            Action::Http { connection, method, path, .. } => format!("{method} {path} on {connection}"),
+        }
+    }
+}
+
+/// Whether allowlist entry `pattern` lets `channel` reach `target`.
+pub fn allows(pattern: &str, channel: &str, target: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern == "*" {
+        return true;
+    }
+    match channel {
+        "slack.post" => pattern.eq_ignore_ascii_case(target),
+        "email.send" => match pattern.strip_prefix("*@") {
+            Some(domain) => target.rsplit_once('@').is_some_and(|(_, d)| d.eq_ignore_ascii_case(domain)),
+            None => pattern.eq_ignore_ascii_case(target),
+        },
+        "http.request" => {
+            let (Some((pc, prest)), Some((tc, trest))) = (pattern.split_once(':'), target.split_once(':')) else { return false };
+            let (Some((pm, pp)), Some((tm, tp))) = (prest.split_once(' '), trest.split_once(' ')) else { return false };
+            if pc != tc || !(pm == "*" || pm.eq_ignore_ascii_case(tm)) {
+                return false;
+            }
+            match pp.strip_suffix('*') {
+                Some(prefix) => tp.starts_with(prefix),
+                None => pp == tp,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// A policy's own rules, kept in its file's `[forkbase]` table and never sent to the engine.
+#[derive(Debug, Clone)]
+pub struct Rules {
+    /// `[forkbase.actions]`: per channel, the targets it may reach. None: the table is absent, and every target is
+    /// allowed. Present: a channel it doesn't name may reach none.
+    pub actions: Option<BTreeMap<String, Vec<String>>>,
+    /// `invalid_effects = "hold"` (the default): an effect on a built-in channel whose payload isn't valid holds the
+    /// run. `"allow"`: it merges, and the action fails when it is sent.
+    pub hold_invalid: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Rules {
+        Rules { actions: None, hold_invalid: true }
+    }
+}
+
+fn flatten(prefix: &str, t: &toml::Table, out: &mut BTreeMap<String, Vec<String>>) -> Result<(), String> {
+    for (k, v) in t {
+        let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        match v {
+            toml::Value::Table(inner) => flatten(&key, inner, out)?,
+            toml::Value::Array(a) => {
+                let items = a
+                    .iter()
+                    .map(|x| x.as_str().map(String::from).ok_or_else(|| format!("forkbase.actions.{key}: a list of targets")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                out.insert(key, items);
+            }
+            toml::Value::String(s) => {
+                out.insert(key, vec![s.clone()]);
+            }
+            _ => return Err(format!("forkbase.actions.{key}: a list of targets")),
+        }
+    }
+    Ok(())
+}
+
+impl Rules {
+    /// The `[forkbase]` table of a policy file.
+    pub fn parse(text: &str) -> Result<Rules, String> {
+        let t: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut rules = Rules::default();
+        let Some(fb) = t.get("forkbase") else { return Ok(rules) };
+        let fb = fb.as_table().ok_or("forkbase: a table ([forkbase])")?;
+        for (k, v) in fb {
+            match k.as_str() {
+                "actions" => {
+                    let a = v.as_table().ok_or("forkbase.actions: a table of channels and their targets")?;
+                    let mut out = BTreeMap::new();
+                    flatten("", a, &mut out)?;
+                    if let Some(bad) = out.keys().find(|c| !built_in(c)) {
+                        return Err(format!("forkbase.actions: {bad} isn't one of {}", CHANNELS.join(", ")));
+                    }
+                    rules.actions = Some(out);
+                }
+                "invalid_effects" => {
+                    rules.hold_invalid = match v.as_str() {
+                        Some("hold") => true,
+                        Some("allow") => false,
+                        _ => return Err("forkbase.invalid_effects: \"hold\" or \"allow\"".into()),
+                    }
+                }
+                other => return Err(format!("forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects)")),
+            }
+        }
+        Ok(rules)
+    }
+
+    /// Why these queued effects (`[{channel, payload}]`, as the engine's diff gives them) hold the run: none when they
+    /// may go.
+    pub fn problems(&self, effects: &[Value]) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        let mut add = |s: String| {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        };
+        for e in effects {
+            let channel = e["channel"].as_str().unwrap_or_default();
+            if !built_in(channel) {
+                continue;
+            }
+            match Action::parse(channel, &payload_of(&e["payload"])) {
+                Err(why) if self.hold_invalid => add(format!("its {channel} effect isn't valid: {why}")),
+                Err(_) => {}
+                Ok(a) => {
+                    let Some(allow) = &self.actions else { continue };
+                    let Some(list) = allow.get(channel) else {
+                        add(format!("the policy's actions allow no {channel}"));
+                        continue;
+                    };
+                    for t in a.targets() {
+                        if !list.iter().any(|p| allows(p, channel, &t)) {
+                            add(format!("{channel} to {t} isn't in the policy's actions"));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The built-in actions among queued effects, as a person sees them before approving:
+/// `[{channel, summary, payload, problem}]`.
+pub fn describe(effects: &[Value], rules: &Rules) -> Vec<Value> {
+    effects
+        .iter()
+        .filter(|e| e["channel"].as_str().is_some_and(built_in))
+        .map(|e| {
+            let channel = e["channel"].as_str().unwrap_or_default();
+            let payload = payload_of(&e["payload"]);
+            match Action::parse(channel, &payload) {
+                Ok(a) => {
+                    let problems = rules.problems(std::slice::from_ref(e));
+                    json!({ "channel": channel, "summary": a.summary(), "payload": payload, "problem": problems.first() })
+                }
+                Err(why) => json!({ "channel": channel, "summary": null, "payload": payload, "problem": why }),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payloads_are_checked() {
+        let a = Action::parse("slack.post", &json!({"channel": "#claims", "text": "Claim 42 approved"})).unwrap();
+        assert_eq!(a.targets(), vec!["#claims"]);
+        assert_eq!(a.summary(), "post to #claims: Claim 42 approved");
+        assert!(Action::parse("slack.post", &json!({"channel": "#a b", "text": "x"})).is_err());
+        assert!(Action::parse("slack.post", &json!({"text": "x"})).is_err());
+        assert!(Action::parse("slack.post", &json!("text")).is_err());
+
+        let e = Action::parse("email.send", &json!({"to": ["Ada@Example.COM"], "subject": "Hi", "text": "x"})).unwrap();
+        assert_eq!(e.targets(), vec!["Ada@example.com"]);
+        assert!(Action::parse("email.send", &json!({"to": "a@b.com", "subject": "x\r\nBcc: c@d.com", "text": "x"})).is_err());
+        assert!(Action::parse("email.send", &json!({"to": "Ada <a@b.com>", "subject": "x", "text": "x"})).is_err());
+        assert!(Action::parse("email.send", &json!({"to": "a@b.com,c@d.com", "subject": "x", "text": "x"})).is_err());
+        let many: Vec<String> = (0..21).map(|i| format!("a{i}@b.com")).collect();
+        assert!(Action::parse("email.send", &json!({"to": many, "subject": "x", "text": "x"})).is_err());
+
+        let h = Action::parse("http.request", &json!({"connection": "billing", "method": "post", "path": "/refunds?x=1", "body": {"a": 1}}))
+            .unwrap();
+        assert_eq!(h.targets(), vec!["billing:POST /refunds"]);
+        assert!(Action::parse("http.request", &json!({"method": "POST", "path": "/x"})).is_err());
+        for p in ["//evil.com/x", "x", "/a/../b", "/a\\b", "/%2e%2e/x", "/a b", "/a#b"] {
+            assert!(Action::parse("http.request", &json!({"connection": "billing", "path": p})).is_err(), "{p}");
+        }
+        assert!(
+            Action::parse("http.request", &json!({"connection": "billing", "path": "/x", "headers": {"Authorization": "x"}})).is_err()
+        );
+        assert!(Action::parse("http.request", &json!({"connection": "billing", "path": "/x", "headers": {"X-A": "a\nb"}})).is_err());
+    }
+
+    #[test]
+    fn allowlists_match() {
+        assert!(allows("#claims", "slack.post", "#Claims"));
+        assert!(!allows("#claims", "slack.post", "#ops"));
+        assert!(allows("*@ourco.com", "email.send", "ada@ourco.com"));
+        assert!(!allows("*@ourco.com", "email.send", "ada@ourco.com.evil.io"));
+        assert!(allows("billing:POST /refunds", "http.request", "billing:POST /refunds"));
+        assert!(!allows("billing:POST /refunds", "http.request", "billing:POST /refunds/1"));
+        assert!(allows("billing:* /refunds/*", "http.request", "billing:DELETE /refunds/1"));
+        assert!(!allows("billing:POST /refunds", "http.request", "other:POST /refunds"));
+        assert!(allows("*", "http.request", "x:GET /"));
+    }
+
+    #[test]
+    fn policies_hold_what_they_dont_allow() {
+        let text = "max_rows = 5\n[forkbase]\ninvalid_effects = \"hold\"\n[forkbase.actions]\nslack.post = [\"#claims\"]\n\"email.send\" = [\"*@ourco.com\"]\n";
+        let r = Rules::parse(text).unwrap();
+        assert_eq!(r.actions.as_ref().unwrap()["slack.post"], vec!["#claims"]);
+        let ok = json!({"channel": "slack.post", "payload": "{\"channel\":\"#claims\",\"text\":\"hi\"}"});
+        let off = json!({"channel": "slack.post", "payload": {"channel": "#ops", "text": "hi"}});
+        let bad = json!({"channel": "email.send", "payload": {"to": "nope", "subject": "x", "text": "x"}});
+        let http = json!({"channel": "http.request", "payload": {"connection": "billing", "path": "/x"}});
+        let other = json!({"channel": "billing", "payload": "anything"});
+        assert!(r.problems(&[ok.clone(), other.clone()]).is_empty());
+        assert_eq!(r.problems(&[off.clone()]), vec!["slack.post to #ops isn't in the policy's actions"]);
+        assert!(r.problems(&[bad.clone()])[0].starts_with("its email.send effect isn't valid"));
+        assert_eq!(r.problems(&[http]), vec!["the policy's actions allow no http.request"]);
+        // no [forkbase.actions]: every target; invalid payloads still hold
+        let open = Rules::parse("max_rows = 5").unwrap();
+        assert!(open.problems(&[off.clone()]).is_empty());
+        assert_eq!(open.problems(&[bad.clone()]).len(), 1);
+        let lax = Rules::parse("[forkbase]\ninvalid_effects = \"allow\"").unwrap();
+        assert!(lax.problems(&[bad]).is_empty());
+        assert!(Rules::parse("[forkbase.actions]\n\"tool.x\" = [\"*\"]").is_err());
+        assert!(Rules::parse("[forkbase]\nmodels = 1").is_err());
+        let d = describe(&[ok, off, other], &r);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0]["summary"], "post to #claims: hi");
+        assert!(d[0]["problem"].is_null() && d[1]["problem"].is_string());
+    }
+}

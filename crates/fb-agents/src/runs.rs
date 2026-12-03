@@ -379,6 +379,28 @@ impl Agents {
         // what it changes, kept past the merge (and for a replay)
         self.snapshot_live(&run).await;
         let policy = run.policy.clone().unwrap_or_else(|| self.cfg().default_policy.clone());
+        // the actions it queued: shown to whoever approves, and held here when the policy's own rules don't allow them
+        let rules = crate::policies::forkbase_rules(self.cfg(), &policy);
+        let count = match self.engine().op("diff", json!({ "branch": run.world, "count": true }), None).await {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                return Err(e.into());
+            }
+        };
+        // only those Forkbase will perform: with actions off (or a webhook consumer of its own) they stay events
+        let effects = match self.performed(&count).await {
+            Ok(e) => e,
+            Err(e) => {
+                self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                return Err(e);
+            }
+        };
+        let actions = crate::actions::describe(&effects, &rules);
+        let problems = rules.problems(&effects);
+        if !problems.is_empty() {
+            return self.hold_for_actions(&run, problems, actions, &count).await;
+        }
         self.observe().record(
             id,
             "run.proposed",
@@ -423,7 +445,10 @@ impl Agents {
                 let review = self.review_of(&run.world).await;
                 let version = review.as_ref().and_then(|r| r["version"].as_i64());
                 let reasons = review.as_ref().map(|r| r["reasons"].clone()).unwrap_or_else(|| e.message.clone().into());
-                let outcome = json!({ "reasons": reasons, "changes": review.as_ref().map(|r| r["changes"].clone()) });
+                let mut outcome = json!({ "reasons": reasons, "changes": review.as_ref().map(|r| r["changes"].clone()) });
+                if !actions.is_empty() {
+                    outcome["actions"] = json!(actions);
+                }
                 let c = self.db().conn().await?;
                 let n = c
                     .execute(
@@ -456,6 +481,52 @@ impl Agents {
                 Err(e.into())
             }
         }
+    }
+
+    /// The effects in a world's diff count that Forkbase will perform when it merges.
+    async fn performed(&self, count: &Value) -> Res<Vec<Value>> {
+        let mut out = vec![];
+        for e in count["effects"].as_array().into_iter().flatten() {
+            if self.performs(e["channel"].as_str().unwrap_or_default(), now_ms()).await? {
+                out.push(e.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Holds a run whose queued actions its policy's `[forkbase]` rules don't allow, at the world's version now: an
+    /// approval merges no more than that. Forkbase holds it, not the engine (whose policy may let it merge).
+    async fn hold_for_actions(&self, run: &Run, problems: Vec<String>, actions: Vec<Value>, count: &Value) -> Res<(StatusCode, Value)> {
+        let id = run.id.as_str();
+        let version = match self.engine().op("diff", json!({ "branch": run.world, "limit": 1 }), None).await {
+            Ok(v) if v["version"].as_i64().is_some() => v["version"].as_i64(),
+            Ok(_) => {
+                self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                return Err(Fail::internal("the engine's diff gave no version"));
+            }
+            Err(e) => {
+                self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                return Err(e.into());
+            }
+        };
+        let reasons = problems.join("; ");
+        let outcome = json!({
+            "reasons": reasons, "by": "forkbase", "actions": actions,
+            "changes": { "total": count["total"], "tables": count["tables"], "summary": count["summary"] },
+        });
+        let c = self.db().conn().await?;
+        let n = c
+            .execute(
+                "update agents.runs set status = 'held', held_version = $2, outcome = $3, updated_at = $4 \
+                 where id = $1 and status = 'merging'",
+                &[&id, &version, &outcome.to_string(), &now_ms()],
+            )
+            .await?;
+        if n == 1 {
+            let run = self.run(id).await?;
+            notify::held(self, &run, &outcome).await;
+        }
+        Ok((StatusCode::ACCEPTED, json!({ "status": status::HELD, "reasons": reasons, "version": version })))
     }
 
     /// The engine's review of a held world: its version, reasons and changes.
@@ -613,6 +684,17 @@ impl Agents {
             return Err(Fail::conflict("decided", format!("run {id} was decided meanwhile")));
         }
         self.end_world(&run).await;
+        if let Some(actions) = run.outcome.as_ref().and_then(|o| o["actions"].as_array()).filter(|a| !a.is_empty()) {
+            self.observe().record(
+                id,
+                "effect.dropped",
+                true,
+                None,
+                Some(by),
+                format!("{} queued action(s) dropped with the run: none was sent", actions.len()),
+                json!({ "actions": actions }),
+            );
+        }
         self.emit("run.rejected", Some(id), json!({ "run": id, "by": by, "reason": reason })).await;
         Ok(json!({ "status": status::REJECTED }))
     }
@@ -671,14 +753,76 @@ impl Agents {
             }
             Err(e) => return Err(e.into()),
         };
+        // actions not sent yet never are; those already sent stay sent (the undo can't take a message back)
+        let (cancelled, sent) = self.cancel_actions(id).await?;
         let mut outcome = run.outcome.clone().unwrap_or_else(|| json!({}));
-        outcome["undo"] = json!({ "undone": v["undone"], "skipped": v["skipped"], "by": by });
+        outcome["undo"] = json!({ "undone": v["undone"], "skipped": v["skipped"], "by": by,
+                                  "actions_cancelled": cancelled, "actions_sent": sent });
         if !self.set_status(id, &[status::MERGED], status::UNDONE, Some(&outcome), None).await? {
             return Err(Fail::conflict("not_merged", format!("run {id} was undone meanwhile")));
         }
         self.emit("run.undone", Some(id), json!({ "run": id, "undone": v["undone"], "skipped": v["skipped"], "by": by }))
             .await;
-        Ok(json!({ "status": status::UNDONE, "undone": v["undone"], "skipped": v["skipped"] }))
+        Ok(json!({ "status": status::UNDONE, "undone": v["undone"], "skipped": v["skipped"],
+                   "actions_cancelled": cancelled, "actions_sent": sent }))
+    }
+
+    /// Cancels a run's actions that weren't sent; returns how many, and the ids of those that were (or may have been).
+    async fn cancel_actions(&self, run: &str) -> Res<(u64, Vec<String>)> {
+        let c = self.db().conn().await?;
+        let n = c
+            .execute(
+                "update gateway.actions set status = 'cancelled', updated_at = $2 where run_id = $1 and status = 'pending'",
+                &[&run, &now_ms()],
+            )
+            .await?;
+        let sent = c
+            .query(
+                "select effect_id from gateway.actions where run_id = $1 and status in ('done', 'running', 'failed') order by created_at",
+                &[&run],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        if n > 0 {
+            self.observe().record(
+                run,
+                "action.cancelled",
+                true,
+                None,
+                None,
+                format!("{n} action(s) not sent yet cancelled by the undo"),
+                json!({ "cancelled": n }),
+            );
+        }
+        Ok((n, sent))
+    }
+
+    /// The actions a merged run released, as `GET /runs/:id` shows them.
+    pub(crate) async fn actions_of(&self, run: &str) -> Res<Vec<Value>> {
+        let c = self.db().conn().await?;
+        let rows = c
+            .query(
+                "select effect_id, channel, payload, status, attempts, result, last_error, next_at, updated_at \
+                 from gateway.actions where run_id = $1 order by created_at, effect_id",
+                &[&run],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let channel: String = r.get(1);
+                let payload: Value = serde_json::from_str(&r.get::<_, String>(2)).unwrap_or(Value::Null);
+                let summary = crate::actions::Action::parse(&channel, &payload).ok().map(|a| a.summary());
+                json!({
+                    "id": r.get::<_, String>(0), "channel": channel, "summary": summary, "status": r.get::<_, String>(3),
+                    "attempts": r.get::<_, i32>(4),
+                    "result": r.get::<_, Option<String>>(5).and_then(|x| serde_json::from_str::<Value>(&x).ok()),
+                    "error": r.get::<_, Option<String>>(6), "next_at": r.get::<_, i64>(7), "updated_at": r.get::<_, i64>(8),
+                })
+            })
+            .collect())
     }
 
     /// Ends runs past their time: open ones after `expires_at`, held ones `hold_ttl_s` after they were held.

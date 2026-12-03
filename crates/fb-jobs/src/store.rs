@@ -141,11 +141,18 @@ impl Jobs {
                 &[&(now_ms() - 86_400_000)],
             )
             .await?;
+        let bound: Vec<(String, String)> = c
+            .query("select function_name, connection from gateway.bindings order by 1, 2", &[])
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
         let list: Vec<Value> = rows
             .iter()
             .map(function_row)
             .map(|f| {
                 let mut v = self.show_function(&f);
+                v["connections"] = json!(bound.iter().filter(|(fname, _)| *fname == f.name).map(|(_, c)| c.clone()).collect::<Vec<String>>());
                 let mut counts = Map::new();
                 let mut last: Option<i64> = None;
                 for s in stats.iter().filter(|s| s.get::<_, String>(0) == f.id) {
@@ -305,6 +312,22 @@ impl Jobs {
             }
             _ => return Err(Fail::bad("env: an object of NAME to value")),
         };
+        let connections: Option<Vec<String>> = match &req["connections"] {
+            Value::Null => None,
+            Value::Array(a) => Some(
+                a.iter()
+                    .map(|x| x.as_str().map(String::from).ok_or_else(|| Fail::bad("connections: a list of connections' names")))
+                    .collect::<Res<Vec<_>>>()?,
+            ),
+            _ => return Err(Fail::bad("connections: a list of connections' names (the gateway's)")),
+        };
+        if let Some(names) = &connections {
+            for n in names {
+                if self.connections().get(n).await?.is_none() {
+                    return Err(Fail::bad(format!("connections: there is no connection {n} (POST /gateway/v1/connections)")));
+                }
+            }
+        }
         let sealed = self.sealer().seal(Value::Object(env).to_string().as_bytes());
         let now = now_ms();
         let mut c = self.db().conn().await?;
@@ -345,8 +368,12 @@ impl Jobs {
             .await?;
         }
         tx.commit().await?;
+        if let Some(names) = &connections {
+            self.connections().bind(name, names).await?;
+        }
         let f = self.function(name).await?;
         let mut out = self.show_function(&f);
+        out["connections"] = json!(self.connections().bindings(name).await?);
         if self.runtime(&f.runtime).is_none() {
             out["warning"] = json!(format!("{} is not installed on this server: its jobs wait for one that has it", f.runtime));
         }
@@ -369,6 +396,7 @@ impl Jobs {
         c.execute("delete from jobs.schedules where function_id = $1", &[&f.id]).await?;
         c.execute("delete from jobs.versions where function_id = $1", &[&f.id]).await?;
         c.execute("delete from jobs.functions where id = $1", &[&f.id]).await?;
+        c.execute("delete from gateway.bindings where function_name = $1", &[&f.name]).await?;
         self.load_triggers().await?;
         Ok(json!({ "name": name, "deleted": true }))
     }

@@ -106,6 +106,7 @@ fn admin_only(path: &str) -> bool {
         || path == format!("{PREFIX}/backups/dump")
         || path.starts_with("/auth/v1/admin/keys")
         || path.starts_with("/mcp")
+        || path.starts_with("/gateway/v1/connections")
 }
 
 /// The last segment of `/agents/v1/runs/<id>/<what>` or `/jobs/v1/jobs/<id>/<what>`, when the path is one.
@@ -146,6 +147,9 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
         if action_on(path, "/jobs/v1/schedules/").as_deref() == Some("run") {
             return Ok(());
         }
+        if matches!(action_on(path, "/gateway/v1/actions/").as_deref(), Some("retry" | "dismiss")) {
+            return Ok(());
+        }
     }
     Err(match role {
         Role::Viewer => "viewers only read: ask an admin to make you an operator or admin".to_string(),
@@ -161,11 +165,20 @@ fn audited(path: &str) -> bool {
         || path.starts_with("/agents/v1/approvals/")
         || path.starts_with("/auth/v1/admin/settings")
         || matches!(action_on(path, "/agents/v1/runs/").as_deref(), Some("approve" | "reject" | "undo" | "discard"))
+        || path.starts_with("/gateway/v1/")
 }
 
 /// What a path is about, for the audit log: the id or name after the collection.
 fn target_of(path: &str) -> Option<String> {
-    for base in ["/agents/v1/runs/", "/jobs/v1/jobs/", "/agents/v1/policies/", &format!("{PREFIX}/members/"), "/rest/v1/"] {
+    for base in [
+        "/agents/v1/runs/",
+        "/jobs/v1/jobs/",
+        "/agents/v1/policies/",
+        &format!("{PREFIX}/members/"),
+        "/rest/v1/",
+        "/gateway/v1/connections/",
+        "/gateway/v1/actions/",
+    ] {
         if let Some(rest) = path.strip_prefix(base) {
             let t = rest.split('/').next().unwrap_or("");
             if !t.is_empty() {
@@ -693,6 +706,12 @@ mod tests {
         assert!(!audited("/agents/v1/runs/run_1/sql"));
         assert!(!audited("/agents/v1/policies/check"));
         assert!(audited("/agents/v1/policies/careful"));
+        assert!(audited("/gateway/v1/connections/slack"));
+        assert!(admin_only("/gateway/v1/connections"));
+        assert!(allowed(Role::Operator, &Method::POST, "/gateway/v1/actions/eff_1/retry").is_ok());
+        assert!(allowed(Role::Operator, &Method::POST, "/gateway/v1/actions/eff_1/dismiss").is_ok());
+        assert!(allowed(Role::Operator, &Method::GET, "/gateway/v1/connections").is_err());
+        assert!(allowed(Role::Operator, &Method::GET, "/gateway/v1/actions").is_ok());
     }
 
     #[test]

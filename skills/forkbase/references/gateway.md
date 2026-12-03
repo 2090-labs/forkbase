@@ -1,0 +1,135 @@
+<!-- Generated from docs/gateway.md by docs/build-llms.sh: edit that file, not this one. -->
+
+# Gateway: connections and actions
+
+The gateway (`/gateway/v1`) holds what agents use through Forkbase instead of holding it themselves:
+
+- **Connections:** each credential once (Slack, SMTP, an HTTP API, a model provider, an MCP server), sealed, by name.
+- **Actions:** a Slack post, an email or an HTTP request that a run queues in its world and Forkbase sends **only
+  after the run merges**: never for a rejected, discarded or expired run, and checked against the policy before.
+
+Every route takes the service key. In the dashboard, admins manage connections (**Settings, Connections**) and anyone
+sees actions (**Agents, Actions**); operators may retry or dismiss a failed action.
+
+## Connections
+
+```sh
+curl -X POST $FORKBASE_URL/gateway/v1/connections -H "apikey: $SERVICE_KEY" -H "content-type: application/json" -d '{
+  "name": "slack", "kind": "slack",
+  "secret": { "bot_token": "xoxb-..." },
+  "meta": { "default_channel": "#claims" }
+}'
+```
+
+A name is a lowercase letter then 1 to 40 lowercase letters, digits or `_`. Each kind takes a fixed set of fields;
+an unknown field is refused, so a secret under the wrong name is never stored in the clear.
+
+| `kind` | `secret` | `meta` |
+|---|---|---|
+| `slack` | `bot_token` (`chat:write`), `signing_secret`? | `team_id`?, `default_channel`?, `base_url`? (`https://slack.com/api`) |
+| `smtp` | `password`? | `host`, `port`, `from` (`Ops <ops@yourco.com>`), `username`?, `tls`? (`starttls` default, `tls`, `none`) |
+| `http` | `header_value` (`Bearer ...`) | `base_url`, `header_name`? (`Authorization`), `allow_private`? |
+| `anthropic` | `api_key` | `base_url`? (`https://api.anthropic.com`) |
+| `openai` | `api_key` | `base_url`? (`https://api.openai.com`), `organization`? |
+| `openai_compatible` | `api_key`? | `base_url`, `organization`?, `allow_private`? |
+| `mcp` | `bearer_token`? | `url`, `allow_private`? |
+
+- **Sealed.** Secret fields are sealed with a key made from the instance's secret. No response, log, ledger entry
+  or audit row holds them: reads show `secret_hint`, `"••••"` and the last 4 characters.
+- **Read:** `GET /connections` lists them with `used_by` (bound functions, policies whose `http.request` actions
+  name them, actions not sent yet that name them) and `last_used_at`.
+- **Change:** `PATCH /connections/{name} {meta?, secret?}`: meta fields given replace theirs (`null` removes one); a
+  `secret` replaces the whole secret. Actions read a connection when they are sent, so a rotated key is used at once.
+- **Delete:** `DELETE /connections/{name}` answers 409 with `used_by` while something uses it, unless `?force=true`.
+- **Test:** `POST /connections/{name}/test` makes one cheap call (Slack `auth.test`, SMTP `NOOP`, `HEAD base_url`,
+  `GET /v1/models`, MCP `initialize`) within 10 s and answers `{ok, detail}`. The detail never repeats what the far
+  end sent beyond a status.
+- **Private addresses.** Before a request, its host is resolved and every address checked; loopback, private,
+  link-local (`169.254.169.254`), unique-local and similar addresses are refused, and the request goes to the
+  checked address (a second lookup can't move it). `allow_private: true` on a connection (a local Ollama, a service
+  on your network) or `gateway.allow_private_urls` lets them through. Redirects are never followed.
+
+### Functions
+
+A function sees a connection only if it is bound to it: deploy with `"connections": ["slack", "billing"]` and each
+attempt gets `FORKBASE_CONNECTION_SLACK`, `FORKBASE_CONNECTION_BILLING`: the connection's fields (secret and meta,
+with `kind` and `base_url`) as JSON, read when the attempt starts. An unbound connection isn't there.
+
+```ts
+const billing = JSON.parse(process.env.FORKBASE_CONNECTION_BILLING!);
+await fetch(`${billing.base_url}/refunds`, { method: "POST", headers: { [billing.header_name ?? "Authorization"]: billing.header_value } });
+```
+
+Binding hands the key to the function's code: it is trusted code, run as this server's user, not a sandbox. An
+agent outside the server (an MCP client, a remote agent with a run token) never gets a key this way. Prefer actions,
+which leave the key in Forkbase.
+
+## Actions
+
+In its world, an agent queues an action with `NOTIFY ON MERGE` on one of three channels:
+
+```sql
+notify on merge "slack.post", '{"channel": "#claims", "text": "Claim 42 approved"}';
+notify on merge "email.send", '{"to": ["ada@yourco.com"], "subject": "Claim 42", "text": "Approved."}';
+notify on merge "http.request", '{"connection": "billing", "method": "POST", "path": "/refunds", "body": {"claim": 42}}';
+```
+
+| Channel | Payload | Result |
+|---|---|---|
+| `slack.post` | `channel`, `text`, `blocks`?, `thread_ts`?, `connection`? | `{ts, channel}` |
+| `email.send` | `to` (an address or up to 20), `subject`, `text`, `html`?, `connection`? | `{message_id}` |
+| `http.request` | `connection`, `path`, `method`? (`POST`), `body`?, `headers`? | `{status, body}` (body cut at 4 KB) |
+
+- `connection` defaults to the only connection of that kind (`slack`, `smtp`); none or several fail the action.
+  `http.request` always names its `http` connection and reaches only paths under its `base_url`: no other host, no
+  `..`, no `//`. It carries `Idempotency-Key: <effect id>`, and the connection's header, which a payload can't set.
+- Email addresses are taken strictly (`local@domain`, no names, brackets, commas or line breaks); a subject has no
+  line break.
+- **When.** Nothing goes out while the run is open or held. When it merges, the engine releases the effect and
+  Forkbase keeps it as an action, sent within a second or two. A rejected, discarded or expired run's actions are
+  dropped (a rejected one's ledger says `effect.dropped`). Every action is also an `effect.<channel>` event, as before.
+- **Retries.** A server error, a timeout or a 429 is tried again after 1 min, 5 min, 30 min, 2 h and 6 h
+  (`gateway.retry_waits_s`); a 429's `Retry-After` is used instead, up to an hour. A refusal (a 4xx, Slack's
+  `channel_not_found`, an invalid payload, a missing connection) fails it at once. `POST /actions/{id}/retry` sends
+  a failed one again with its tries started over; `POST /actions/{id}/dismiss` sets it aside.
+- **At least once.** If the server stops between the call and its record, the action is tried again: a Slack post or
+  an email may then arrive twice; an HTTP receiver can drop the repeat by its `Idempotency-Key`.
+- **Undo.** Undoing a merged run cancels its actions not sent yet. The ones already sent stay sent: the undo answer
+  lists them (`actions_sent`), so whoever undid it can follow up.
+- **On the run.** `GET /agents/v1/runs/{id}` has `actions`: before the merge, what it queued with a one-line
+  `summary` and any `problem`; after, each action's `status`, `attempts` and `result`. The approval page and the
+  dashboard's run view list them, so approving a run is approving what it sends. The [ledger](observability.md)
+  records `action.queued`, `action.done`, `action.retry`, `action.failed` and `effect.dropped`.
+- `GET /gateway/v1/actions?status=&run=&limit=` lists actions, newest first; `status` is `pending`, `running`,
+  `done`, `failed`, `dismissed` or `cancelled`.
+
+### Actions in policies
+
+A policy file's `[forkbase]` table holds rules Forkbase checks itself (the engine never sees them):
+
+```toml
+# policies/claims.toml
+max_rows = 20
+
+[forkbase]
+invalid_effects = "hold"          # the default; "allow" lets an invalid payload merge (its action then fails)
+
+[forkbase.actions]
+"slack.post" = ["#claims", "#ops"]
+"email.send" = ["*@yourco.com", "finance@partner.com"]
+"http.request" = ["billing:POST /refunds", "billing:* /refunds/*"]
+```
+
+When a run is proposed, every action it queued is checked. An invalid payload, or a target its channel's list
+doesn't name, **holds the run** for a person with the reason (`slack.post to #random isn't in the policy's
+actions`); approving it merges no more than what was held. Without `[forkbase.actions]` every target is allowed;
+with it, a channel it doesn't list allows none. Slack channels match as written (case aside), emails by address or
+`*@domain`, HTTP requests as `<connection>:<METHOD> <path>` (`*` for any method, a trailing `*` for a path prefix,
+the query left out). The engine's own rules (`max_effects`, `effects_per_hour`, `review_channels`) still apply.
+
+### Turning actions off
+
+`gateway.actions` is `auto` (the default), `on` or `off`. With `auto`, Forkbase doesn't send these three channels
+while a webhook listens for them (`*`, `effect.*` or the channel's own event): a consumer of your own would send them
+twice. Effects queued before the first start of a version with actions are never sent. With actions off, the three
+channels are events only, as other channels are.

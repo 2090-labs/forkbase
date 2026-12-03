@@ -384,6 +384,29 @@ impl Default for Agents {
     }
 }
 
+/// The gateway (`/gateway/v1`): connections (sealed credentials for Slack, SMTP, HTTP APIs, model providers) and the
+/// actions Forkbase performs once a run merges (`slack.post`, `email.send`, `http.request`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Gateway {
+    /// Whether Forkbase performs `slack.post`, `email.send` and `http.request` effects itself: `auto` (on, unless a
+    /// webhook subscribes to `effect.*` or one of those channels, which would send twice), `on` or `off`.
+    pub actions: String,
+    /// Let `http` and `mcp` connections reach private, loopback and link-local addresses (a local Ollama, a service
+    /// on this network). A connection can also allow it alone (`allow_private` in its meta).
+    pub allow_private_urls: bool,
+    /// How long an action that may go through later (a server error, a timeout, a rate limit) waits before each try
+    /// again, in seconds; it gets one try more than this list is long. A 429's `Retry-After` is used instead (at most
+    /// an hour).
+    pub retry_waits_s: Vec<u64>,
+}
+
+impl Default for Gateway {
+    fn default() -> Self {
+        Gateway { actions: "auto".into(), allow_private_urls: false, retry_waits_s: vec![60, 300, 1800, 7200, 21600] }
+    }
+}
+
 /// Jobs (`/jobs/v1`): deployed TypeScript, JavaScript and Python functions run as jobs, by API, on a schedule, after a
 /// delay or on a trigger, with retries and a step journal.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -477,6 +500,7 @@ struct File {
     agents: Agents,
     jobs: Jobs,
     observe: Observe,
+    gateway: Gateway,
 }
 
 impl Default for File {
@@ -493,6 +517,7 @@ impl Default for File {
             agents: Agents::default(),
             jobs: Jobs::default(),
             observe: Observe::default(),
+            gateway: Gateway::default(),
         }
     }
 }
@@ -530,6 +555,8 @@ pub struct Config {
     pub agents: Agents,
     pub jobs: Jobs,
     pub observe: Observe,
+    /// `[gateway]`.
+    pub gateway: Gateway,
 }
 
 impl Config {
@@ -634,6 +661,8 @@ impl Config {
                 "FORKBASE_JOB_WORKERS" => {
                     f.jobs.workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
                 }
+                "FORKBASE_GATEWAY_ACTIONS" => f.gateway.actions = v.trim().to_string(),
+                "FORKBASE_ALLOW_PRIVATE_URLS" => f.gateway.allow_private_urls = flag(&k, &v)?,
                 "FORKBASE_TRIAL_WORKERS" => {
                     f.jobs.trial_workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
                 }
@@ -691,8 +720,15 @@ impl Config {
         if agents.policies.is_relative() {
             agents.policies = base.join(&agents.policies);
         }
+        if f.gateway.retry_waits_s.len() > 20 || f.gateway.retry_waits_s.iter().any(|w| *w == 0 || *w > 86_400) {
+            return Err(ConfigError::Invalid("gateway.retry_waits_s: at most 20 waits, each 1 to 86400 seconds".into()));
+        }
+        if !matches!(f.gateway.actions.as_str(), "auto" | "on" | "off") {
+            return Err(ConfigError::Invalid(format!("gateway.actions {:?}: auto, on or off", f.gateway.actions)));
+        }
         let cfg = Config {
             agents,
+            gateway: f.gateway,
             jobs: f.jobs,
             observe,
             listen,
@@ -853,6 +889,8 @@ impl Config {
              [jobs]\nenabled = true\nworkers = 4\ntrial_workers = 2   # dry runs, eval cases and replays\n# node_bin = \"/usr/local/bin/node\"   # default: node on PATH\n\
              # python_bin = \"/usr/bin/python3\"   # default: python3 on PATH\n\
              timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n\n\
+             [gateway]\nactions = \"auto\"   # Forkbase sends slack.post, email.send and http.request effects after a merge\n\
+             allow_private_urls = false\n\n\
              [observe]\nretention_days = 30   # the run ledger\nsql_text_bytes = 4000\n\
              # otlp_endpoint = \"http://127.0.0.1:4318\"   # or OTEL_EXPORTER_OTLP_ENDPOINT; headers: OTEL_EXPORTER_OTLP_HEADERS\n\
              service_name = \"forkbase\"\nmetrics_every_s = 60\n"
