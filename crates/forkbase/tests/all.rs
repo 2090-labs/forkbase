@@ -18,6 +18,7 @@ mod mcp;
 mod ops;
 mod observe;
 mod rest;
+mod slack;
 mod storage;
 mod studio;
 mod trials;

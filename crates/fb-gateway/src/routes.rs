@@ -20,6 +20,11 @@ pub fn router(g: Gateway) -> Router {
         .route(&format!("{p}/actions/{{id}}/{{what}}"), post(decide))
         .route(&format!("{p}/prices"), get(prices))
         .route(&format!("{p}/prices/{{model}}"), axum::routing::put(put_price).delete(delete_price))
+        .route(&format!("{p}/slack"), get(slack_status))
+        .route(&format!("{p}/slack/manifest"), get(slack_manifest))
+        .route(&format!("{p}/slack/link"), post(slack_link))
+        .route(&format!("{p}/slack/test"), post(slack_test))
+        .route(&format!("{p}/slack/users/{{id}}"), axum::routing::delete(slack_unlink))
         .with_state(g)
 }
 
@@ -130,4 +135,38 @@ async fn put_price(State(g): State<Gateway>, h: HeaderMap, Path(model): Path<Str
 async fn delete_price(State(g): State<Gateway>, h: HeaderMap, Path(model): Path<String>) -> Out {
     g.service(&h).await?;
     Ok(Json(g.delete_price(&model).await?).into_response())
+}
+
+async fn slack_status(State(g): State<Gateway>, h: HeaderMap) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.slack_status().await?).into_response())
+}
+
+async fn slack_manifest(State(g): State<Gateway>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
+    g.service(&h).await?;
+    let name = q.get("name").map(|n| n.trim()).filter(|n| !n.is_empty() && n.len() <= 35).unwrap_or("Forkbase");
+    Ok(Json(crate::slack::manifest(name)).into_response())
+}
+
+/// The member the team gate let through (`x-forkbase-member`), by email.
+fn member_email(h: &HeaderMap) -> Option<String> {
+    h.get(fb_core::MEMBER_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|m| m["email"].as_str().map(String::from))
+}
+
+async fn slack_link(State(g): State<Gateway>, h: HeaderMap) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.slack_link_code(member_email(&h).as_deref()).await?).into_response())
+}
+
+async fn slack_test(State(g): State<Gateway>, h: HeaderMap) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.slack_test().await?).into_response())
+}
+
+async fn slack_unlink(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.slack_unlink(&id).await?).into_response())
 }

@@ -6,6 +6,8 @@ themselves:
 - **Connections:** each credential once (Slack, SMTP, an HTTP API, a model provider, an MCP server), sealed, by name.
 - **Actions:** a Slack post, an email or an HTTP request that a run queues in its world and Forkbase sends **only
   after the run merges**: never for a rejected, discarded or expired run, and checked against the policy before.
+- **[Slack approvals](#slack-approvals):** held runs posted to a channel, where a linked team member approves or
+  rejects them as themself.
 - **[Models](#models):** calls to Anthropic, OpenAI or an OpenAI-compatible server with the run's token, within the
   policy's models and budgets, with tokens and cost counted on the run.
 
@@ -27,7 +29,7 @@ an unknown field is refused, so a secret under the wrong name is never stored in
 
 | `kind` | `secret` | `meta` |
 |---|---|---|
-| `slack` | `bot_token` (`chat:write`), `signing_secret`? | `team_id`?, `default_channel`?, `base_url`? (`https://slack.com/api`) |
+| `slack` | `bot_token` (`chat:write`), `signing_secret`?, `app_token`? ([approvals](#slack-approvals)) | `team_id`?, `default_channel`?, `approvals_channel`?, `base_url`? (`https://slack.com/api`) |
 | `smtp` | `password`? | `host`, `port`, `from` (`Ops <ops@yourco.com>`), `username`?, `tls`? (`starttls` default, `tls`, `none`) |
 | `http` | `header_value` (`Bearer ...`) | `base_url`, `header_name`? (`Authorization`), `allow_private`? |
 | `anthropic` | `api_key` | `base_url`? (`https://api.anthropic.com`), `allow_private`? |
@@ -134,6 +136,48 @@ the query left out). The engine's own rules (`max_effects`, `effects_per_hour`, 
 while a webhook listens for them (`*`, `effect.*` or the channel's own event): a consumer of your own would send them
 twice. Effects queued before the first start of a version with actions are never sent. With actions off, the three
 channels are events only, as other channels are.
+
+## Slack approvals
+
+A Slack app of your own posts every held run to a channel with **Approve** and **Reject**. A click decides as the
+team member that Slack account is linked to: the same approve and reject as the dashboard, with the member's email as
+the run's `decided_by` and an entry in the audit log. It uses Slack's Socket Mode, so the server needs no public URL.
+
+1. **Make the app.** `GET /gateway/v1/slack/manifest?name=Forkbase` (or **Settings, Slack**, Download the manifest) is
+   a manifest for **Create New App, From a manifest** at api.slack.com/apps: a bot with `chat:write`,
+   `chat:write.public` and `users:read`, interactivity on, Socket Mode on. Install it to your workspace.
+2. **Give Forkbase its tokens.** A `slack` connection with `bot_token` (the Bot User OAuth Token, `xoxb-`),
+   `app_token` (an App-Level Token with `connections:write`, `xapp-`) and `approvals_channel` (`#approvals`, or a
+   channel id). Invite the app to the channel if it is private.
+3. **Link people.** Each member presses **Get my link code** in **Settings, Slack** (`POST /gateway/v1/slack/link`,
+   which needs a member's own sign-in), clicks Approve or Reject on any message, and pastes the code when Slack asks.
+   A code works once, for 15 minutes.
+
+What it checks:
+
+- Only accounts of the app's own workspace decide (not Slack Connect users), and never guests: linking asks Slack
+  (`users.info`) and refuses restricted accounts.
+- Only enabled operators and admins decide. A viewer can link, and their click is refused with a note only they see.
+  A disabled or removed member's link stops working at once.
+- Reject asks why; the reason is kept with the run.
+- Every click, link and refusal goes in the audit log (method `SLACK`).
+- A message lists the tables and row counts, the actions sent on merge, the policy's reasons and the cost so far.
+  When a run has more than fits (over 10 tables or actions, or a long action), the message offers only **Open in
+  Forkbase**, so nobody approves what they couldn't see.
+- Each held run is posted once, whichever server sees it first; once it is decided anywhere (Slack, the dashboard, an
+  approval link) or expires, its message is replaced with what happened and who decided, without buttons.
+- Slack may send an interaction twice; each is handled once.
+
+Without `app_token`, held runs are still posted, with only **Open in Forkbase**. With an approvals channel set, the
+old incoming webhook (`agents.slack_webhook_url`) isn't sent too.
+
+| Route (service key; admins in the dashboard) | |
+|---|---|
+| `GET /gateway/v1/slack` | the app's state (`connected`), its channel, the linked accounts, the latest messages |
+| `GET /gateway/v1/slack/manifest?name=` | the app's manifest |
+| `POST /gateway/v1/slack/link` | the calling member's link code (`{code, expires_at, role, decides}`); any member may call it |
+| `POST /gateway/v1/slack/test` | a message to the approvals channel |
+| `DELETE /gateway/v1/slack/users/{slack_user}` | unlinks a Slack account |
 
 ## Models
 

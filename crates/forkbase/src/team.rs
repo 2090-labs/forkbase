@@ -107,6 +107,7 @@ fn admin_only(path: &str) -> bool {
         || path.starts_with("/auth/v1/admin/keys")
         || path.starts_with("/mcp")
         || path.starts_with("/gateway/v1/connections")
+        || path.starts_with("/gateway/v1/slack") && path != "/gateway/v1/slack/link"
 }
 
 /// The last segment of `/agents/v1/runs/<id>/<what>` or `/jobs/v1/jobs/<id>/<what>`, when the path is one.
@@ -133,6 +134,10 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
     }
     // any member may connect an app as themself; `oauth::consent` keeps agent grants for admins
     if *method == Method::POST && path == "/oauth/consent" {
+        return Ok(());
+    }
+    // and link their own Slack account (a viewer's link decides nothing)
+    if *method == Method::POST && path == "/gateway/v1/slack/link" {
         return Ok(());
     }
     if role == Role::Operator && *method == Method::POST {
@@ -714,6 +719,9 @@ mod tests {
         assert!(allowed(Role::Operator, &Method::GET, "/gateway/v1/connections").is_err());
         assert!(allowed(Role::Operator, &Method::GET, "/gateway/v1/actions").is_ok());
         assert!(allowed(Role::Viewer, &Method::GET, "/gateway/v1/prices").is_ok());
+        assert!(allowed(Role::Viewer, &Method::POST, "/gateway/v1/slack/link").is_ok());
+        assert!(allowed(Role::Operator, &Method::GET, "/gateway/v1/slack").is_err());
+        assert!(allowed(Role::Operator, &Method::DELETE, "/gateway/v1/slack/users/U1").is_err());
         assert!(allowed(Role::Operator, &Method::PUT, "/gateway/v1/prices/gpt-5").is_err());
         assert_eq!(target_of("/gateway/v1/prices/claude-haiku-5-5").as_deref(), Some("claude-haiku-5-5"));
     }

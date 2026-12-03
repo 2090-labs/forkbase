@@ -667,7 +667,7 @@ impl Agents {
     }
 
     /// `POST /runs/:id/approve`: a person merges the held run, no more than the version it was held at.
-    pub(crate) async fn approve(&self, id: &str, by: &str) -> Res<Value> {
+    pub async fn approve(&self, id: &str, by: &str) -> Res<Value> {
         let run = self.run(id).await?;
         if run.status != status::HELD {
             return Err(Fail::conflict("not_held", format!("run {id} is {}, not held for approval", run.status)));
@@ -713,7 +713,7 @@ impl Agents {
     }
 
     /// `POST /runs/:id/reject`: a person drops the held (or open) run's world.
-    pub(crate) async fn reject(&self, id: &str, by: &str, reason: Option<&str>) -> Res<Value> {
+    pub async fn reject(&self, id: &str, by: &str, reason: Option<&str>) -> Res<Value> {
         let run = self.run(id).await?;
         if !matches!(run.status.as_str(), status::HELD | status::OPEN) {
             return Err(Fail::conflict("decided", format!("run {id} is {}", run.status)));

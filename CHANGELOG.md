@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Slack approvals: a Slack app of your own (Socket Mode, made from `GET /gateway/v1/slack/manifest`) posts each held
+  run to `approvals_channel` with Approve and Reject. A click decides as the team member the Slack account is linked
+  to (a one-time code from **Settings, Slack**), with the same checks and audit log as the dashboard; viewers, guests
+  and other workspaces are refused. The message is replaced with the decision once the run is decided anywhere.
+
 ## 0.3.0 (2026-12-04)
 
 - **Dry runs, evals and replay**: a run has a `mode` (`live`, `dry`, `eval`, `replay`); a dry run, eval or replay runs

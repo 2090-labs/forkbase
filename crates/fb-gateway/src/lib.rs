@@ -20,6 +20,7 @@ mod net;
 mod prices;
 mod routes;
 mod send;
+mod slack;
 
 pub use connections::{Connections, KINDS};
 
@@ -123,10 +124,15 @@ impl Gateway {
 
     /// The background work: the actions' executor, when agents are on and `gateway.actions` isn't off.
     pub fn start(&self) -> Vec<tokio::task::JoinHandle<()>> {
-        if self.inner.agents.is_none() || self.inner.cfg.actions == "off" {
+        if self.inner.agents.is_none() {
             return vec![];
         }
-        vec![actions::start(self.clone())]
+        // the Slack app: held runs posted for approval, and its Socket Mode connection
+        let mut v = vec![slack::start(self.clone()), slack::start_socket(self.clone())];
+        if self.inner.cfg.actions != "off" {
+            v.push(actions::start(self.clone()));
+        }
+        v
     }
 }
 
