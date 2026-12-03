@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 (2026-12-04)
+
 - **Dry runs, evals and replay**: a run has a `mode` (`live`, `dry`, `eval`, `replay`); a dry run, eval or replay runs
   the agent for real in its world but can't merge, send an effect or trigger anything, and says what its policy
   would have done. Every run keeps a snapshot. `forkbase try`, `forkbase eval` (TOML suites, `repeat`, JUnit output) and
