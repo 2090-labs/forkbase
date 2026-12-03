@@ -113,6 +113,10 @@ A provider is on when it has both an id and a secret.
 | `undo_window` | `FORKBASE_UNDO_WINDOW` | `7 days` | chronos mode: how far back merges can be undone |
 | `slack_webhook_url` | `FORKBASE_SLACK_WEBHOOK_URL` | | `https://` Slack incoming webhook for held runs |
 | `approver_emails` | `FORKBASE_APPROVER_EMAILS` (commas) | `[]` | who is emailed an approval link |
+| `snapshots` | | `true` | keep what each live run changed when it is proposed (trials' are always kept) |
+| `snapshot_rows` | | `500` | the most changed rows a snapshot keeps (the rest are counted) |
+| `snapshot_days` | `FORKBASE_SNAPSHOT_DAYS` | `30` | snapshots are deleted after this (0: kept) |
+| `snapshot_mask` | | `[]` | columns a snapshot never keeps the values of: `["users.email"]` |
 
 ## `[jobs]`
 
@@ -120,6 +124,7 @@ A provider is on when it has both an id and a secret.
 |---|---|---|---|
 | `enabled` | `FORKBASE_JOBS` | `true` | this server runs jobs |
 | `workers` | `FORKBASE_JOB_WORKERS` | `4` | jobs at once (1 to 256) |
+| `trial_workers` | `FORKBASE_TRIAL_WORKERS` | `2` | trial jobs (dry runs, eval cases, replays) at once, apart from `workers` |
 | `node_bin` | `FORKBASE_NODE_BIN` | `node` on `PATH` | `.ts` needs Node 22.6+ |
 | `python_bin` | `FORKBASE_PYTHON_BIN` | `python3` on `PATH` | |
 | `timeout_s` | | `300` | a function's default time limit |

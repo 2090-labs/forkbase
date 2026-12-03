@@ -273,6 +273,8 @@ export type Job = {
   updated_at: number;
   finished_at: number | null;
   depth: number;
+  /** live, or a trial: dry (tried by hand), eval (an eval case), replay. A trial never merges or sends anything. */
+  mode?: "live" | "dry" | "eval" | "replay";
   attempt_log?: Attempt[];
   steps?: { name: string; result: any; attempt: number; created_at: number }[];
 };

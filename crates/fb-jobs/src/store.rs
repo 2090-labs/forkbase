@@ -413,6 +413,61 @@ impl Jobs {
         }
     }
 
+    /// Starts a trial job of `f` (a dry run, an eval case or a replay): at `version` of its code, tried once, in
+    /// the trial pool. `spec` is the run's `{mode, setup, checks, replay_of}`.
+    pub async fn enqueue_trial(&self, f: &Function, version: i32, payload: &Value, spec: &Value, source: &str) -> Res<Value> {
+        let text = payload.to_string();
+        if text.len() > MAX_JSON {
+            return Err(Fail::bad(format!("payload: at most {} KB of JSON", MAX_JSON / 1024)));
+        }
+        let spec_text = spec.to_string();
+        if spec_text.len() > MAX_JSON {
+            return Err(Fail::bad(format!("setup and checks: at most {} KB of JSON", MAX_JSON / 1024)));
+        }
+        let mode = spec["mode"].as_str().unwrap_or("dry");
+        let id = fb_core::id("job_");
+        let now = now_ms();
+        let c = self.db().conn().await?;
+        // the trial's row first: the worker never sees the job without it
+        c.execute("insert into jobs.trials (job_id, mode, spec) values ($1, $2, $3)", &[&id, &mode, &spec_text]).await?;
+        c.execute(
+            "insert into jobs.jobs (id, function_id, function, version, status, payload, max_attempts, run_at, source, \
+             depth, dedupe, created_at, updated_at) values ($1, $2, $3, $4, 'queued', $5, 1, $6, $7, 0, $1, $6, $6)",
+            &[&id, &f.id, &f.name, &version, &text, &now, &source],
+        )
+        .await?;
+        self.wake();
+        self.job(&id).await
+    }
+
+    /// A trial job's spec, None for a live job.
+    pub(crate) async fn trial_of(&self, id: &str) -> Res<Option<Value>> {
+        let c = self.db().conn().await?;
+        let rows = c.query("select spec from jobs.trials where job_id = $1", &[&id]).await?;
+        Ok(rows.first().and_then(|r| serde_json::from_str(&r.get::<_, String>(0)).ok()))
+    }
+
+    /// Whether job `id` is a trial (its events are never recorded).
+    pub(crate) async fn is_trial(&self, id: &str) -> bool {
+        matches!(self.trial_of(id).await, Ok(Some(_)))
+    }
+
+    /// Each job's `mode` (live, dry, eval or replay).
+    async fn with_modes(&self, jobs: &mut [Value]) -> Res<()> {
+        let ids: Vec<String> = jobs.iter().filter_map(|j| j["id"].as_str().map(|s| format!("'{}'", s.replace('\'', "''")))).collect();
+        let mut modes = std::collections::HashMap::new();
+        if !ids.is_empty() {
+            let c = self.db().conn().await?;
+            let rows = c.query(&format!("select job_id, mode from jobs.trials where job_id in ({})", ids.join(", ")), &[]).await?;
+            modes = rows.iter().map(|r| (r.get::<_, String>(0), r.get::<_, String>(1))).collect();
+        }
+        for j in jobs.iter_mut() {
+            let m = j["id"].as_str().and_then(|id| modes.get(id)).map_or("live", String::as_str).to_string();
+            j["mode"] = json!(m);
+        }
+        Ok(())
+    }
+
     fn show_job(r: &tokio_postgres::Row) -> Value {
         json!({
             "id": r.get::<_, String>(0), "function": r.get::<_, String>(1), "version": r.get::<_, i32>(2),
@@ -433,6 +488,7 @@ impl Jobs {
         let rows = c.query(&format!("select {} from jobs.jobs where id = $1", Self::JOB_COLS), &[&id]).await?;
         let r = rows.first().ok_or_else(|| Fail::not_found(format!("no job {id}")))?;
         let mut v = Self::show_job(r);
+        self.with_modes(std::slice::from_mut(&mut v)).await?;
         let attempts = c
             .query(
                 "select n, status, error, exit_code, logs, started_at, ended_at from jobs.attempts where job_id = $1 order by n",
@@ -473,7 +529,8 @@ impl Jobs {
                 &[&function, &status, &before, &limit.clamp(1, 500)],
             )
             .await?;
-        let jobs: Vec<Value> = rows.iter().map(Self::show_job).collect();
+        let mut jobs: Vec<Value> = rows.iter().map(Self::show_job).collect();
+        self.with_modes(&mut jobs).await?;
         let counts = c.query("select status, count(*) from jobs.jobs group by status", &[]).await?;
         let mut m = Map::new();
         for r in &counts {

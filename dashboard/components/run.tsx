@@ -74,7 +74,7 @@ function opOf(c: Change) {
   return c.before === null ? "add" : c.after === null ? "del" : "chg";
 }
 
-function RowsView({ changes }: { changes: Change[] }) {
+export function RowsView({ changes }: { changes: Change[] }) {
   const [onlyChanged, setOnlyChanged] = useState(true);
   const byTable = useMemo(() => {
     const m = new Map<string, Change[]>();

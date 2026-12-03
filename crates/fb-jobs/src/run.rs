@@ -75,7 +75,7 @@ impl Jobs {
     /// are read, and the queue is paged through, so jobs this server can't start (another runtime, a function at its
     /// concurrency) never hold back the ones after them.
     async fn claim_due(&self) -> Res<usize> {
-        if self.inner.slots.available_permits() == 0 {
+        if self.inner.slots.available_permits() == 0 && self.inner.trial_slots.available_permits() == 0 {
             return Ok(0);
         }
         let runtimes: Vec<&str> = ["node", "python"].into_iter().filter(|r| self.runtime(r).is_some()).collect();
@@ -85,7 +85,14 @@ impl Jobs {
         let only = runtimes.iter().map(|r| format!("'{r}'")).collect::<Vec<_>>().join(", ");
         let now = now_ms();
         let c = self.db().conn().await?;
-        let running = c.query("select function_id, count(*) from jobs.jobs where status = 'running' group by function_id", &[]).await?;
+        // trials hold no function's concurrency
+        let running = c
+            .query(
+                "select j.function_id, count(*) from jobs.jobs j left join jobs.trials t on t.job_id = j.id \
+                 where j.status = 'running' and t.job_id is null group by j.function_id",
+                &[],
+            )
+            .await?;
         drop(c);
         let mut busy: HashMap<String, i64> = running.iter().map(|r| (r.get(0), r.get(1))).collect();
         let mut started = 0;
@@ -95,8 +102,8 @@ impl Jobs {
             let due = c
                 .query(
                     &format!(
-                        "select j.id, j.function_id, f.concurrency from jobs.jobs j join jobs.functions f on f.id = j.function_id \
-                         where j.status = 'queued' and j.run_at <= $1 and not f.disabled and f.runtime in ({only}) \
+                        "select j.id, j.function_id, f.concurrency, t.job_id from jobs.jobs j join jobs.functions f on f.id = j.function_id \
+                         left join jobs.trials t on t.job_id = j.id where j.status = 'queued' and j.run_at <= $1 and not f.disabled and f.runtime in ({only}) \
                          order by j.run_at, j.created_at, j.id limit {PAGE} offset {}",
                         page * PAGE
                     ),
@@ -105,15 +112,20 @@ impl Jobs {
                 .await?;
             drop(c);
             for r in &due {
-                let (id, fid, limit): (String, String, i32) = (r.get(0), r.get(1), r.get(2));
+                let (id, fid, limit, trial): (String, String, i32, bool) = (r.get(0), r.get(1), r.get(2), r.get::<_, Option<String>>(3).is_some());
+                let limit = if trial { 0 } else { limit };
                 let n = busy.entry(fid.clone()).or_default();
                 if limit > 0 && *n >= limit as i64 {
                     continue;
                 }
-                let Ok(permit) = self.inner.slots.clone().try_acquire_owned() else { return Ok(started) };
+                let pool = if trial { &self.inner.trial_slots } else { &self.inner.slots };
+                // this pool is full: the other's jobs further on may still start
+                let Ok(permit) = pool.clone().try_acquire_owned() else { continue };
                 let token = fb_core::token("fbj_");
                 let Some(attempt) = self.claim(&id, &fid, limit, &token).await? else { continue };
-                *n += 1;
+                if !trial {
+                    *n += 1;
+                }
                 started += 1;
                 let me = self.clone();
                 tokio::spawn(async move {
@@ -218,18 +230,23 @@ impl Jobs {
         if let Some(rt) = crate::store::runtime_of(&entry) {
             f.runtime = rt.to_string();
         }
-        let world = self.world_for(id, &f, agent_run, world).await?;
+        let trial = self.trial_of(id).await?;
+        let world = self.world_for(id, &f, agent_run, world, trial.as_ref()).await?;
         let dir = self.inner.work.join(format!("{id}-{n}"));
         let started = std::time::Instant::now();
         let (ended, exit, logs) = match self.prepare(&dir, &f, &files, &entry) {
-            Ok(entry_path) => self.spawn(id, n, token, &f, &dir, &entry_path, &payload, world.as_ref()).await?,
+            Ok(entry_path) => {
+                let mode = trial.as_ref().and_then(|t| t["mode"].as_str()).unwrap_or("live");
+                self.spawn(id, n, token, &f, &dir, &entry_path, &payload, world.as_ref(), mode).await?
+            }
             Err(e) => (Ended::Failed { error: format!("preparing its folder: {e}"), timed_out: false }, None, String::new()),
         };
         let _ = std::fs::remove_dir_all(&dir);
         tracing::debug!(job = %id, attempt = n, ms = started.elapsed().as_millis() as u64, ?ended, "jobs: attempt ended");
         match ended {
             Ended::Ok(result) => {
-                let merge = match (&world, f.propose) {
+                // a trial always ends by proposing: that is what keeps its snapshot and asks its policy, never a merge
+                let merge = match (&world, f.propose || trial.is_some()) {
                     (Some(w), true) => {
                         // an error (the engine or database away) is tried again for a while before the job fails
                         let mut m = self.propose_world(w).await;
@@ -305,7 +322,7 @@ impl Jobs {
     }
 
     /// The world a job of an agent's function works in: the one it had (still open), else a new one.
-    async fn world_for(&self, id: &str, f: &Function, run: Option<String>, sealed: Option<String>) -> Res<Option<Value>> {
+    async fn world_for(&self, id: &str, f: &Function, run: Option<String>, sealed: Option<String>, trial: Option<&Value>) -> Res<Option<Value>> {
         let Some(agent) = &f.agent else { return Ok(None) };
         let agents = self.agents().ok_or_else(|| Fail::conflict("no_agents", "agents are off on this server"))?;
         if let (Some(run), Some(sealed)) = (&run, &sealed)
@@ -326,7 +343,12 @@ impl Jobs {
                 ));
             }
         }
-        let made = agents.open_run(agent, &format!("job {} ({id})", f.name), json!({ "job": id, "function": f.name })).await?;
+        let intent = format!("job {} ({id})", f.name);
+        let meta = json!({ "job": id, "function": f.name });
+        let made = match trial {
+            Some(spec) => agents.open_trial(agent, &intent, meta, spec).await?,
+            None => agents.open_run(agent, &intent, meta).await?,
+        };
         let w = json!({ "id": made["id"], "token": made["token"], "database_url": made["database_url"] });
         let c = self.db().conn().await?;
         c.execute(
@@ -344,6 +366,10 @@ impl Jobs {
         match agents.propose_run(run).await {
             Ok((_, mut v)) => {
                 v["run"] = json!(run);
+                // a trial's rows are in its snapshot (GET /agents/v1/runs/:id/snapshot), not copied into the job
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("changes");
+                }
                 v
             }
             Err(e) if e.status.as_u16() == 409 => {
@@ -449,7 +475,9 @@ impl Jobs {
             &[&id, &text, &merge.map(|m| m.to_string()), &now],
         )
         .await?;
-        if let Some(a) = self.agents() {
+        if let Some(a) = self.agents()
+            && !self.is_trial(id).await
+        {
             a.emit_event(
                 "job.succeeded",
                 merge.and_then(|m| m["run"].as_str()),
@@ -474,6 +502,7 @@ impl Jobs {
         }
         self.end_world(id, "failed").await;
         if let Some(a) = self.agents()
+            && !self.is_trial(id).await
             && let Ok(c) = self.db().conn().await
             && let Ok(rows) = c.query("select function, depth from jobs.jobs where id = $1", &[&id]).await
             && let Some(r) = rows.first()
@@ -542,6 +571,7 @@ impl Jobs {
         entry: &Path,
         payload: &str,
         world: Option<&Value>,
+        mode: &str,
     ) -> Res<(Ended, Option<i32>, String)> {
         let rt = self.runtime(&f.runtime).ok_or_else(|| Fail::conflict("no_runtime", format!("{} is not installed here", f.runtime)))?;
         // the payload goes in a file: one environment variable is limited (128 KiB on Linux), a payload up to 1 MiB
@@ -581,7 +611,8 @@ impl Jobs {
             .env("FORKBASE_PAYLOAD_FILE", dir.join("payload.json"))
             .env("FORKBASE_ENTRY", entry)
             .env("FORKBASE_RESULT_FILE", &result_file)
-            .env("FORKBASE_MEMORY_MB", f.memory_mb.to_string());
+            .env("FORKBASE_MEMORY_MB", f.memory_mb.to_string())
+            .env("FORKBASE_RUN_MODE", mode);
         if let Some(w) = world {
             cmd.env("FORKBASE_RUN_ID", w["id"].as_str().unwrap_or_default())
                 .env("FORKBASE_RUN_TOKEN", w["token"].as_str().unwrap_or_default())

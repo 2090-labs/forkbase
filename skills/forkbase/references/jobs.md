@@ -190,8 +190,16 @@ export default async function () {
 forkbase deploy ./close-carts.ts --agent cleanup --cron "@daily"
 ```
 
+### Trying an agent function
+
+`invoke` with `"mode": "dry"` runs a job as a **trial**: in a world that never merges, sends nothing and starts
+nothing, with what it would have changed and sent, and what its policy would decide, kept in its run's snapshot.
+`forkbase try`, `forkbase eval` (test cases in `evals/*.toml`) and `forkbase replay` (a past job again, with new code)
+build on it. See [Dry runs, evals and replay](evals.md).
+
 ## Servers and workers
 
 `[jobs]` in `forkbase.toml`: `enabled` (does this server run jobs), `workers` (how many at once, default 4),
+`trial_workers` (trial jobs at once, apart from `workers`, default 2),
 `node_bin`, `python_bin`, the limits above, `log_bytes`, `keep_days`. A server without a runtime leaves those jobs to
 one that has it; a server with `enabled = false` takes functions and jobs over the API but runs none.

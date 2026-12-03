@@ -38,6 +38,12 @@ impl Agents {
     /// Records an event and queues it for every webhook that listens for it. Never fails the caller: an event that
     /// can't be recorded is logged.
     pub(crate) async fn emit(&self, kind: &str, run: Option<&str>, payload: Value) {
+        // a trial (dry run, eval case, replay) records no events: no webhook hears of it, no trigger starts from it
+        if let Some(r) = run
+            && self.is_trial(r).await
+        {
+            return;
+        }
         if let Err(e) = self.try_emit(&fb_core::id("evt_"), kind, run, &payload).await {
             tracing::warn!(kind, "recording an event: {}", e.message);
         }

@@ -22,7 +22,10 @@ mod notify;
 mod policies;
 mod routes;
 mod runs;
+mod trials;
 mod workspace;
+
+pub use trials::{TrialSpec, compare, restore_rows, split_key};
 
 pub use notify::signature;
 
@@ -363,6 +366,21 @@ impl Agents {
     /// `database_url`. For jobs that work in a world.
     pub async fn open_run(&self, agent: &str, intent: &str, meta: Value) -> Res<Value> {
         self.create_run(&Who::Service, &json!({ "agent": agent, "intent": intent, "meta": meta })).await
+    }
+
+    /// Opens a trial run for `agent` (`spec`: `{mode, setup, checks, replay_of}`): it never merges, sends nothing and
+    /// records no events; proposing it keeps its snapshot and the policy's verdict, and discards it.
+    pub async fn open_trial(&self, agent: &str, intent: &str, meta: Value, spec: &Value) -> Res<Value> {
+        let mut req = spec.clone();
+        req["agent"] = json!(agent);
+        req["intent"] = json!(intent);
+        req["meta"] = meta;
+        self.create_run(&Who::Service, &req).await
+    }
+
+    /// A run's snapshot, as the service key sees it.
+    pub async fn run_snapshot(&self, id: &str) -> Res<Value> {
+        self.snapshot(&Who::Service, id).await
     }
 
     /// Proposes a run's changes as the service key does: the status (200 merged, 202 held, 409 conflict) and body.

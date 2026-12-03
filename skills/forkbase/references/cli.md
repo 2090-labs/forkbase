@@ -89,4 +89,40 @@ Starts a job and prints it. Exits non-zero if the job failed.
 | `--wait <s>` | wait up to this long for it to end (default 30, at most 60) |
 | `--url`, `--service-key` | as for `deploy` |
 
+## `forkbase try <name>`
+
+Runs an agent function once as a dry run, in a world that never merges, and prints what it changed, the effects it
+would send and what its merge policy would decide. Exits non-zero if the job failed.
+
+| Flag | |
+|---|---|
+| `--payload '<json>'` | the job's input (default `null`) |
+| `--setup-sql '<sql>'` | written first, in a world the dry run's is forked from (repeat it) |
+| `--version <n>` | run this version of the code (default: the deployed one) |
+| `--wait <s>` | wait up to this long for it to end (default 120) |
+| `--url`, `--service-key` | as for `deploy` |
+
+## `forkbase eval [paths]`
+
+Runs eval suites (default: `evals/*.toml`), each case a trial with expectations, and prints which pass. Exits 1 when
+one fails. The file format is in [Dry runs, evals and replay](evals.md#evals).
+
+| Flag | |
+|---|---|
+| `--junit <file>` | also write JUnit XML, for CI |
+| `--timeout <s>` | the longest one run of a case may take (default 300) |
+| `--url`, `--service-key` | as for `deploy` |
+
+## `forkbase replay <run>`
+
+Runs a past run's job again as a trial, its changed rows put back as they were before it, and prints how the two
+differ. Exits 0 when they are the same.
+
+| Flag | |
+|---|---|
+| `--version <n>` | run this version of the function (default: the deployed one) |
+| `--ignore <col,...>` | columns left out of the comparison (`updated_at`, `claims.decided_at`) |
+| `--timeout <s>` | default 300 |
+| `--url`, `--service-key` | as for `deploy` |
+
 ## `forkbase --version`, `forkbase help`

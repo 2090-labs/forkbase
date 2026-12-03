@@ -836,6 +836,13 @@ Always read the changes before proposing: it's what a person will review.
 | `POST /runs/{id}/reject` | service | `{"reason": "..."}`; nothing merges |
 | `POST /runs/{id}/undo` | service | put back what a merged run changed; `{"skip_changed": true}` leaves rows changed since |
 
+| `GET /runs/{id}/snapshot` | service, agent, run | what the run changed, kept when it was proposed: rows with before and after, effects, and for a trial the policy's verdict and its checks |
+| `GET /compare?a=&b=&ignore=` | service, agent | two runs' snapshots, row by row |
+
+A run started with `"mode": "dry"` (or `eval`, `replay`) is a **trial**: it can't merge, sends nothing and records no
+events; proposing it keeps its snapshot, asks its policy what it would decide and discards it. It may have `setup`
+and `checks`. See [Dry runs, evals and replay](evals.md).
+
 Undo refuses (409) a run that isn't `merged`, and in postgres mode a run that merged before the engine was attached
 again (`reattached`).
 
@@ -1171,11 +1178,198 @@ export default async function () {
 forkbase deploy ./close-carts.ts --agent cleanup --cron "@daily"
 ```
 
+### Trying an agent function
+
+`invoke` with `"mode": "dry"` runs a job as a **trial**: in a world that never merges, sends nothing and starts
+nothing, with what it would have changed and sent, and what its policy would decide, kept in its run's snapshot.
+`forkbase try`, `forkbase eval` (test cases in `evals/*.toml`) and `forkbase replay` (a past job again, with new code)
+build on it. See [Dry runs, evals and replay](evals.md).
+
 ## Servers and workers
 
 `[jobs]` in `forkbase.toml`: `enabled` (does this server run jobs), `workers` (how many at once, default 4),
+`trial_workers` (trial jobs at once, apart from `workers`, default 2),
 `node_bin`, `python_bin`, the limits above, `log_bytes`, `keep_days`. A server without a runtime leaves those jobs to
 one that has it; a server with `enabled = false` takes functions and jobs over the API but runs none.
+
+
+---
+<!-- docs/evals.md -->
+
+# Dry runs, evals and replay
+
+An agent function's job works in a world and proposes its changes when it ends well. A **trial** runs the same code
+the same way, against the same data, and stops short of the merge: you see what it would have changed, what it would
+have sent and what its merge policy would have decided, and nothing reaches the data or leaves the server.
+
+There are three kinds, the run's `mode`:
+
+| Mode | Started by | For |
+|---|---|---|
+| `dry` | `forkbase try`, the dashboard's **Try** tab, `invoke` with `"mode": "dry"` | trying a function by hand before you let it loose |
+| `eval` | `forkbase eval` | test cases with expectations, in CI |
+| `replay` | `forkbase replay`, `POST /jobs/v1/replay` | running a past job again, with new code, and comparing |
+
+A live run's mode is `live`. Runs and jobs show their `mode`.
+
+## What a trial can't do
+
+- **Merge.** Its engine agent has the rights `read`, `fork` and `write_own` only: no `merge_own`, no `write_main`.
+  This holds whatever the code holding its token does (its `DATABASE_URL`, `MERGE WORLD` in SQL, the HTTP API).
+  Proposing it never merges either: Forkbase ends it instead (below). A run's own token can't propose a trial at
+  all (409 `not_live`): it ends when its job ends.
+- **Send.** Effects it queues with `NOTIFY ON MERGE` stay in its world, which is discarded; they are listed in its
+  snapshot as what it *would* send.
+- **Start anything.** A trial records no events: no webhook hears of it, and no trigger starts a job from it. Its
+  job's `job.succeeded` and `job.failed` aren't recorded either.
+- **Crowd out live work.** Trial jobs run in a pool of their own (`jobs.trial_workers`, default 2), apart from
+  `jobs.workers`, and don't count toward a function's `concurrency`. A trial job is tried once.
+
+Calls the code makes to other services (an LLM, an HTTP API) are made: a trial holds back only what goes through
+Forkbase. Use `FORKBASE_RUN_MODE` (below) to skip a call that does something outside.
+
+## How a trial ends
+
+When its job ends well, the run is proposed as any agent function's is, and Forkbase, seeing a trial:
+
+1. takes its **snapshot**: the rows its world changed, with their before and after (up to `agents.snapshot_rows`,
+   the rest counted), and the effects it queued;
+2. asks the engine what the run's policy would decide, with the run's own token (a merge dry run, which merges
+   nothing, queues no review and counts toward no hourly limit): `would` is `merge`, `hold`, `refuse`, `conflict` or
+   `error`, with the reasons;
+3. runs its **checks**, SQL queries in its world, keeping their rows;
+4. discards its world (and its setup world), and marks the run `discarded`, decided by `trial`.
+
+The process gets `FORKBASE_RUN_MODE` (`live`, `dry`, `eval` or `replay`) beside `FORKBASE_RUN_ID`.
+
+## Setup
+
+A trial may start from data you give it. `setup.sql` (one statement, or a list) and `setup.rows`
+(`[{table, id, record}]`, `record: null` deletes the row) are written first in a **setup world**, forked from the
+data, and the run's world is forked from that. So the snapshot holds the function's changes alone, not the setup's.
+
+## Snapshots
+
+Every live run's snapshot is kept too, taken as it is proposed (`agents.snapshots`, on by default), so you can see
+what a merged run changed after its world is gone (`GET /runs/{id}/changes` falls back to it) and replay it.
+
+```bash
+curl -s "$URL/agents/v1/runs/run_.../snapshot" -H "Authorization: Bearer $SERVICE_KEY"
+```
+
+```json
+{
+  "run": "run_...", "mode": "dry", "status": "discarded",
+  "changes": [{ "key": "public.claims/7", "before": { "status": "new" }, "after": { "status": "approved" }, "columns": ["status"] }],
+  "total": 1, "truncated": false,
+  "effects": [{ "id": "...", "channel": "email.send", "payload": "{\"claim\": 7}" }],
+  "would": { "decision": "merge", "reasons": null },
+  "checks": [{ "name": "approved", "ok": true, "columns": ["n"], "rows": [{ "n": 1 }] }]
+}
+```
+
+Snapshots are deleted after `agents.snapshot_days` (30; 0 keeps them). Columns named in `agents.snapshot_mask`
+(`["users.email", "public.cards.number"]`) are kept as `•••`, never their values.
+
+## Try
+
+```bash
+forkbase try triage --payload '{"claim": 7}'
+forkbase try triage --payload '{"claim": 900}' --setup-sql "insert into claims (id, amount, status) values (900, 40, 'new')"
+```
+
+It prints the rows changed, the effects it would send and the policy's verdict, and exits non-zero if the job
+failed. `--version <n>` runs an earlier version of the code. Over HTTP:
+
+```bash
+curl -s -X POST "$URL/jobs/v1/functions/triage/invoke?wait=60" -H "Authorization: Bearer $SERVICE_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"mode": "dry", "payload": {"claim": 7}, "setup": {"sql": "..."}, "checks": [{"name": "n", "sql": "select count(*) as n from claims"}]}'
+```
+
+A trial is started now and once: `delay_s`, `run_at` and `idempotency_key` are refused. Only a function with an
+`agent` can be tried. `POST /agents/v1/runs` takes the same `mode`, `setup` and `checks` for a run you drive yourself;
+`propose` then ends it as above and answers with the verdict, the checks and the changes.
+
+## Evals
+
+An eval suite is a TOML file, by convention in `evals/`. Each case is one trial (`mode = "eval"`) of the suite's
+function, and its expectations are checked against the job and the snapshot.
+
+```toml
+function = "triage"
+ignore_columns = ["updated_at"]     # left out when a case's repeats are compared
+decision_columns = ["status"]       # optional: repeats must agree on these columns only
+
+[[case]]
+name = "approves a small claim"
+payload = { claim = 1 }
+repeat = 3
+setup.sql = ["insert into claims (id, amount, status) values (1, 40, 'new')"]
+
+  [[case.expect]]
+  status = "succeeded"              # how the job ended
+
+  [[case.expect]]
+  changes = "claims"                # rows of this table it changed
+  count = 1                         # exactly (default: at least one)
+  match = { status = "approved" }   # on the new values
+
+  [[case.expect]]
+  no_changes = "payments"
+
+  [[case.expect]]
+  action = "email.send"             # an effect it queued, by channel
+  match = { template = "approved" } # on its JSON payload
+
+  [[case.expect]]
+  would = "merge"                   # its policy's verdict
+
+  [[case.expect]]
+  sql = "select status from claims where id = 1"   # run in its world before it is discarded
+  rows = [{ status = "approved" }]                  # or count = n
+```
+
+Values match loosely (`1` matches `"1"`), and a `match` or `rows` entry names only the columns it cares about.
+
+`repeat` (1 to 20) runs a case again: every run must pass, and every run must agree with the first on the rows it
+changed, the effects it queued and the verdict, leaving out `ignore_columns` (and, with `decision_columns`, every
+other column). Agents built on a model don't always do the same thing twice; repeat finds out how often they don't.
+
+```bash
+forkbase eval                          # every evals/*.toml
+forkbase eval evals/triage.toml --junit eval-results.xml
+```
+
+```
+pass  triage / approves a small claim  (3/3 runs, 4.1s)
+FAIL  triage / holds a big claim  (0/1 runs, 1.3s)
+        would: hold expected, its policy would merge ()
+
+2 case(s), 1 passed, 1 failed
+```
+
+It exits 1 when a case fails. `--junit` writes JUnit XML, which CI systems show as test results; `--timeout` (300)
+bounds one run of a case.
+
+## Replay
+
+A replay runs a past job again as a trial: the rows its run changed are put back, in the setup world, as they were
+before it (from its snapshot), and the job runs with the same payload, by default at the function's deployed
+version.
+
+```bash
+forkbase replay run_01J... --version 4 --ignore updated_at
+```
+
+It prints the replay's changes and then how they differ from the original run's: rows changed differently, rows
+only one of them changed, the effects, the verdict. It exits 0 when they are the same. Over HTTP, `POST
+/jobs/v1/replay {run, version?, function?, checks?}` starts it, and `GET /agents/v1/compare?a=<run>&b=<run>&ignore=`
+compares any two runs' snapshots.
+
+What a replay can't put back: rows the run read but didn't change are as they are now, not as they were (the engine
+doesn't fork at a past time), and columns masked by `snapshot_mask` are put back masked. A run whose snapshot was cut
+at `snapshot_rows`, or whose snapshot was deleted, can't be replayed.
 
 
 ---
@@ -1737,6 +1931,10 @@ A provider is on when it has both an id and a secret.
 | `undo_window` | `FORKBASE_UNDO_WINDOW` | `7 days` | chronos mode: how far back merges can be undone |
 | `slack_webhook_url` | `FORKBASE_SLACK_WEBHOOK_URL` | | `https://` Slack incoming webhook for held runs |
 | `approver_emails` | `FORKBASE_APPROVER_EMAILS` (commas) | `[]` | who is emailed an approval link |
+| `snapshots` | | `true` | keep what each live run changed when it is proposed (trials' are always kept) |
+| `snapshot_rows` | | `500` | the most changed rows a snapshot keeps (the rest are counted) |
+| `snapshot_days` | `FORKBASE_SNAPSHOT_DAYS` | `30` | snapshots are deleted after this (0: kept) |
+| `snapshot_mask` | | `[]` | columns a snapshot never keeps the values of: `["users.email"]` |
 
 ## `[jobs]`
 
@@ -1744,6 +1942,7 @@ A provider is on when it has both an id and a secret.
 |---|---|---|---|
 | `enabled` | `FORKBASE_JOBS` | `true` | this server runs jobs |
 | `workers` | `FORKBASE_JOB_WORKERS` | `4` | jobs at once (1 to 256) |
+| `trial_workers` | `FORKBASE_TRIAL_WORKERS` | `2` | trial jobs (dry runs, eval cases, replays) at once, apart from `workers` |
 | `node_bin` | `FORKBASE_NODE_BIN` | `node` on `PATH` | `.ts` needs Node 22.6+ |
 | `python_bin` | `FORKBASE_PYTHON_BIN` | `python3` on `PATH` | |
 | `timeout_s` | | `300` | a function's default time limit |
@@ -1904,6 +2103,42 @@ Starts a job and prints it. Exits non-zero if the job failed.
 | `--wait <s>` | wait up to this long for it to end (default 30, at most 60) |
 | `--url`, `--service-key` | as for `deploy` |
 
+## `forkbase try <name>`
+
+Runs an agent function once as a dry run, in a world that never merges, and prints what it changed, the effects it
+would send and what its merge policy would decide. Exits non-zero if the job failed.
+
+| Flag | |
+|---|---|
+| `--payload '<json>'` | the job's input (default `null`) |
+| `--setup-sql '<sql>'` | written first, in a world the dry run's is forked from (repeat it) |
+| `--version <n>` | run this version of the code (default: the deployed one) |
+| `--wait <s>` | wait up to this long for it to end (default 120) |
+| `--url`, `--service-key` | as for `deploy` |
+
+## `forkbase eval [paths]`
+
+Runs eval suites (default: `evals/*.toml`), each case a trial with expectations, and prints which pass. Exits 1 when
+one fails. The file format is in [Dry runs, evals and replay](evals.md#evals).
+
+| Flag | |
+|---|---|
+| `--junit <file>` | also write JUnit XML, for CI |
+| `--timeout <s>` | the longest one run of a case may take (default 300) |
+| `--url`, `--service-key` | as for `deploy` |
+
+## `forkbase replay <run>`
+
+Runs a past run's job again as a trial, its changed rows put back as they were before it, and prints how the two
+differ. Exits 0 when they are the same.
+
+| Flag | |
+|---|---|
+| `--version <n>` | run this version of the function (default: the deployed one) |
+| `--ignore <col,...>` | columns left out of the comparison (`updated_at`, `claims.decided_at`) |
+| `--timeout <s>` | default 300 |
+| `--url`, `--service-key` | as for `deploy` |
+
 ## `forkbase --version`, `forkbase help`
 
 
@@ -2003,6 +2238,8 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | POST | `/runs/{id}/sql` | S, G, R |
 | GET | `/runs/{id}/changes?view=rows\|summary\|sql&limit=` | S, G, R |
 | GET | `/runs/{id}/ledger?after=&limit=&format=jsonl` | S, G, R |
+| GET | `/runs/{id}/snapshot` | S, G, R |
+| GET | `/compare?a=&b=&ignore=` | S, G |
 | POST | `/runs/{id}/propose`, `/runs/{id}/discard` | S, G, R |
 | POST | `/runs/{id}/approve`, `/runs/{id}/reject`, `/runs/{id}/undo` | S |
 | GET, POST | `/approvals/{token}` | — (a signed approval link) |
@@ -2022,6 +2259,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, PATCH, DELETE | `/functions/{name}` | S |
 | POST | `/functions/{name}/invoke?wait=` | S |
 | GET | `/jobs?function=&status=&before=&limit=` | S |
+| POST | `/replay?wait=` | S |
 | GET | `/jobs/{id}` | S |
 | POST | `/jobs/{id}/cancel`, `/jobs/{id}/retry` | S |
 | POST, GET | `/schedules` | S |

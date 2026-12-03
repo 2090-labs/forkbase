@@ -18,6 +18,7 @@ pub fn router(j: Jobs) -> Router {
         .route(&format!("{p}/functions/{{name}}"), get(get_function).patch(patch_function).delete(delete_function))
         .route(&format!("{p}/functions/{{name}}/invoke"), post(invoke))
         .route(&format!("{p}/jobs"), get(list_jobs))
+        .route(&format!("{p}/replay"), post(replay))
         .route(&format!("{p}/jobs/{{id}}"), get(get_job))
         .route(&format!("{p}/jobs/{{id}}/cancel"), post(cancel))
         .route(&format!("{p}/jobs/{{id}}/retry"), post(retry))
@@ -101,7 +102,8 @@ async fn delete_function(State(j): State<Jobs>, h: HeaderMap, Path(name): Path<S
 }
 
 /// `POST /functions/:name/invoke` `{payload, delay_s | run_at, idempotency_key}`; `?wait=<seconds>` (up to 60)
-/// answers once the job has ended, or with it as it is then.
+/// answers once the job has ended, or with it as it is then. With `mode` dry or eval (`setup`, `checks`, `version`),
+/// the job is a trial: it works in a world that never merges (see `fb_agents::trials`).
 async fn invoke(State(j): State<Jobs>, h: HeaderMap, Path(name): Path<String>, Query(q): Query<HashMap<String, String>>, b: axum::body::Bytes) -> Out {
     j.service(&h).await?;
     let req = body(&b)?;
@@ -119,6 +121,21 @@ impl Jobs {
         if f.disabled {
             return Err(Fail::conflict("disabled", format!("function {name} is disabled")));
         }
+        if let Some(spec) = fb_agents::TrialSpec::parse(req).map_err(|e| Fail::bad(e.message))? {
+            if spec.mode == "replay" {
+                return Err(Fail::bad("a replay starts from a past run: POST /jobs/v1/replay {run}"));
+            }
+            if !req["delay_s"].is_null() || !req["run_at"].is_null() || !req["idempotency_key"].is_null() {
+                return Err(Fail::bad("a trial runs now, once: no delay_s, run_at or idempotency_key"));
+            }
+            let version = self.trial_version(&f, &req["version"]).await?;
+            let payload = req.get("payload").cloned().unwrap_or(Value::Null);
+            let job = self.enqueue_trial(&f, version, &payload, &spec.to_json(), "try").await?;
+            return Ok((true, self.wait_for(job, wait_s).await?));
+        }
+        if !req["version"].is_null() {
+            return Err(Fail::bad("version is for trials (mode dry or eval): a live job runs the deployed version"));
+        }
         let now = now_ms();
         let run_at = match (&req["delay_s"], &req["run_at"]) {
             (Value::Null, Value::Null) => now,
@@ -132,7 +149,12 @@ impl Jobs {
             _ => return Err(Fail::bad("idempotency_key: a string of up to 200 characters")),
         };
         let payload = req.get("payload").cloned().unwrap_or(Value::Null);
-        let (is_new, mut job) = self.enqueue(&f, &payload, run_at, "api", 0, key).await?;
+        let (is_new, job) = self.enqueue(&f, &payload, run_at, "api", 0, key).await?;
+        Ok((is_new, self.wait_for(job, wait_s).await?))
+    }
+
+    /// The job once it has ended, or as it is after `wait_s` seconds (at most 60).
+    async fn wait_for(&self, mut job: Value, wait_s: u64) -> Res<Value> {
         let wait = wait_s.min(60);
         let id = job["id"].as_str().unwrap_or_default().to_string();
         if wait > 0 {
@@ -142,8 +164,63 @@ impl Jobs {
                 job = self.job(&id).await?;
             }
         }
-        Ok((is_new, job))
+        Ok(job)
     }
+
+    /// The version a trial runs: the one asked for (it must exist), else the deployed one. Only an agent's function
+    /// can be tried: a trial is a run, and a function without an agent has no world.
+    async fn trial_version(&self, f: &crate::store::Function, v: &Value) -> Res<i32> {
+        if f.agent.is_none() {
+            return Err(Fail::bad(format!("function {} works without an agent: only an agent's function can be tried (deploy it with agent)", f.name)));
+        }
+        let version = match v {
+            Value::Null => f.version,
+            v => v.as_i64().filter(|v| *v > 0 && *v <= i32::MAX as i64).ok_or_else(|| Fail::bad("version: a number"))? as i32,
+        };
+        self.files(f, Some(version)).await?;
+        Ok(version)
+    }
+
+    /// `POST /replay {run, function?, version?, checks?, wait?}`: runs a past run's job again as a trial. The rows the
+    /// run changed are put back as they were before it (from its snapshot) in the trial's setup world, and the job
+    /// runs with the same payload, at `version` of its function (default: the deployed one). Compare the two with
+    /// `GET /agents/v1/compare?a=<run>&b=<the replay's run>`.
+    pub async fn replay(&self, req: &Value, wait_s: u64) -> Res<Value> {
+        let run = req["run"].as_str().filter(|r| !r.is_empty()).ok_or_else(|| Fail::bad("run: the id of the run to replay"))?;
+        let agents = self.agents().ok_or_else(|| Fail::conflict("no_agents", "agents are off on this server"))?;
+        let c = self.db().conn().await?;
+        let rows = c.query("select function, payload from jobs.jobs where agent_run = $1 limit 1", &[&run]).await?;
+        drop(c);
+        let r = rows.first().ok_or_else(|| Fail::not_found(format!("no job worked in run {run}: only a job's run is replayed")))?;
+        let (fname, payload): (String, String) = (r.get(0), r.get(1));
+        let fname = req["function"].as_str().map(String::from).unwrap_or(fname);
+        let f = self.function(&fname).await?;
+        let version = self.trial_version(&f, &req["version"]).await?;
+        let snap = agents.run_snapshot(run).await.map_err(|e| Fail::conflict("no_snapshot", e.message))?;
+        if snap["truncated"] == true {
+            return Err(Fail::conflict(
+                "truncated",
+                format!("run {run} changed more rows than its snapshot keeps (agents.snapshot_rows): it can't be put back to replay"),
+            ));
+        }
+        let spec = fb_agents::TrialSpec::parse(&json!({
+            "mode": "replay",
+            "setup": { "rows": fb_agents::restore_rows(&snap) },
+            "checks": req["checks"],
+            "replay_of": run,
+        }))
+        .map_err(|e| Fail::bad(e.message))?
+        .ok_or_else(|| Fail::internal("a replay's spec"))?;
+        let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+        let job = self.enqueue_trial(&f, version, &payload, &spec.to_json(), &format!("replay:{run}")).await?;
+        self.wait_for(job, wait_s).await
+    }
+}
+
+async fn replay(State(j): State<Jobs>, h: HeaderMap, Query(q): Query<HashMap<String, String>>, b: axum::body::Bytes) -> Out {
+    j.service(&h).await?;
+    let wait = q.get("wait").and_then(|w| w.parse::<u64>().ok()).unwrap_or(0);
+    Ok((StatusCode::ACCEPTED, Json(j.replay(&body(&b)?, wait).await?)).into_response())
 }
 
 async fn list_jobs(State(j): State<Jobs>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
