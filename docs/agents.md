@@ -277,7 +277,9 @@ holds: agents cannot change sign-ins, files or other agents behind your back.
 A held run reaches people three ways:
 
 1. **The dashboard**: Agents, Approvals. Each held run with its intent, reasons, rows, SQL and counts.
-2. **Slack**: set `agents.slack_webhook_url` (or `FORKBASE_SLACK_WEBHOOK_URL`) to an incoming-webhook URL.
+2. **Slack**: the [Slack app](gateway.md#slack-approvals) posts each held run with Approve and Reject, which decide
+   as the linked team member. Or, for a link only, set `agents.slack_webhook_url` (or `FORKBASE_SLACK_WEBHOOK_URL`)
+   to an incoming-webhook URL.
 3. **Email**: list addresses in `agents.approver_emails`. Uses the [auth email settings](auth.md#email).
 
 Slack messages and emails carry a signed link to a page (`/agents/v1/approvals/{token}`) that shows the rows and

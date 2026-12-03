@@ -38,8 +38,16 @@ fn fields(kind: &str) -> Option<(&'static [Field], &'static [Field])> {
             &[Field("base_url", true, Url), Field("organization", false, Text), Field("allow_private", false, Flag)],
         ),
         "slack" => (
-            &[Field("bot_token", true, Text), Field("signing_secret", false, Text)],
-            &[Field("team_id", false, Text), Field("default_channel", false, Text), Field("base_url", false, Url), Field("allow_private", false, Flag)],
+            // `app_token` (xapp-, connections:write) and `approvals_channel` turn on the Slack app: held runs posted
+            // there with Approve and Reject, over Socket Mode
+            &[Field("bot_token", true, Text), Field("signing_secret", false, Text), Field("app_token", false, Text)],
+            &[
+                Field("team_id", false, Text),
+                Field("default_channel", false, Text),
+                Field("approvals_channel", false, Text),
+                Field("base_url", false, Url),
+                Field("allow_private", false, Flag),
+            ],
         ),
         "smtp" => (
             &[Field("password", false, Text)],

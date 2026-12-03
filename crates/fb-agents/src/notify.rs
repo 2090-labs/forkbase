@@ -239,7 +239,9 @@ pub async fn held(a: &Agents, run: &Run, outcome: &Value) {
     .await;
     let what = run.intent.clone().unwrap_or_else(|| format!("run {}", run.id));
     let why = outcome["reasons"].as_str().unwrap_or("its merge policy asks for a person").to_string();
+    // the Slack app (a `slack` connection with an approvals channel) posts it instead, with buttons
     if let Some(hook) = a.cfg().slack_webhook_url.clone().filter(|h| !h.is_empty())
+        && !slack_app_on(a).await
         && let Ok(link) = a.approval_link(run, "slack").await
     {
         let text = format!("An agent's change needs approval: *{what}*\n{why}\n<{link}|Review it>");
@@ -254,6 +256,14 @@ pub async fn held(a: &Agents, run: &Run, outcome: &Value) {
             tracing::warn!(%to, "emailing an approver: {}", e.message);
         }
     }
+}
+
+/// Whether a `slack` connection posts held runs to an approvals channel (the gateway's Slack app).
+async fn slack_app_on(a: &Agents) -> bool {
+    let Ok(c) = a.db().conn().await else { return false };
+    c.query("select 1 from gateway.connections where kind = 'slack' and meta like '%\"approvals_channel\"%' limit 1", &[])
+        .await
+        .is_ok_and(|r| !r.is_empty())
 }
 
 pub fn start_deliveries(a: Agents) -> tokio::task::JoinHandle<()> {

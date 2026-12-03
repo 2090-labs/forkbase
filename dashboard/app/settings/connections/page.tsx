@@ -27,7 +27,9 @@ const KINDS: Record<string, { label: string; fields: Field[] }> = {
     label: "Slack",
     fields: [
       { name: "bot_token", label: "Bot token", secret: true, required: true, hint: "xoxb-…, with chat:write" },
+      { name: "app_token", label: "App-level token", secret: true, hint: "xapp-…, with connections:write: Approve and Reject in Slack (Settings ▸ Slack)" },
       { name: "default_channel", label: "Default channel", hint: "#claims" },
+      { name: "approvals_channel", label: "Approvals channel", hint: "#approvals: held runs are posted here" },
       { name: "team_id", label: "Team ID" },
     ],
   },

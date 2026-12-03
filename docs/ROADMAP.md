@@ -19,6 +19,7 @@ the `forkbase` schema, token prefixes `fb*_`, SDK packages) with no aliases, sin
 | M10 | Connections and actions: sealed connections (Slack, SMTP, HTTP, model providers, MCP) bound to functions; `slack.post`, `email.send` and `http.request` effects sent by Forkbase after the merge, with retries; `[forkbase.actions]` allowlists in policies; the Connections and Actions pages ([gateway](gateway.md)) | done |
 | M11 | Model gateway: `/llm/v1` passes Anthropic Messages and OpenAI Chat Completions to a connection with the run's token; policy `models`, `max_cost_usd`, `max_tokens`, `agent_daily_cost_usd`, `over_budget`, `require_run`; tokens and cost on runs, the overview and `/metrics`; a price table; evals' `max_cost_usd` ([gateway](gateway.md#models)) | done |
 | M12 | Declared agents: an agent as a file (`agent.md`: model, SQL tables, actions, functions and agents as tools, triggers, limits, output schema, prompt) run by a built-in loop through the model gateway in its world, under a role granted only its tables; each model and tool call a journaled step; `forkbase deploy x.md`; the Declared agents page ([agents](agents.md#declared-agents)) | done |
+| E4 | Slack app: held runs posted to a channel over Socket Mode (no public URL) with Approve and Reject, deciding as the linked team member (one-time link codes, operators and admins only, no guests or other workspaces); messages updated once decided anywhere; the Slack settings page ([gateway](gateway.md#slack-approvals)) | done |
 
 ## Design notes
 

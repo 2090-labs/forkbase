@@ -80,6 +80,7 @@ export function SettingsMenu() {
         <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
         <MenuLink href="/settings/connections/">Connections</MenuLink>
+        <MenuLink href="/settings/slack/">Slack</MenuLink>
       </MenuSec>
       <MenuSec label="Access">
         <MenuLink href="/settings/team/">Team</MenuLink>

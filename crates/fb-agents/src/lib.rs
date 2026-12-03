@@ -260,6 +260,10 @@ impl Agents {
     pub(crate) fn external(&self) -> &str {
         &self.inner.external
     }
+    /// Where people reach this server (`server.external_url`), for links in messages.
+    pub fn external_url(&self) -> &str {
+        &self.inner.external
+    }
     pub(crate) fn pg_host(&self) -> &str {
         &self.inner.pg_host
     }
