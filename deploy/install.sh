@@ -6,8 +6,8 @@
 # puts it in ~/.local/bin (or $FORKBASE_INSTALL_DIR). It never runs anything as root: for /usr/local/bin, run it as
 # `sudo env FORKBASE_INSTALL_DIR=/usr/local/bin sh install.sh` yourself.
 #
-#   curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
-#   curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | sh -s -- --engine
+#   curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
+#   curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine
 #
 # Options (each also an environment variable):
 #   --engine / --no-engine   FORKBASE_ENGINE=1|0  also install the Chronos engine (asked when run in a terminal)
