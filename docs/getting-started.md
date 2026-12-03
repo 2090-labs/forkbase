@@ -12,10 +12,11 @@ Forkbase is one binary, `forkbase`. Agents' worlds need the Chronos engine, `chr
 **From a release** (macOS and Linux, x86-64 and ARM):
 
 ```bash
-curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
 ```
 
-`FORKBASE_ENGINE=1` also installs the engine. Without it you get Forkbase alone: everything works except agents.
+forkbase.tech serves the latest release's installer (the same file as
+`https://github.com/2090-labs/forkbase/releases/latest/download/install.sh`). `FORKBASE_ENGINE=1` also installs the engine. Without it you get Forkbase alone: everything works except agents.
 In a terminal the installer then offers to set up a project: it asks for a folder, the database, and your dashboard
 sign-in (an email and a password), starts Forkbase and opens the dashboard. It also asks whether to share that email
 with the Forkbase team; it sends nothing unless you say yes, and never the password.

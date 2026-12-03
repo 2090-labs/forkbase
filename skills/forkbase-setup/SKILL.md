@@ -43,7 +43,7 @@ Otherwise ask:
 
 1. Check for it: `forkbase --version`. If it's missing, install (tell the user first):
    ```bash
-   curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+   curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
    ```
    If that fails (no release for this platform yet), offer Docker (`deploy/` in the repository) or building from
    source (docs/getting-started.md).

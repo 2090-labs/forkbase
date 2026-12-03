@@ -24,7 +24,7 @@ Read https://chronos.2090.tech/forkbase/setup.md and set up Forkbase for me.
 
 ```bash
 # install forkbase and the Chronos engine into ~/.local/bin (macOS, Linux; checksums checked)
-curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
 ```
 
 Servers, signatures and pinning a version: [Self-hosting](docs/self-hosting.md#install-the-binary).

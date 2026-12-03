@@ -19,7 +19,7 @@ a competing hosted service.
 One command puts `forkbase` and the engine in `~/.local/bin`:
 
 ```bash
-curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh | FORKBASE_ENGINE=1 sh
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
 ```
 
 It picks the build for the machine (macOS or Linux, x86-64 or ARM; the Linux builds are static and run on any
@@ -27,7 +27,7 @@ distribution), checks it against the release's `SHA256SUMS`, runs it once, and o
 runs anything as root. For a server, install into `/usr/local/bin` yourself:
 
 ```bash
-curl -fsSL https://github.com/2090-labs/forkbase/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://forkbase.tech/install.sh -o install.sh
 sudo env FORKBASE_INSTALL_DIR=/usr/local/bin FORKBASE_ENGINE=1 sh install.sh
 ```
 
