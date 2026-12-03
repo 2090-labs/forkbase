@@ -60,7 +60,8 @@ enum Command {
     },
     /// Deploy a function (a file, or a folder of files) to a running Forkbase: a new version each time.
     Deploy {
-        /// A .ts, .js, .mjs or .py file, or a folder holding one (index.ts, main.py, ...).
+        /// A .ts, .js, .mjs or .py file, or a folder holding one (index.ts, main.py, ...); or a declared agent's .md
+        /// file (deployed under the name in its frontmatter, with the output schema it names).
         path: PathBuf,
         /// The function's name (default: the file's or folder's name).
         #[arg(long)]
@@ -471,6 +472,9 @@ fn read_function(path: &std::path::Path) -> Result<(serde_json::Map<String, serd
         s.chars().take(63).collect::<String>()
     };
     let mut files = serde_json::Map::new();
+    if path.is_file() && path.extension().is_some_and(|e| e == "md") {
+        return read_declared(path);
+    }
     if path.is_file() {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.file_name().and_then(|n| n.to_str()).ok_or("a file name")?;
@@ -502,6 +506,25 @@ fn read_function(path: &std::path::Path) -> Result<(serde_json::Map<String, serd
     }
     let name = std::fs::canonicalize(path).ok().map(|p| stem(&p)).unwrap_or_else(|| "function".into());
     Ok((files, name))
+}
+
+/// A declared agent's file (`.md`): sent as `agent.md`, with the output schema file it names; its name is the one
+/// in its frontmatter. Checked here first, so a mistake shows before anything is sent.
+fn read_declared(path: &std::path::Path) -> Result<(serde_json::Map<String, serde_json::Value>, String), String> {
+    use fb_jobs::agent::{def, yaml};
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (front, _) = def::split(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v = yaml::parse(front).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut files = serde_json::Map::new();
+    if let Some(schema) = v["output"]["schema"].as_str() {
+        let rel = schema.trim_start_matches("./");
+        let p = path.parent().unwrap_or(std::path::Path::new(".")).join(rel);
+        let t = std::fs::read_to_string(&p).map_err(|e| format!("output.schema {}: {e}", p.display()))?;
+        files.insert(rel.to_string(), t.into());
+    }
+    let d = def::parse(&text, &files).map_err(|e| format!("{}: {e}", path.display()))?;
+    files.insert(def::FILE.to_string(), text.into());
+    Ok((files, d.name))
 }
 
 fn init(path: &std::path::Path, mode: DbMode, url: Option<String>, force: bool) -> Result<ExitCode, String> {

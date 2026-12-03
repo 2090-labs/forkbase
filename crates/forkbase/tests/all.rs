@@ -9,6 +9,7 @@ mod auth;
 mod builder;
 mod claims;
 mod daily;
+mod declared;
 mod e2e;
 mod gateway;
 mod jobs;

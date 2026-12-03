@@ -243,7 +243,7 @@ export type Req = { seq: number; at: number; method: string; path: string; statu
 export type Fn = {
   id: string;
   name: string;
-  runtime: "node" | "python";
+  runtime: "node" | "python" | "agent";
   version: number;
   entry: string;
   agent: string | null;

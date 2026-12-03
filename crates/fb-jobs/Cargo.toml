@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+reqwest.workspace = true
 axum.workspace = true
 fb-agents.workspace = true
 fb-auth.workspace = true

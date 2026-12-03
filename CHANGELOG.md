@@ -22,6 +22,12 @@
   is held or rejected at propose (`over_budget`). Each call's tokens and cost land on the run, the overview, the
   ledger, OpenTelemetry (`chat <model>` spans) and `/metrics`; a price table with Anthropic's prices, editable on
   the new Models page; evals' `max_cost_usd` and `max_tokens` ([gateway](docs/gateway.md#models)).
+- **Declared agents**: write an agent as a file (`agent.md`): its model, the tables it may read and change, its
+  actions, other functions and agents as tools, its triggers, limits (`max_steps`, `max_cost_usd`, `timeout_s`) and an
+  output schema, then its prompt. Forkbase runs the loop in a job, calling the model through its own model gateway
+  with the run's token, in the run's world, under a database role granted only the file's tables; each model and
+  tool call is a journaled step, so a retry never calls either twice. `forkbase deploy agents/triage.md`, the
+  Declared agents page in the dashboard, and an example in `examples/claims/agents` ([agents](docs/agents.md#declared-agents)).
 
 ## 0.2.4 (2026-12-03)
 

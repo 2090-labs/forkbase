@@ -272,6 +272,9 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
 - **Models:** agents call Anthropic, OpenAI or an OpenAI-compatible server through `/llm/v1` with their run's token;
   the provider's key stays in a connection, the policy's `models`, `max_cost_usd` and `max_tokens` apply, and each
   call's tokens and cost land on the run ([gateway](docs/gateway.md#models)).
+- **Declared agents:** an agent as a file (`agent.md`: model, the tables it may read and change, actions, triggers,
+  limits, output schema, prompt), deployed with `forkbase deploy agent.md`; Forkbase runs its loop in a world, under a
+  role granted only those tables, each model and tool call a journaled step ([agents](docs/agents.md#declared-agents)).
 - **Postgres mode:** the engine attaches to your `public` tables that have a primary key (at the first run), writes
   merges back to Postgres in one checked transaction, and refreshes from it every `agents.refresh_every_s`. A table
   made later is taken by attaching again once no run is open; merges from before that can no longer be undone.

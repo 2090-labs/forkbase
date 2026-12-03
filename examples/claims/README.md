@@ -54,12 +54,27 @@ FORKBASE_URL=http://127.0.0.1:8000 node app/server.mjs
 On a server in postgres mode, agents' worlds start from the engine's copy of your tables, refreshed every
 `agents.refresh_every_s` (60 s). Set `CLAIMS_DELAY_S` to at least that, so a job starts once its claim is in the copy.
 
+## The same agent as a file
+
+[agents/triage.md](agents/triage.md) is the triage agent written as a [declared agent](../../docs/agents.md#declared-agents):
+its model, its tables, its email action, its limits and its prompt, with no code. Forkbase runs the loop. Deploy it
+and give it a claim:
+
+```bash
+forkbase deploy examples/claims/agents/triage.md
+forkbase invoke claims_triage --payload '{"claim": 1}' --wait 120
+```
+
+It needs a model: an `anthropic` connection in Forkbase (Settings, Connections). Its update is proposed under the
+`small_claims` policy like the function's; its email goes out only after the merge.
+
 ## What's where
 
 | File | |
 |---|---|
 | [app/server.mjs](app/server.mjs) | the desk: sets Forkbase up, files claims, routes them to a job, approves and rejects |
 | [functions/triage.mjs](functions/triage.mjs) | the agents' function, deployed twice |
+| [agents/triage.md](agents/triage.md) | the same triage as a declared agent, and its answer's [schema](agents/triage.schema.json) |
 | [policies/](policies) | the two merge policies |
 | [compose.yml](compose.yml) | Forkbase (Chronos engine inside) and the desk |
 | [test.mjs](test.mjs) | the end-to-end check |

@@ -41,6 +41,7 @@ export function AgentsMenu() {
       </MenuSec>
       <MenuSec label="Manage">
         <MenuLink href="/agents/agents/">Agents</MenuLink>
+        <MenuLink href="/agents/declared/">Declared agents</MenuLink>
         <MenuLink href="/agents/policies/">Policies</MenuLink>
         <MenuLink href="/agents/models/">Models</MenuLink>
         <MenuLink href="/agents/webhooks/">Webhooks</MenuLink>
