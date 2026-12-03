@@ -117,6 +117,15 @@ async fn flow(mode: DbMode) {
     let (s, to) = t.sql("show statement_timeout").await;
     assert_eq!(s, 200, "{to}");
     assert_eq!(to["results"][0]["rows"][0][0], "1min", "{to}");
+    // an unqualified name is a served table, never one in Forkbase's own `forkbase` schema (the chronos-mode role
+    // is named forkbase, so the default "$user", public put it there, out of REST's sight)
+    let (s, q) = t.sql("create table items (id int primary key, name text); insert into items values (1, 'a')").await;
+    assert_eq!(s, 200, "{q}");
+    let (s, w) = t.sql("select table_schema from information_schema.tables where table_name = 'items'").await;
+    assert_eq!((s, &w["results"][0]["rows"]), (200, &json!([["public"]])), "{w}");
+    let (s, items) = t.call(M::GET, "/rest/v1/items?select=id", Some(&t.service.clone()), None).await;
+    assert_eq!((s, items.as_array().map(|a| a.len())), (200, Some(1)), "an unqualified table is served: {items}");
+    t.sql("drop table items").await;
 
     // tables, with columns, the key and foreign keys
     t.sql("create table public.notes (id int primary key, claim text references public.claims(id))").await;

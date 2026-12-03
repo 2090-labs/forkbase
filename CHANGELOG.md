@@ -19,6 +19,10 @@
   merges, and the merge goes no further than the version checked. Postgres mode was already judged by Postgres.
 - **Docs**: `act_as` judges the writes a run merges, in both modes; reads and writes inside the run's world are not
   filtered (agents.md, "Acting as a person").
+- **Fix: the SQL editor makes tables where the API serves them.** `create table items` without a schema now lands in
+  `public` (the schemas in `rest.schemas`), like the REST API reads it. In chronos mode it went into Forkbase's own
+  `forkbase` schema, where REST never served it. Tables made that way stay there: move one with
+  `alter table forkbase.items set schema public`.
 
 ## 0.2.2 (2026-12-03)
 
