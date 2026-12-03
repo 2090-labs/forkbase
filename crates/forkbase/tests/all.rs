@@ -3,6 +3,7 @@
 
 mod common;
 
+mod actas;
 mod agents;
 mod auth;
 mod builder;

@@ -250,7 +250,7 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
   token acts on that run only (`sql`, `changes`, `propose`, `discard`). Only the service key, or an approval link,
   approves, rejects and undoes.
 - **Runs:** `POST /runs` (`intent`, `ttl_seconds`, `meta`, `act_as: {"user_token": ...}` so row-level security
-  judges the writes as that person's), `GET /runs`, `GET /runs/:id`, `POST /runs/:id/sql`, `GET /runs/:id/changes`,
+  judges the merged writes as that person's, in both modes; reads inside the run's world are not filtered), `GET /runs`, `GET /runs/:id`, `POST /runs/:id/sql`, `GET /runs/:id/changes`,
   `POST /runs/:id/propose|approve|reject|undo|discard`. A run's engine agent and token expire with it
   (`agents.run_ttl_s`); a held run waits `agents.hold_ttl_s`.
 - **Policies as code:** `policies/<name>.toml` beside `forkbase.toml`, each key one of the engine's

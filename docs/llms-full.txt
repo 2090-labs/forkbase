@@ -787,7 +787,7 @@ agent's token stops working.
 | `meta` | any JSON you want kept with the run |
 | `agent` | with the service key: whose run it is |
 | `policy` | with the service key: a policy for this run instead of the agent's |
-| `act_as` | `{"user_token": "<a signed-in person's access token>"}`: row-level security judges the run's reads and writes as that person's |
+| `act_as` | `{"user_token": "<a signed-in person's access token>"}`: the run's changes merge only if that person could make them under row-level security. See [Acting as a person](#acting-as-a-person) for what this does and doesn't cover |
 
 Answers 201 with the run: `id`, `status`, `agent`, `intent`, `world`, `token` (`fbr_`, shown once) and
 `database_url`.
@@ -817,12 +817,40 @@ data as of the fork plus the run's own writes.
 
 Always read the changes before proposing: it's what a person will review.
 
+### Acting as a person
+
+`act_as` makes the run's **merge** answer to a signed-in person's row-level security policies and grants (role
+`authenticated`, their claims in `request.jwt.claims` and `request.jwt.claim.sub`, so `auth.uid()` is theirs).
+
+What is enforced:
+
+- **Merged writes, in both modes.** Every row the run inserts, updates or deletes must be one the person could
+  write. If one isn't, nothing merges: propose and approve answer 403 (chronos mode) or the database's refusal
+  (postgres mode), the run stays as it was, and main is unchanged. This holds for runs a person approves too.
+  - postgres mode: the engine writes the merge back to Postgres as that role with those settings, so Postgres
+    judges it.
+  - chronos mode: before merging, Forkbase replays the merge's statements on main as the person, in a transaction
+    it rolls back. A statement the policies or grants refuse, or an update or delete that reaches no row the person
+    can see, refuses the merge. The merge then goes no further than the version that was checked.
+
+What is **not** enforced:
+
+- **Reads inside the world.** In its world the run reads as its own engine agent, not as the person: every row is
+  visible (`current_user` is the run's id and the person's settings are unset there). Don't use `act_as` to keep
+  data from an agent; give the agent only the tables it may read, or a policy with `tables`.
+- **Writes inside the world.** The run can change any row in its own world; only the merge is judged. Its
+  `/changes` show those rows, so a review can show a change that will be refused when merged.
+
+`{"role": "...", "settings": {...}}` in place of `user_token` (service key only) acts as any database role with
+those settings, under the same rules.
+
 ### Propose: `POST /runs/{id}/propose`
 
 | HTTP | Body | Meaning |
 |---|---|---|
 | 200 | `{"status": "merged", ...}` | in the data now |
 | 202 | `{"status": "held", "reasons": [...]}` | a person decides; nothing changed yet |
+| 403 | `{"code": "forbidden", "message": ...}` | chronos mode: an `act_as` run changed a row its person may not; nothing merged, the run stays open |
 | 409 | `{"code": "conflict", "message": ..., "conflicts": [...]}` | rows changed under the run; start a new run. `code` is `stale_reads` when the policy has `check_reads` and rows the run read changed |
 
 ### The rest
@@ -1625,7 +1653,8 @@ if (outcome.status === "held") console.log("waiting for a person:", outcome.reas
 | `approve(id)`, `reject(id, reason?)`, `undo(id, { skipChanged? })` | service | |
 
 `opts`: `agent` (service key: whose run), `ttlSeconds`, `meta`, `policy`, `actAs` (a signed-in person's access
-token: RLS judges the run as theirs).
+token: the run's changes merge only if that person could make them under RLS; reads in its world aren't filtered,
+see [Acting as a person](agents.md#acting-as-a-person)).
 
 ### `Run`
 
