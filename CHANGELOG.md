@@ -21,16 +21,11 @@
   ledger, OpenTelemetry (`chat <model>` spans) and `/metrics`; a price table with Anthropic's prices, editable on
   the new Models page; evals' `max_cost_usd` and `max_tokens` ([gateway](docs/gateway.md#models)).
 
-## 0.2.3 (2026-12-03)
+## 0.2.4 (2026-12-03)
 
-- **Installer**: refuses a project folder it can't use (a stray `\` or space, a name starting with `.` or `-`, your
-  home folder itself) and asks again, instead of setting the project up there. `--project` with such a folder stops
-  with the reason. Install from `https://forkbase.tech/install.sh`, which starts at once.
-- **MCP with your team role**: connect an MCP client (Claude Code, Cursor, Codex, claude.ai, ChatGPT) over OAuth "as
-  me" and it works with your role: a viewer reads, an operator also decides agents' runs and jobs, an admin does
-  everything, through every route of the HTTP API (`api_request`) and SQL (`execute_sql`, admins). Pick a lower role
-  or read-only on the consent page. The role is checked on every call, so taking it down or turning a member off
-  reaches the app at once; changes go in the audit log under your name. Connecting as an agent is now for admins.
+- **Engine 0.9.3**: queries no longer stall after a burst of writes (every query that needed a table's search
+  index rebuilt it at once; list queries and agent runs' `SELECT`s took up to 5 s on a 30,000-row table), and
+  tenant agents can't reach another tenant's rows through a foreign key. The installer and the image use it.
 - **Security: `act_as` in chronos mode**: a run acting as a person could merge changes that person's row-level
   security doesn't allow (the engine merges a world into main as itself; its `pg_role` only applies to postgres
   mode's write-back). Forkbase now replays an `act_as` run's merge on main as the person, in a transaction it rolls
@@ -42,6 +37,17 @@
   `public` (the schemas in `rest.schemas`), like the REST API reads it. In chronos mode it went into Forkbase's own
   `forkbase` schema, where REST never served it. Tables made that way stay there: move one with
   `alter table forkbase.items set schema public`.
+
+## 0.2.3 (2026-12-03)
+
+- **Installer**: refuses a project folder it can't use (a stray `\` or space, a name starting with `.` or `-`, your
+  home folder itself) and asks again, instead of setting the project up there. `--project` with such a folder stops
+  with the reason. Install from `https://forkbase.tech/install.sh`, which starts at once.
+- **MCP with your team role**: connect an MCP client (Claude Code, Cursor, Codex, claude.ai, ChatGPT) over OAuth "as
+  me" and it works with your role: a viewer reads, an operator also decides agents' runs and jobs, an admin does
+  everything, through every route of the HTTP API (`api_request`) and SQL (`execute_sql`, admins). Pick a lower role
+  or read-only on the consent page. The role is checked on every call, so taking it down or turning a member off
+  reaches the app at once; changes go in the audit log under your name. Connecting as an agent is now for admins.
 
 ## 0.2.2 (2026-12-03)
 
