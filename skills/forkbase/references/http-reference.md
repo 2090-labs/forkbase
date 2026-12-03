@@ -105,6 +105,16 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | PUT, DELETE | `/policies/{name}` | S |
 | POST | `/policies/check` | S |
 
+## `/gateway/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| POST, GET | `/connections` | S |
+| GET, PATCH, DELETE | `/connections/{name}` (`DELETE ?force=true` while used) | S |
+| POST | `/connections/{name}/test` | S |
+| GET | `/actions?status=&run=&limit=` | S |
+| POST | `/actions/{id}/retry`, `/actions/{id}/dismiss` | S |
+
 ## `/jobs/v1`
 
 | Method | Path | Key |

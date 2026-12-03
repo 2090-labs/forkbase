@@ -133,6 +133,16 @@ A provider is on when it has both an id and a secret.
 | `log_bytes` | | `65536` | output kept per attempt (at least 1024) |
 | `keep_days` | | `30` | finished jobs are deleted after this (0: kept) |
 
+## `[gateway]`
+
+[Connections and actions](gateway.md).
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `actions` | `FORKBASE_GATEWAY_ACTIONS` | `auto` | Forkbase sends `slack.post`, `email.send` and `http.request` effects after a merge: `auto` (unless a webhook listens for them), `on`, `off` |
+| `allow_private_urls` | `FORKBASE_ALLOW_PRIVATE_URLS` | `false` | connections may reach private, loopback and link-local addresses (one connection can allow it alone: `allow_private`) |
+| `retry_waits_s` | | `[60, 300, 1800, 7200, 21600]` | seconds before each try again of an action that may go through later; one try more than the list is long |
+
 ## `[observe]`
 
 The [run ledger and OpenTelemetry export](observability.md).

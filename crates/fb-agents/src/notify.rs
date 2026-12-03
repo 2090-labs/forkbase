@@ -180,6 +180,10 @@ impl Agents {
                 v => v.clone(),
             };
             let data = json!({ "id": id, "channel": channel, "payload": payload, "world": run, "approved": r["approved"] });
+            // the built-in channels: kept as an action for the gateway to send (once: the effect's id is its key)
+            if self.performs(channel, queued_at(&id)).await? {
+                self.keep_action(&id, run_of_world(run), channel, &payload).await?;
+            }
             // the effect's id is its event's id: claimed twice, it is recorded once
             self.try_emit(&format!("eff_{id}"), &format!("effect.{channel}"), run, &data).await?;
             done.push(crate::lit(&id));
@@ -189,6 +193,38 @@ impl Agents {
         }
         Ok(rows.len())
     }
+}
+
+impl Agents {
+    /// Keeps a released effect as a pending action, sent by the gateway's executor.
+    async fn keep_action(&self, id: &str, run: Option<String>, channel: &str, payload: &Value) -> Res<()> {
+        let c = self.db().conn().await?;
+        let now = now_ms();
+        let n = c
+            .execute(
+                "insert into gateway.actions (effect_id, run_id, channel, payload, status, attempts, next_at, created_at, updated_at) \
+                 values ($1, $2, $3, $4, 'pending', 0, $5, $5, $5) on conflict (effect_id) do nothing",
+                &[&id, &run, &channel, &payload.to_string(), &now],
+            )
+            .await?;
+        if n == 1
+            && let Some(r) = &run
+        {
+            let summary = crate::actions::Action::parse(channel, payload).map(|a| a.summary()).unwrap_or_else(|e| format!("{channel}: {e}"));
+            self.observe().record(r, "action.queued", true, None, None, format!("Released by the merge: {summary}"), json!({ "effect": id, "channel": channel }));
+        }
+        Ok(())
+    }
+}
+
+/// When an outbox entry was queued: its id is `<unix ms>-<hex>`.
+fn queued_at(id: &str) -> i64 {
+    id.split('-').next().and_then(|t| t.parse().ok()).unwrap_or(0)
+}
+
+/// The run whose world an effect came from: run `run_<x>` works in world `world_<x>`.
+fn run_of_world(world: Option<&str>) -> Option<String> {
+    world.and_then(|w| w.strip_prefix("world_")).map(|x| format!("run_{x}"))
 }
 
 /// Announces a held run: the event, Slack, and emails to the approvers.
@@ -258,6 +294,14 @@ mod tests {
         assert!(matches("effect.*", "effect.payments"));
         assert!(!matches("run.*", "effect.payments"));
         assert!(!matches("run", "run.held"));
+    }
+
+    #[test]
+    fn effects_name_their_time_and_run() {
+        assert_eq!(queued_at("1790590000000-9f2c41d07e6a13b5"), 1790590000000);
+        assert_eq!(queued_at("x"), 0);
+        assert_eq!(run_of_world(Some("world_abc")).as_deref(), Some("run_abc"));
+        assert_eq!(run_of_world(Some("fix")), None);
     }
 
     #[test]

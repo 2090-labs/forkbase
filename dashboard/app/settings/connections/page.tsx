@@ -1,0 +1,272 @@
+"use client";
+
+import { useState } from "react";
+import { Frame, useCan } from "@/components/shell";
+import { SettingsMenu } from "@/components/menus";
+import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Select, Sheet, useConfirm, useToast } from "@/components/ui";
+import { api } from "@/lib/api";
+import { useApi } from "@/lib/hooks";
+import { ago } from "@/lib/format";
+
+type Conn = {
+  id: string;
+  name: string;
+  kind: string;
+  meta: Record<string, unknown>;
+  secret_hint: Record<string, string>;
+  created_at: number;
+  last_used_at: number | null;
+  used_by: string[];
+};
+
+type Field = { name: string; label: string; secret?: boolean; required?: boolean; type?: "number" | "flag"; hint?: string };
+
+/** Each kind's fields, as the server takes them: secrets are sealed and never shown again. */
+const KINDS: Record<string, { label: string; fields: Field[] }> = {
+  slack: {
+    label: "Slack",
+    fields: [
+      { name: "bot_token", label: "Bot token", secret: true, required: true, hint: "xoxb-…, with chat:write" },
+      { name: "default_channel", label: "Default channel", hint: "#claims" },
+      { name: "team_id", label: "Team ID" },
+    ],
+  },
+  smtp: {
+    label: "SMTP (email)",
+    fields: [
+      { name: "host", label: "Host", required: true },
+      { name: "port", label: "Port", required: true, type: "number", hint: "587 with STARTTLS, 465 with TLS" },
+      { name: "username", label: "Username" },
+      { name: "password", label: "Password", secret: true },
+      { name: "from", label: "From", required: true, hint: "Ops <ops@yourco.com>" },
+    ],
+  },
+  http: {
+    label: "HTTP API",
+    fields: [
+      { name: "base_url", label: "Base URL", required: true, hint: "Actions reach paths under it only" },
+      { name: "header_name", label: "Header", hint: "Authorization (the default)" },
+      { name: "header_value", label: "Header value", secret: true, required: true, hint: "Bearer …" },
+      { name: "allow_private", label: "Allow a private address", type: "flag" },
+    ],
+  },
+  anthropic: { label: "Anthropic", fields: [{ name: "api_key", label: "API key", secret: true, required: true }, { name: "base_url", label: "Base URL", hint: "https://api.anthropic.com" }] },
+  openai: {
+    label: "OpenAI",
+    fields: [{ name: "api_key", label: "API key", secret: true, required: true }, { name: "base_url", label: "Base URL", hint: "https://api.openai.com" }, { name: "organization", label: "Organization" }],
+  },
+  openai_compatible: {
+    label: "OpenAI-compatible",
+    fields: [
+      { name: "base_url", label: "Base URL", required: true, hint: "OpenRouter, Ollama, vLLM, Groq…" },
+      { name: "api_key", label: "API key", secret: true },
+      { name: "allow_private", label: "Allow a private address", type: "flag", hint: "a local Ollama" },
+    ],
+  },
+  mcp: {
+    label: "MCP server",
+    fields: [{ name: "url", label: "URL", required: true }, { name: "bearer_token", label: "Bearer token", secret: true }, { name: "allow_private", label: "Allow a private address", type: "flag" }],
+  },
+};
+
+export default function Connections() {
+  const { admin } = useCan();
+  const conns = useApi<{ connections: Conn[] }>(admin ? "/gateway/v1/connections" : null);
+  const [editing, setEditing] = useState<Conn | "new" | null>(null);
+  const [testing, setTesting] = useState<string | null>(null);
+  const toast = useToast();
+  const confirm = useConfirm();
+  const list = conns.data?.connections ?? [];
+  const test = async (c: Conn) => {
+    setTesting(c.name);
+    try {
+      const r = await api<{ ok: boolean; detail: string }>(`/gateway/v1/connections/${c.name}/test`, { method: "POST" });
+      if (r.ok) toast.ok(`${c.name}: ${r.detail}`);
+      else toast.bad(`${c.name}: ${r.detail}`);
+      void conns.reload();
+    } catch (e: any) {
+      toast.bad(e.message);
+    } finally {
+      setTesting(null);
+    }
+  };
+  const remove = async (c: Conn) => {
+    const used = c.used_by.length > 0;
+    const ok = await confirm({
+      title: `Delete ${c.name}?`,
+      body: used ? <>It is used by <code className="inline">{c.used_by.join(", ")}</code>: their actions fail and functions lose it.</> : <>Its secret is deleted with it.</>,
+      ok: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/gateway/v1/connections/${c.name}${used ? "?force=true" : ""}`, { method: "DELETE" });
+      toast.ok("Connection deleted");
+      void conns.reload();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
+  return (
+    <Frame section="settings" menuTitle="Settings" menu={<SettingsMenu />}>
+      <PageHead title="Connections" sub="Credentials agents use through Forkbase: Slack, email, HTTP APIs, model providers and MCP servers. Secrets are sealed and never shown again.">
+        {admin && <Btn kind="primary" icon="plus" onClick={() => setEditing("new")}>New connection</Btn>}
+      </PageHead>
+      {!admin ? (
+        <Callout tone="info" title="Connections are for admins">Ask an admin to add or change one.</Callout>
+      ) : (
+        <>
+          <Failed error={conns.error} what="connections" />
+          <div className="card">
+            <div className="scroll" tabIndex={0} role="region" aria-label="Connections">
+              <table>
+                <thead><tr><th>Name</th><th>Secret</th><th>Used by</th><th>Last used</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
+                {!conns.data ? (
+                  <LoadingRows cols={5} rows={2} />
+                ) : (
+                  <tbody>
+                    {list.map((c) => (
+                      <tr key={c.id}>
+                        <td>
+                          <div className="t mono">{c.name}</div>
+                          <div className="sub">{KINDS[c.kind]?.label ?? c.kind}{typeof c.meta.base_url === "string" ? <> · <span className="mono">{c.meta.base_url}</span></> : null}</div>
+                        </td>
+                        <td className="mono muted">{Object.entries(c.secret_hint).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}</td>
+                        <td>{c.used_by.length ? c.used_by.map((u) => <Pill key={u}>{u}</Pill>) : <span className="muted">nothing yet</span>}</td>
+                        <td className="muted num">{c.last_used_at ? ago(c.last_used_at) : "never"}</td>
+                        <td className="right">
+                          <Btn small disabled={testing === c.name} onClick={() => void test(c)}>{testing === c.name ? "Testing…" : "Test"}</Btn>{" "}
+                          <Btn small onClick={() => setEditing(c)}>Edit</Btn>{" "}
+                          <Btn kind="danger" small onClick={() => void remove(c)}>Delete</Btn>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                )}
+              </table>
+              {conns.data && !list.length && (
+                <Empty icon="plug" title="No connections yet">Add Slack, SMTP or an HTTP API, then queue an action from a world: <code className="inline">NOTIFY ON MERGE &quot;slack.post&quot;, &apos;{"{"}&quot;channel&quot;: &quot;#claims&quot;, &quot;text&quot;: &quot;…&quot;{"}"}&apos;</code></Empty>
+              )}
+            </div>
+          </div>
+          <Edit conn={editing} onClose={() => setEditing(null)} onDone={() => void conns.reload()} />
+        </>
+      )}
+    </Frame>
+  );
+}
+
+function Edit({ conn, onClose, onDone }: { conn: Conn | "new" | null; onClose: () => void; onDone: () => void }) {
+  const isNew = conn === "new";
+  const cur = conn && conn !== "new" ? conn : null;
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState("slack");
+  const [vals, setVals] = useState<Record<string, string | boolean>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const k = cur?.kind ?? kind;
+  const fields = KINDS[k]?.fields ?? [];
+  const close = () => {
+    setName("");
+    setVals({});
+    setErr(null);
+    onClose();
+  };
+  const value = (f: Field) => {
+    if (f.name in vals) return vals[f.name];
+    if (cur && !f.secret) return (cur.meta[f.name] as string | boolean | undefined) ?? (f.type === "flag" ? false : "");
+    return f.type === "flag" ? false : "";
+  };
+  const submit = async () => {
+    setErr(null);
+    setBusy(true);
+    const meta: Record<string, unknown> = {};
+    const secret: Record<string, unknown> = {};
+    let secretTouched = false;
+    for (const f of fields) {
+      const v = value(f);
+      if (f.secret) {
+        if (typeof v === "string" && v !== "") {
+          secret[f.name] = v;
+          secretTouched = true;
+        }
+      } else if (f.type === "flag") {
+        if (v === true || cur) meta[f.name] = v === true ? true : null;
+      } else if (typeof v === "string" && v !== "") {
+        meta[f.name] = f.type === "number" ? Number(v) : v;
+      } else if (cur) {
+        meta[f.name] = null;
+      }
+    }
+    try {
+      if (isNew) {
+        await api("/gateway/v1/connections", { method: "POST", body: { name, kind, meta, secret } });
+      } else if (cur) {
+        await api(`/gateway/v1/connections/${cur.name}`, { method: "PATCH", body: secretTouched ? { meta, secret } : { meta } });
+      }
+      onDone();
+      close();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet
+      open={conn !== null}
+      onClose={close}
+      title={isNew ? "New connection" : `Edit ${cur?.name ?? ""}`}
+      foot={
+        <>
+          <Cli cmd={isNew ? "POST /gateway/v1/connections" : `PATCH /gateway/v1/connections/${cur?.name ?? ""}`} />
+          <span className="sp" />
+          <Btn onClick={close}>Cancel</Btn>
+          <Btn kind="primary" disabled={busy || (isNew && !name)} onClick={() => void submit()}>{isNew ? "Add connection" : "Save"}</Btn>
+        </>
+      }
+    >
+      {err && <Callout tone="bad" title="Couldn't save the connection">{err}</Callout>}
+      {cur && <Callout tone="info" title="Secrets aren't shown">Leave a secret empty to keep it; type one to replace all of them.</Callout>}
+      <form className="form" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        {isNew && (
+          <>
+            <label className="fl">
+              <span>Name</span>
+              <input className="in mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="slack" pattern="[a-z][a-z0-9_]{1,40}" required data-autofocus />
+              <small>Lowercase letters, digits and _. Payloads and functions use it.</small>
+            </label>
+            <label className="fl">
+              <span>Kind</span>
+              <Select value={kind} onChange={(v) => { setKind(v); setVals({}); }} options={Object.entries(KINDS).map(([id, x]) => ({ value: id, label: x.label }))} label="Kind" />
+            </label>
+          </>
+        )}
+        {fields.map((f) =>
+          f.type === "flag" ? (
+            <label className="fl row" key={f.name}>
+              <input type="checkbox" checked={value(f) === true} onChange={(e) => setVals({ ...vals, [f.name]: e.target.checked })} />
+              <span>{f.label}</span>
+              {f.hint && <small>{f.hint}</small>}
+            </label>
+          ) : (
+            <label className="fl" key={f.name}>
+              <span>{f.label}{f.required && isNew ? "" : " (optional)"}</span>
+              <input
+                className="in mono"
+                type={f.secret ? "password" : f.type === "number" ? "number" : "text"}
+                autoComplete="off"
+                value={String(value(f))}
+                onChange={(e) => setVals({ ...vals, [f.name]: e.target.value })}
+                placeholder={f.secret && cur ? cur.secret_hint[f.name] ?? "" : f.hint ?? ""}
+                required={!!f.required && isNew}
+              />
+              {f.hint && !f.secret && <small>{f.hint}</small>}
+            </label>
+          ),
+        )}
+        <button type="submit" hidden />
+      </form>
+    </Sheet>
+  );
+}

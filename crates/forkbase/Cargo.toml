@@ -25,6 +25,7 @@ sha2.workspace = true
 url.workspace = true
 fb-agents.workspace = true
 fb-jobs.workspace = true
+fb-gateway.workspace = true
 fb-auth.workspace = true
 fb-realtime.workspace = true
 fb-storage.workspace = true

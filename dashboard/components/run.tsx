@@ -172,6 +172,16 @@ function Words({ s, run }: { s: Summary | undefined; run: Run }) {
           </span>
         </li>
       )}
+      {(run.actions ?? []).map((a, i) => (
+        <li key={a.id ?? i}>
+          <span className="mono muted">{a.status === "done" ? "✓" : a.problem || a.status === "failed" ? "!" : "⇢"}</span>
+          <span>
+            <code>{a.channel}</code> {a.summary ?? ""}
+            {a.status ? <span className="muted"> · {a.status === "done" ? "sent" : a.status}</span> : <span className="muted"> · sent by Forkbase when merged</span>}
+            {(a.problem || a.error) && <span className="bad"> · {a.problem ?? a.error}</span>}
+          </span>
+        </li>
+      ))}
       {run.meta && (
         <li>
           <span className="mono muted">i</span>

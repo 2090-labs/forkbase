@@ -46,8 +46,13 @@ pub fn load(cfg: &AgentsConfig) -> Result<BTreeMap<String, Rules>, String> {
 /// One policy file's rules.
 pub fn parse(text: &str) -> Result<Rules, String> {
     let t: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    // `[forkbase]` holds Forkbase's own rules (`crate::actions::Rules`), never sent to the engine
+    crate::actions::Rules::parse(text)?;
     let mut rules = Rules::new();
     for (k, v) in t {
+        if k == "forkbase" {
+            continue;
+        }
         if !plain_name(&k) || k == "name" || k == "created" {
             return Err(format!("{k:?} isn't a merge-policy rule"));
         }
@@ -70,6 +75,22 @@ pub fn parse(text: &str) -> Result<Rules, String> {
     Ok(rules)
 }
 
+/// Policy `name`'s own rules (its file's `[forkbase]` table); the defaults when it has no file. A file that doesn't
+/// parse gives the defaults too: `sync` refuses it at start, so it can only be one changed since.
+pub fn forkbase_rules(cfg: &AgentsConfig, name: &str) -> crate::actions::Rules {
+    if !plain_name(name) {
+        return Default::default();
+    }
+    let path = cfg.policies.join(format!("{name}.toml"));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => crate::actions::Rules::parse(&text).unwrap_or_else(|e| {
+            tracing::warn!("{}: {e}", path.display());
+            Default::default()
+        }),
+        Err(_) => Default::default(),
+    }
+}
+
 /// The text of each policy file in `dir`, by name (none if the folder doesn't exist).
 pub fn files(cfg: &AgentsConfig) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -87,7 +108,8 @@ pub fn files(cfg: &AgentsConfig) -> BTreeMap<String, String> {
 /// `system_tables` added to `review_tables` as `sync` adds them.
 pub fn rules_json(text: &str, system_tables: &[String]) -> Result<Value, String> {
     parse(text)?;
-    let t: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut t: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    t.remove("forkbase");
     let mut v = serde_json::to_value(&t).map_err(|e| e.to_string())?;
     if !system_tables.is_empty() {
         let mut all: Vec<Value> = match v.get("review_tables") {
@@ -189,6 +211,11 @@ mod tests {
         assert_eq!(r["check_reads"], "true");
         assert!(parse("\"bad key\" = 1").is_err());
         assert!(parse("x = { a = 1 }").is_err());
+        let r = parse("max_rows = 5\n[forkbase.actions]\n\"slack.post\" = [\"#claims\"]\n").unwrap();
+        assert_eq!(r.len(), 1);
+        assert!(parse("[forkbase]\nbogus = 1").is_err());
+        let v = rules_json("max_rows = 5\n[forkbase.actions]\n\"slack.post\" = [\"#claims\"]\n", &[]).unwrap();
+        assert!(v.get("forkbase").is_none());
     }
 
     #[test]

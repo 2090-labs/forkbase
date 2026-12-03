@@ -27,6 +27,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [Agents](agents.md) | Runs, policies as code, approvals, webhooks, undo |
 | [Jobs](jobs.md) | TypeScript and Python functions: retries, steps, sleeps, schedules, triggers |
 | [Dry runs, evals and replay](evals.md) | Try an agent function without merging, test it with eval suites, replay a past run |
+| [Gateway: connections and actions](gateway.md) | Sealed credentials for Slack, email, HTTP APIs and model providers; Slack posts, emails and HTTP calls sent after the merge |
 | [MCP](mcp.md) | Connect Claude, Cursor or any MCP client, with OAuth 2.1 |
 | [Observability](observability.md) | Each agent run's ledger, OpenTelemetry traces and metrics |
 | [SDKs](sdks.md) | `forkbase` for TypeScript and Python, and supabase-js |

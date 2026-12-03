@@ -771,6 +771,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fb-gateway"
+version = "0.2.3"
+dependencies = [
+ "axum",
+ "fb-agents",
+ "fb-auth",
+ "fb-core",
+ "fb-db",
+ "fb-observe",
+ "lettre",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "toml",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "fb-jobs"
 version = "0.2.3"
 dependencies = [
@@ -779,6 +799,7 @@ dependencies = [
  "fb-auth",
  "fb-core",
  "fb-db",
+ "fb-gateway",
  "fb-realtime",
  "libc",
  "serde_json",
@@ -887,6 +908,7 @@ dependencies = [
  "fb-core",
  "fb-db",
  "fb-engine",
+ "fb-gateway",
  "fb-jobs",
  "fb-observe",
  "fb-realtime",

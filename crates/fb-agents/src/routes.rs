@@ -130,6 +130,11 @@ async fn get_run(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) 
     let r = a.run_for(&who, &id).await?;
     let mut v = a.show(&r);
     v["mode"] = json!(a.trial(&r.id).await?.map_or("live".to_string(), |t| t.mode));
+    // before the merge: what it queued, as checked when it was held; after: what was sent
+    v["actions"] = match r.status.as_str() {
+        crate::runs::status::MERGED | crate::runs::status::UNDONE => json!(a.actions_of(&r.id).await?),
+        _ => r.outcome.as_ref().map(|o| o["actions"].clone()).filter(|x| x.is_array()).unwrap_or_else(|| json!([])),
+    };
     ok(v)
 }
 
@@ -262,8 +267,17 @@ async fn approval_page(State(a): State<Agents>, Path(token): Path<String>) -> Re
                 esc(&c["after"].to_string())
             ));
         }
+        let mut sends = String::new();
+        for x in run.outcome.as_ref().and_then(|o| o["actions"].as_array()).into_iter().flatten() {
+            let what = x["summary"].as_str().map(String::from).unwrap_or_else(|| x["payload"].to_string());
+            let problem = x["problem"].as_str().map(|p| format!(" <i>({})</i>", esc(p))).unwrap_or_default();
+            sends.push_str(&format!("<li><b>{}</b> {}{problem}</li>", esc(x["channel"].as_str().unwrap_or("")), esc(&what)));
+        }
+        if !sends.is_empty() {
+            sends = format!("<p>When it merges, Forkbase sends:</p><ul>{sends}</ul>");
+        }
         let inner = format!(
-            "<p>{what}</p><p class=why>Why it waits for you: {}</p><table><tr><th>row</th><th></th><th>before</th>\
+            "<p>{what}</p><p class=why>Why it waits for you: {}</p>{sends}<table><tr><th>row</th><th></th><th>before</th>\
              <th>after</th></tr>{rows}</table><form method=post style='margin-top:1.5rem'>\
              <button class=go name=action value=approve>Approve and merge</button>\
              <button name=action value=reject>Reject</button></form>",

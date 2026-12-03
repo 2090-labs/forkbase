@@ -107,6 +107,7 @@ agents still work in worlds and merge.
 | `/storage/v1/...` | files in buckets (below) |
 | `/agents/v1/...` | agents' runs: worlds, policies, approvals, undo (below) |
 | `/jobs/v1/...` | functions, jobs, schedules, triggers (below) |
+| `/gateway/v1/...` | connections (sealed credentials) and the actions Forkbase sends after a merge (below) |
 | `POST /mcp` | the MCP server for AI clients (below) |
 | `/oauth/...`, `/.well-known/oauth-*` | OAuth 2.1 for MCP clients (below) |
 | `GET /skills/install.sh` | installs the skill pack (every doc, recipes, agent and setup skills) into `.claude/skills` |
@@ -264,6 +265,9 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
   every delivery is signed `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` and retried with
   backoff. `GET /events` lists them. Side effects a merge queues (`NOTIFY ON MERGE` in the engine's outbox) arrive as
   `effect.<channel>` events once the merge lands, never before.
+- **Actions:** `slack.post`, `email.send` and `http.request` effects are sent by Forkbase itself after the merge,
+  with a sealed [connection](docs/gateway.md) (`/gateway/v1/connections`), retries, and the result on the run. A
+  policy's `[forkbase.actions]` lists where they may go; anything else holds the run for a person.
 - **Postgres mode:** the engine attaches to your `public` tables that have a primary key (at the first run), writes
   merges back to Postgres in one checked transaction, and refreshes from it every `agents.refresh_every_s`. A table
   made later is taken by attaching again once no run is open; merges from before that can no longer be undone.

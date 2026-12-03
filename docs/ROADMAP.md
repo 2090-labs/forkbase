@@ -16,11 +16,12 @@ the `forkbase` schema, token prefixes `fb*_`, SDK packages) with no aliases, sin
 | M7 | MCP with OAuth 2.1, the agent skill, TypeScript and Python SDKs | done |
 | M8 | Observability (run ledger, OpenTelemetry), docs, signed releases (`--profile dist`) and image, example app | done |
 | M9 | Dry runs, evals and replay: a run's `mode`; trials that can't merge, send or trigger; snapshots of every run; `forkbase try`, `eval`, `replay`; the Try tab; a trial worker pool ([evals](evals.md)) | done |
+| M10 | Connections and actions: sealed connections (Slack, SMTP, HTTP, model providers, MCP) bound to functions; `slack.post`, `email.send` and `http.request` effects sent by Forkbase after the merge, with retries; `[forkbase.actions]` allowlists in policies; the Connections and Actions pages ([gateway](gateway.md)) | done |
 
 ## Design notes
 
 - **One binary.** Services are crates in this workspace (`crates/`), mounted on one axum server under their own
-  prefixes (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/mcp`).
+  prefixes (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/jobs/v1`, `/gateway/v1`, `/mcp`).
 - **The engine is a separate program.** Forkbase runs the signed `chronos` release and talks to it over HTTP and
   the Postgres protocol, as chronos-gateway does; it never links the engine.
 - **Forkbase's own tables** live in the database in their own schemas (`forkbase`, later `auth`, `storage`,

@@ -37,12 +37,14 @@ export function AgentsMenu() {
         <MenuLink href="/agents/approvals/" n={project.counts.held}>Approvals</MenuLink>
         <MenuLink href="/agents/runs/">Runs</MenuLink>
         <MenuLink href="/agents/worlds/">Worlds and undo</MenuLink>
+        <MenuLink href="/agents/actions/">Actions</MenuLink>
       </MenuSec>
       <MenuSec label="Manage">
         <MenuLink href="/agents/agents/">Agents</MenuLink>
         <MenuLink href="/agents/policies/">Policies</MenuLink>
         <MenuLink href="/agents/webhooks/">Webhooks</MenuLink>
         <MenuLink href="/agents/connections/">Connected apps</MenuLink>
+        <MenuLink href="/settings/connections/" on={false}>Connections</MenuLink>
       </MenuSec>
       <MenuSec label="Activity">
         <MenuLink href="/logs/?src=agents" on={false}>Agent events</MenuLink>
@@ -75,6 +77,7 @@ export function SettingsMenu() {
         <MenuLink href="/settings/?tab=keys" on={tab === "keys"}>API keys</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
+        <MenuLink href="/settings/connections/">Connections</MenuLink>
       </MenuSec>
       <MenuSec label="Access">
         <MenuLink href="/settings/team/">Team</MenuLink>
