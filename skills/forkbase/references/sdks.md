@@ -53,7 +53,8 @@ if (outcome.status === "held") console.log("waiting for a person:", outcome.reas
 | `approve(id)`, `reject(id, reason?)`, `undo(id, { skipChanged? })` | service | |
 
 `opts`: `agent` (service key: whose run), `ttlSeconds`, `meta`, `policy`, `actAs` (a signed-in person's access
-token: RLS judges the run as theirs).
+token: the run's changes merge only if that person could make them under RLS; reads in its world aren't filtered,
+see [Acting as a person](agents.md#acting-as-a-person)).
 
 ### `Run`
 

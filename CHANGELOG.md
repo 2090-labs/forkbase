@@ -7,6 +7,13 @@
   everything, through every route of the HTTP API (`api_request`) and SQL (`execute_sql`, admins). Pick a lower role
   or read-only on the consent page. The role is checked on every call, so taking it down or turning a member off
   reaches the app at once; changes go in the audit log under your name. Connecting as an agent is now for admins.
+- **Security: `act_as` in chronos mode**: a run acting as a person could merge changes that person's row-level
+  security doesn't allow (the engine merges a world into main as itself; its `pg_role` only applies to postgres
+  mode's write-back). Forkbase now replays an `act_as` run's merge on main as the person, in a transaction it rolls
+  back, before merging it (propose and approve): a change the policies or grants refuse answers 403 and nothing
+  merges, and the merge goes no further than the version checked. Postgres mode was already judged by Postgres.
+- **Docs**: `act_as` judges the writes a run merges, in both modes; reads and writes inside the run's world are not
+  filtered (agents.md, "Acting as a person").
 
 ## 0.2.2 (2026-12-03)
 

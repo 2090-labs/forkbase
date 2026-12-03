@@ -228,8 +228,8 @@ impl Agents {
         Ok(out)
     }
 
-    /// Whom a run's writes reach the database as: `{"user_token": "<a person's access token>"}` (their role and
-    /// claims, so row-level security judges the agent's writes as that person's), or `{"role", "settings"}` with the
+    /// Whom a run's merge is judged as: `{"user_token": "<a person's access token>"}` (their role and claims, so
+    /// row-level security judges the writes it merges as that person's; reads in the world aren't filtered), or `{"role", "settings"}` with the
     /// service key's say-so only (an agent could otherwise claim to be anyone). None when not given.
     async fn act_as(&self, who: &Who, given: &Value) -> Res<Option<Value>> {
         let a = match given {
@@ -353,7 +353,24 @@ impl Agents {
             json!({ "policy": policy }),
         );
         let t = std::time::Instant::now();
-        let merged = self.engine().op("merge", json!({ "branch": run.world }), Some(&token)).await;
+        let merged = match self.judge_act_as(&run, None).await {
+            // merged no further than the version the person's rights were checked at
+            Ok(Some(v)) => self.engine().op("merge", json!({ "branch": run.world, "version": v }), Some(&token)).await,
+            Ok(None) => self.engine().op("merge", json!({ "branch": run.world }), Some(&token)).await,
+            Err(f) => {
+                self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                self.observe().record(
+                    id,
+                    "run.propose_failed",
+                    false,
+                    Some(t.elapsed()),
+                    Some(&who.actor()),
+                    format!("The merge was refused: {}", f.message),
+                    json!({ "error": f.message, "status": f.status.as_u16() }),
+                );
+                return Err(f);
+            }
+        };
         if !matches!(&merged, Ok(_)) && !matches!(&merged, Err(e) if e.held()) {
             self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
         }
@@ -432,6 +449,76 @@ impl Agents {
         }
     }
 
+    /// Chronos mode, a run with `act_as`: whether the person may make its changes. The engine writes a world's merge
+    /// into main as its own (an agent's `pg_role` is only how Postgres mode's write-back logs in), so Forkbase runs
+    /// the merge's SQL on main here, as the person (their role and settings), in a transaction it rolls back: a
+    /// statement row-level security or the role's grants refuse, or one that reaches no row (a row the person can't
+    /// see), refuses the merge. Returns the world's version it judged, which the merge must not go past (`at`: the
+    /// version a held run was held at; a world written since is refused). None: nothing to judge here (Postgres mode,
+    /// where Postgres judges the write-back itself, or a run without `act_as`).
+    async fn judge_act_as(&self, run: &Run, at: Option<i64>) -> Res<Option<i64>> {
+        if self.mode() != DbMode::Chronos {
+            return Ok(None);
+        }
+        let Some(a) = &run.act_as else { return Ok(None) };
+        let role = a["role"].as_str().filter(|r| crate::plain_name(r)).ok_or_else(|| Fail::internal("a run's act_as has no role"))?;
+        let changed = |e: fb_engine::EngineError| -> Fail {
+            if e.status == 409 {
+                Fail::conflict("changed", format!("run {}'s world changed while its merge was checked: {}", run.id, e.message))
+            } else {
+                e.into()
+            }
+        };
+        let mut req = json!({ "branch": run.world, "sql": true });
+        if let Some(v) = at {
+            req["version"] = v.into();
+        }
+        let d = self.engine().op("diff", req, None).await.map_err(changed)?;
+        let version = d["version"].as_i64().ok_or_else(|| Fail::internal("the engine's diff gave no version"))?;
+        let statements: Vec<&str> = d["sql"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !statements.is_empty() {
+            let settings = a["settings"].as_object().cloned().unwrap_or_default();
+            let mut sql = format!("begin; set local role {}; ", crate::ident(role));
+            for (k, v) in &settings {
+                let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+                sql.push_str(&format!("select set_config({}, {}, true); ", crate::lit(k), crate::lit(&v)));
+            }
+            for s in &statements {
+                sql.push_str(s.trim_end().trim_end_matches(';'));
+                sql.push_str("; ");
+            }
+            sql.push_str("rollback");
+            let who = match a["settings"]["request.jwt.claim.sub"].as_str() {
+                Some(sub) => format!("{role} (user {sub})"),
+                None => role.to_string(),
+            };
+            let refused = |why: String| {
+                Fail::forbidden(format!("run {} acts as {who}, who may not make its changes: {why}", run.id))
+                    .with(json!({ "act_as": role }))
+            };
+            let v = match self.engine().op("sql", json!({ "sql": sql }), None).await {
+                Ok(v) => v,
+                Err(e) if e.status >= 500 || e.status == 0 => return Err(e.into()),
+                Err(e) => return Err(refused(e.to_string())),
+            };
+            // the results: begin, set role, a set_config per setting, then a statement each, then rollback
+            let results = v["results"].as_array().cloned().unwrap_or_default();
+            let first = 2 + settings.len();
+            if results.len() != first + statements.len() + 1 {
+                return Err(Fail::internal(format!("judging act_as: {} results for {} statements", results.len(), statements.len())));
+            }
+            for (s, r) in statements.iter().zip(&results[first..]) {
+                let reached = r["command"].as_str().and_then(|c| c.rsplit(' ').next()).and_then(|n| n.parse::<u64>().ok());
+                if reached == Some(0) {
+                    return Err(refused(format!("row-level security keeps it from the row in `{}`", s.trim())));
+                }
+            }
+        }
+        // the world mustn't have changed while it was read (its diff could hold writes past `version`)
+        self.engine().op("diff", json!({ "branch": run.world, "count": true, "version": version }), None).await.map_err(changed)?;
+        Ok(Some(version))
+    }
+
     /// `POST /runs/:id/approve`: a person merges the held run, no more than the version it was held at.
     pub(crate) async fn approve(&self, id: &str, by: &str) -> Res<Value> {
         let run = self.run(id).await?;
@@ -443,6 +530,7 @@ impl Agents {
             Fail::conflict("no_version", "the version this run was held at wasn't recorded: reject it and run it again")
         })?;
         self.refuse_system_changes(&run).await?;
+        self.judge_act_as(&run, Some(version)).await?;
         if !self.set_status(id, &[status::HELD], status::MERGING, None, None).await? {
             return Err(Fail::conflict("not_held", format!("run {id} is being decided by another request")));
         }
