@@ -4,7 +4,9 @@
 //! Forkbase is both the resource (`/mcp`) and its authorization server.
 //!
 //! **Who consents, and to what.** A client registers itself, so anyone can make one: it never gets a token without a
-//! person's consent, given in the dashboard by the operator signed in with the service key. The consent picks the
+//! person's consent, given in the dashboard. Any team member may connect a client **as themself** (`"as": "member"`):
+//! it then works with their role, or a lower one, or read-only (see `mcp.rs`). Only an admin (or the service key)
+//! connects one as an agent; the consent then picks the
 //! **agent** the client will work as: every change it makes goes through that agent's runs, so into a world of its
 //! own and out only by the agent's merge policy or a person's approval. A grant never approves, rejects or undoes;
 //! scopes add to what the agent can do (`jobs`: list and start functions), never to what merges.
@@ -345,6 +347,7 @@ async fn pending(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<S
         "scopes": p["scopes"],
         "agents": agents,
         "agents_on": app.agents.is_some(),
+        "me": crate::team::me(&h),
     })))
 }
 
@@ -360,6 +363,52 @@ async fn consent(State(app): State<App>, h: HeaderMap, b: axum::body::Bytes) -> 
         return Ok(Json(json!({
             "redirect": back_to(&redirect, &[("error", "access_denied"), ("error_description", "the operator declined")], state)
         })));
+    }
+    let me = crate::team::me(&h);
+    let my_role = if me["kind"] == "member" { crate::team::Role::parse(me["role"].as_str().unwrap_or_default()) } else { Some(crate::team::Role::Admin) }
+        .ok_or_else(|| Fail::forbidden("your role isn't known"))?;
+    if req["as"] == "member" {
+        // the client works as the person consenting, with their role (or a lower one they pick)
+        let cap = match req["role"].as_str() {
+            Some(r) => crate::team::Role::parse(r).ok_or_else(|| Fail::bad("role: viewer, operator or admin"))?,
+            None => my_role,
+        };
+        if cap > my_role {
+            return Err(Fail::forbidden(format!("you are a {}: an app can't get more than your role", my_role.as_str())));
+        }
+        let read_only = req["read_only"] == json!(true);
+        let member_id = if me["kind"] == "member" { me["id"].as_str().unwrap_or_default().to_string() } else { String::new() };
+        let asked: Vec<String> = p["scopes"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
+        let mut scopes = vec!["member".to_string()];
+        let offline = asked.iter().any(|s| s == "offline_access")
+            && req["scopes"].as_array().is_none_or(|g| g.iter().any(|s| s == "offline_access"));
+        if offline {
+            scopes.push("offline_access".into());
+        }
+        let grant = fb_core::id("grt_");
+        let code = fb_core::token("fbo_");
+        let now = now_ms();
+        let c = app.db.conn().await?;
+        c.execute(
+            "insert into mcp.grants (id, client_id, agent, scopes, created_at) values ($1, $2, '', $3, $4)",
+            &[&grant, &p["client_id"].as_str(), &scopes.join(" "), &now],
+        )
+        .await?;
+        c.execute(
+            "insert into mcp.grant_members (grant_id, member_id, role, read_only) values ($1, $2, $3, $4)",
+            &[&grant, &member_id, &cap.as_str(), &read_only],
+        )
+        .await?;
+        c.execute(
+            "insert into mcp.codes (hash, grant_id, redirect_uri, challenge, expires_at) values ($1, $2, $3, $4, $5)",
+            &[&fb_core::sha256_hex(&code), &grant, &redirect, &p["challenge"].as_str(), &(now + CODE_TTL_MS)],
+        )
+        .await?;
+        return Ok(Json(json!({ "redirect": back_to(&redirect, &[("code", &code)], state), "grant": grant })));
+    }
+    // connecting an app as an agent hands it the agent's write path: admins (and the owner) only
+    if my_role != crate::team::Role::Admin {
+        return Err(Fail::forbidden("connecting an app as an agent is for admins: connect it as yourself"));
     }
     let agents = app.agents.as_ref().ok_or_else(|| Fail::conflict("agents are off on this server: MCP clients work as an agent"))?;
     let agent = req["agent"].as_str().ok_or_else(|| Fail::bad("agent: the agent this client works as"))?;
@@ -563,6 +612,16 @@ pub struct Granted {
     pub scopes: Vec<String>,
     /// The grant, for an OAuth token; None for an agent's own `fba_` token.
     pub grant: Option<String>,
+    /// A grant a person made for themself: the client works with their team role, not as an agent.
+    pub member: Option<MemberGrant>,
+}
+
+/// Who a member grant works as: the member ('' for the owner), the highest role it may use, and whether it only reads.
+#[derive(Debug, Clone)]
+pub struct MemberGrant {
+    pub member_id: String,
+    pub cap: crate::team::Role,
+    pub read_only: bool,
 }
 
 impl Granted {
@@ -576,18 +635,23 @@ pub async fn granted(app: &App, token: &str) -> Res<Option<Granted>> {
     let c = app.db.conn().await?;
     let rows = c
         .query(
-            "select g.id, g.agent, g.scopes from mcp.tokens t join mcp.grants g on g.id = t.grant_id \
-             where t.hash = $1 and t.kind = 'access' and t.expires_at > $2 and g.revoked_at is null",
+            "select g.id, g.agent, g.scopes, m.member_id, m.role, m.read_only from mcp.tokens t join mcp.grants g on g.id = t.grant_id \
+             left join mcp.grant_members m on m.grant_id = g.id where t.hash = $1 and t.kind = 'access' and t.expires_at > $2 and g.revoked_at is null",
             &[&fb_core::sha256_hex(token), &now_ms()],
         )
         .await?;
     let Some(r) = rows.first() else { return Ok(None) };
     let (id, agent, scopes): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+    let member = r.get::<_, Option<String>>(3).map(|member_id| MemberGrant {
+        member_id,
+        cap: crate::team::Role::parse(r.get::<_, &str>(4)).unwrap_or(crate::team::Role::Viewer),
+        read_only: r.get(5),
+    });
     let now = now_ms();
     // last use, at most once a minute
     c.execute("update mcp.grants set last_used_at = $2 where id = $1 and (last_used_at is null or last_used_at < $3)", &[&id, &now, &(now - 60_000)])
         .await?;
-    Ok(Some(Granted { agent, scopes: scopes.split(' ').map(String::from).collect(), grant: Some(id) }))
+    Ok(Some(Granted { agent, scopes: scopes.split(' ').map(String::from).collect(), grant: Some(id), member }))
 }
 
 /// `GET /oauth/grants` (service key): the connected clients, newest first.
@@ -596,8 +660,10 @@ async fn list_grants(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     let c = app.db.conn().await?;
     let rows = c
         .query(
-            "select g.id, g.client_id, c.name, g.agent, g.scopes, g.created_at, g.last_used_at from mcp.grants g \
-             join mcp.clients c on c.id = g.client_id where g.revoked_at is null order by g.created_at desc limit 200",
+            "select g.id, g.client_id, c.name, g.agent, g.scopes, g.created_at, g.last_used_at, \
+             case when m.grant_id is null then null else coalesce(mb.email, 'owner') end, m.role, m.read_only from mcp.grants g \
+             join mcp.clients c on c.id = g.client_id left join mcp.grant_members m on m.grant_id = g.id \
+             left join forkbase.members mb on mb.id = m.member_id where g.revoked_at is null order by g.created_at desc limit 200",
             &[],
         )
         .await?;
@@ -608,6 +674,7 @@ async fn list_grants(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
                 "id": r.get::<_, String>(0), "client_id": r.get::<_, String>(1), "client": r.get::<_, String>(2),
                 "agent": r.get::<_, String>(3), "scopes": r.get::<_, String>(4).split(' ').collect::<Vec<_>>(),
                 "created_at": r.get::<_, i64>(5), "last_used_at": r.get::<_, Option<i64>>(6),
+                "member": r.get::<_, Option<String>>(7), "role": r.get::<_, Option<String>>(8), "read_only": r.get::<_, Option<bool>>(9),
             })
         })
         .collect();

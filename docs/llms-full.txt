@@ -2040,9 +2040,14 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/.well-known/oauth-authorization-server` | — |
 | POST | `/oauth/register`, `/oauth/token`, `/oauth/revoke` | — |
 | GET | `/oauth/authorize` | — |
-| GET | `/oauth/request`, POST `/oauth/consent` | S (the consent page) |
+| GET | `/oauth/request`, POST `/oauth/consent` | S or a member (the consent page; only admins connect an app as an agent) |
 | GET | `/oauth/grants` | S |
 | DELETE | `/oauth/grants/{id}` | S |
+
+An MCP client connects either **as an agent** (its changes go through that agent's runs and merge policy) or **as
+the person consenting** (`"as": "member"`, optional `"role"` up to their own and `"read_only": true`). A person's
+connection gets `whoami`, `describe_schema`, `api_reference`, `api_request` (any route here, as that member, checked
+by their role on every call and written to the audit log) and, for admins, `execute_sql`.
 
 ## `/platform/v1`
 
