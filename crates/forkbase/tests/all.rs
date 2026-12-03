@@ -12,6 +12,7 @@ mod daily;
 mod e2e;
 mod gateway;
 mod jobs;
+mod llm;
 mod mcp;
 mod ops;
 mod observe;

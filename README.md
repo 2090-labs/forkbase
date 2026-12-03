@@ -108,6 +108,7 @@ agents still work in worlds and merge.
 | `/agents/v1/...` | agents' runs: worlds, policies, approvals, undo (below) |
 | `/jobs/v1/...` | functions, jobs, schedules, triggers (below) |
 | `/gateway/v1/...` | connections (sealed credentials) and the actions Forkbase sends after a merge (below) |
+| `/llm/v1/...` | model calls (Anthropic Messages, OpenAI Chat Completions) with a run's token, metered on the run (below) |
 | `POST /mcp` | the MCP server for AI clients (below) |
 | `/oauth/...`, `/.well-known/oauth-*` | OAuth 2.1 for MCP clients (below) |
 | `GET /skills/install.sh` | installs the skill pack (every doc, recipes, agent and setup skills) into `.claude/skills` |
@@ -268,6 +269,9 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $CBR"
 - **Actions:** `slack.post`, `email.send` and `http.request` effects are sent by Forkbase itself after the merge,
   with a sealed [connection](docs/gateway.md) (`/gateway/v1/connections`), retries, and the result on the run. A
   policy's `[forkbase.actions]` lists where they may go; anything else holds the run for a person.
+- **Models:** agents call Anthropic, OpenAI or an OpenAI-compatible server through `/llm/v1` with their run's token;
+  the provider's key stays in a connection, the policy's `models`, `max_cost_usd` and `max_tokens` apply, and each
+  call's tokens and cost land on the run ([gateway](docs/gateway.md#models)).
 - **Postgres mode:** the engine attaches to your `public` tables that have a primary key (at the first run), writes
   merges back to Postgres in one checked transaction, and refreshes from it every `agents.refresh_every_s`. A table
   made later is taken by attaching again once no run is open; merges from before that can no longer be undone.

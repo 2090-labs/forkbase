@@ -58,8 +58,11 @@ pub(crate) fn span(e: &Entry) -> Value {
         "tool" => Some(d.get("tool").and_then(Value::as_str).unwrap_or("tool").to_string()),
         _ => None,
     };
+    let llm = e.kind == "llm";
+    let model = d.get("model").and_then(Value::as_str).unwrap_or("unknown");
     let name = match &tool {
         Some(t) => format!("execute_tool {t}"),
+        None if llm => format!("chat {model}"),
         None => e.kind.clone(),
     };
     let mut attrs = vec![
@@ -72,6 +75,26 @@ pub(crate) fn span(e: &Entry) -> Value {
         attrs.push(attr("gen_ai.operation.name", "execute_tool"));
         attrs.push(attr("gen_ai.tool.name", t.as_str()));
         attrs.push(attr("gen_ai.tool.type", "function"));
+    }
+    if llm {
+        attrs.push(attr("gen_ai.operation.name", "chat"));
+        attrs.push(attr("gen_ai.request.model", model));
+        if let Some(p) = d.get("provider").and_then(Value::as_str) {
+            attrs.push(attr("gen_ai.provider.name", p));
+        }
+        if let Some(m) = d.get("response_model").and_then(Value::as_str) {
+            attrs.push(attr("gen_ai.response.model", m));
+        }
+        for (k, key) in [("input_tokens", "gen_ai.usage.input_tokens"), ("output_tokens", "gen_ai.usage.output_tokens")] {
+            if let Some(n) = d.get(k).and_then(Value::as_i64) {
+                attrs.push(attr(key, n));
+            }
+        }
+        for (k, key) in [("connection", "forkbase.connection"), ("cost_usd", "forkbase.cost_usd"), ("result", "forkbase.result")] {
+            if let Some(v) = d.get(k).filter(|v| v.is_string() || v.is_number()) {
+                attrs.push(attr(key, v.clone()));
+            }
+        }
     }
     if let Some(a) = &e.actor {
         attrs.push(attr("forkbase.actor", a.as_str()));

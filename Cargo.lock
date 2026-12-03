@@ -780,6 +780,7 @@ dependencies = [
  "fb-core",
  "fb-db",
  "fb-observe",
+ "futures-util",
  "lettre",
  "reqwest",
  "serde_json",

@@ -382,6 +382,29 @@ async fn stats(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<Str
             }
         }
     }
+    // what runs decided in the range spent on models, by their outcome now (`run.held` included: not decided yet)
+    let mut cost = json!({ "merged": 0.0, "held": 0.0, "rejected": 0.0, "undone": 0.0, "other": 0.0, "calls": 0 });
+    if app.agents.is_some()
+        && let Ok(c) = app.db.conn().await
+        && let Ok(rows) = c
+            .query(
+                "select r.status, u.cost_micros, u.calls from gateway.usage u join agents.runs r on r.id = u.run_id \
+                 where r.updated_at >= $1",
+                &[&from],
+            )
+            .await
+    {
+        for r in rows {
+            let (st, micros, calls): (String, i64, i64) = (r.get(0), r.get(1), r.get(2));
+            let k = if matches!(st.as_str(), "merged" | "held" | "rejected" | "undone") { st.as_str() } else { "other" };
+            cost[k] = json!(cost[k].as_f64().unwrap_or(0.0) + micros as f64 / 1e6);
+            cost["calls"] = json!(cost["calls"].as_i64().unwrap_or(0) + calls);
+        }
+        let merged = runs.iter().map(|x| x["merged"].as_u64().unwrap_or(0)).sum::<u64>();
+        if merged > 0 {
+            cost["per_merged"] = json!(cost["merged"].as_f64().unwrap_or(0.0) / merged as f64);
+        }
+    }
     let db_bytes = count(&app, "select pg_database_size(current_database())::bigint").await;
     let (objects, storage_bytes) = match app.db.conn().await {
         Ok(c) => match c.query_one("select count(*)::bigint, coalesce(sum(size), 0)::bigint from storage.objects", &[]).await {
@@ -395,6 +418,7 @@ async fn stats(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<Str
         "step_ms": step_ms,
         "series": series,
         "runs": runs,
+        "model_cost_usd": cost,
         "total": { "requests": total.requests, "errors": total.errors, "refused": total.refused,
                    "p50": total.quantile(0.5), "p95": total.quantile(0.95) },
         "db_bytes": db_bytes,

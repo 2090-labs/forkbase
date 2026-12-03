@@ -14,6 +14,7 @@ fb-auth.workspace = true
 fb-core.workspace = true
 fb-db.workspace = true
 fb-observe.workspace = true
+futures-util.workspace = true
 lettre.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true

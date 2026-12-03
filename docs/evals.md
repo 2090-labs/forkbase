@@ -130,6 +130,10 @@ setup.sql = ["insert into claims (id, amount, status) values (1, 40, 'new')"]
   [[case.expect]]
   sql = "select status from claims where id = 1"   # run in its world before it is discarded
   rows = [{ status = "approved" }]                  # or count = n
+
+  [[case.expect]]
+  max_cost_usd = 0.05               # what its model calls cost, at most
+  max_tokens = 20000                # tokens they used, at most
 ```
 
 Values match loosely (`1` matches `"1"`), and a `match` or `rows` entry names only the columns it cares about.

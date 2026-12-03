@@ -4,7 +4,9 @@
 // on its own) and as `review-large` (agent `claims_senior`, policy `large_claims`: every decision waits for a
 // person). Same code; the policy decides what happens to its changes.
 //
-// Plain rules make the decision. With ANTHROPIC_API_KEY set, Claude writes the note the customer reads.
+// Plain rules make the decision. Claude writes the note the customer reads when CLAIMS_LLM=gateway (through
+// Forkbase's model gateway, with the run's own token: the Anthropic key stays in Forkbase as a connection, and the
+// call's tokens and cost land on the run) or when ANTHROPIC_API_KEY is set (straight to Anthropic).
 import { sql } from "@chronosdb/forkbase";
 
 const COVERED = ["burst pipe", "water", "flood", "fire", "storm", "theft", "collision", "hail"];
@@ -22,10 +24,12 @@ export function decide(c) {
 }
 
 async function claudeNote(c, d) {
-  const key = process.env.ANTHROPIC_API_KEY;
+  const gateway = process.env.CLAIMS_LLM === "gateway" && process.env.FORKBASE_RUN_TOKEN;
+  const key = gateway ? process.env.FORKBASE_RUN_TOKEN : process.env.ANTHROPIC_API_KEY;
   if (!key) return d.note;
+  const url = gateway ? `${process.env.FORKBASE_URL}/llm/v1/messages` : "https://api.anthropic.com/v1/messages";
   try {
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
+    const r = await fetch(url, {
       method: "POST",
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       signal: AbortSignal.timeout(20_000),

@@ -397,7 +397,23 @@ impl Agents {
             }
         };
         let actions = crate::actions::describe(&effects, &rules);
-        let problems = rules.problems(&effects);
+        let mut problems = rules.problems(&effects);
+        // what it spent on models, against the policy's budget
+        if rules.over_budget != crate::actions::OverBudget::Allow {
+            let spent = match self.run_spend(id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                    return Err(e);
+                }
+            };
+            if let Some(why) = Agents::over_budget(&rules, &spent) {
+                if rules.over_budget == crate::actions::OverBudget::Reject {
+                    return self.reject_over_budget(&run, why, spent, actions).await;
+                }
+                problems.push(why);
+            }
+        }
         if !problems.is_empty() {
             return self.hold_for_actions(&run, problems, actions, &count).await;
         }
@@ -527,6 +543,30 @@ impl Agents {
             notify::held(self, &run, &outcome).await;
         }
         Ok((StatusCode::ACCEPTED, json!({ "status": status::HELD, "reasons": reasons, "version": version })))
+    }
+
+    /// Rejects a run that spent past its policy's budget (`over_budget = "reject"`): its world is discarded and
+    /// nothing it changed or queued goes out.
+    async fn reject_over_budget(&self, run: &Run, why: String, spent: crate::usage::Spend, actions: Vec<Value>) -> Res<(StatusCode, Value)> {
+        let id = run.id.as_str();
+        let outcome = json!({ "reasons": why, "by": "forkbase", "usage": spent.json(), "rejected": { "reason": why } });
+        if !self.set_status(id, &[status::MERGING], status::REJECTED, Some(&outcome), Some("forkbase")).await? {
+            return Err(Fail::conflict("not_open", format!("run {id} is being decided by another request")));
+        }
+        self.end_world(run).await;
+        if !actions.is_empty() {
+            self.observe().record(
+                id,
+                "effect.dropped",
+                true,
+                None,
+                Some("forkbase"),
+                format!("{} queued action(s) dropped with the run: none was sent", actions.len()),
+                json!({ "actions": actions }),
+            );
+        }
+        self.emit("run.rejected", Some(id), json!({ "run": id, "by": "forkbase", "reason": why })).await;
+        Err(Fail::new(StatusCode::PAYMENT_REQUIRED, "budget_exhausted", format!("run {id} {why}: rejected, as its policy says")))
     }
 
     /// The engine's review of a held world: its version, reasons and changes.

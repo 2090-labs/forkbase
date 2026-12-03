@@ -26,6 +26,7 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/runs/{{id}}/reject"), post(reject))
         .route(&format!("{p}/runs/{{id}}/undo"), post(undo))
         .route(&format!("{p}/runs/{{id}}/discard"), post(discard))
+        .route(&format!("{p}/runs/{{id}}/usage"), post(import_usage))
         .route(&format!("{p}/approvals/{{token}}"), get(approval_page).post(approval_decide))
         .route(&format!("{p}/webhooks"), post(create_webhook).get(list_webhooks))
         .route(&format!("{p}/webhooks/{{id}}"), delete(delete_webhook))
@@ -135,14 +136,63 @@ async fn get_run(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) 
         crate::runs::status::MERGED | crate::runs::status::UNDONE => json!(a.actions_of(&r.id).await?),
         _ => r.outcome.as_ref().map(|o| o["actions"].clone()).filter(|x| x.is_array()).unwrap_or_else(|| json!([])),
     };
+    v["usage"] = a.run_spend(&r.id).await?.json();
     ok(v)
+}
+
+/// `POST /runs/:id/usage {model, input_tokens, output_tokens, cost_usd?}`: a model call the run made without the model
+/// gateway, counted in its spend and budget. Without `cost_usd`, the price table's price for `model`.
+async fn import_usage(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    let r = a.run_for(&who, &id).await?;
+    if !matches!(r.status.as_str(), crate::runs::status::OPEN | crate::runs::status::HELD) {
+        return Err(Fail::conflict("not_open", format!("run {id} is {}", r.status)));
+    }
+    let v = body(&b)?;
+    let model = v["model"].as_str().filter(|m| !m.is_empty() && m.len() <= 200).ok_or_else(|| Fail::bad("model: the model's name"))?;
+    let tokens = |k: &str| -> Res<i64> {
+        match &v[k] {
+            Value::Null => Ok(0),
+            x => x.as_i64().filter(|n| (0..=1_000_000_000).contains(n)).ok_or_else(|| Fail::bad(format!("{k}: a number of tokens"))),
+        }
+    };
+    let (input, output) = (tokens("input_tokens")?, tokens("output_tokens")?);
+    let cost = match &v["cost_usd"] {
+        Value::Null => a.price_of(model).await?.map(|p| p.cost(input, output, 0)),
+        x => Some(crate::usage::micros(x.as_f64().filter(|c| (0.0..=1_000_000.0).contains(c)).ok_or_else(|| Fail::bad("cost_usd: a number of dollars"))?)),
+    };
+    let spend = crate::usage::Spend {
+        calls: 1,
+        input_tokens: input,
+        output_tokens: output,
+        cost_micros: cost.unwrap_or(0),
+        unmetered: 0,
+        unpriced: i64::from(cost.is_none()),
+    };
+    a.add_spend(Some(&r.id), r.agent_id.as_deref(), &spend).await?;
+    let cost_usd = cost.map(crate::usage::usd);
+    a.observe().record(
+        &r.id,
+        "llm",
+        true,
+        None,
+        Some(&who.actor()),
+        format!("{model}: {input} in, {output} out{}, reported by the run", cost.map(|c| format!(", {}", crate::usage::dollars(c))).unwrap_or_default()),
+        json!({ "model": model, "input_tokens": input, "output_tokens": output, "cost_usd": cost_usd, "cost_micros": cost, "result": "imported" }),
+    );
+    ok(json!({ "run": r.id, "cost_usd": cost_usd, "usage": a.run_spend(&r.id).await?.json() }))
 }
 
 /// `GET /runs/:id/snapshot`: what the run changed (rows with before and after, effects, and for a trial the
 /// policy's verdict and its checks), kept when it was proposed.
 async fn snapshot(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
     let who = a.who(&h).await?;
-    ok(a.snapshot(&who, &id).await?)
+    let mut v = a.snapshot(&who, &id).await?;
+    // what it spent on models, for evals' `max_cost_usd`
+    if v.is_object() {
+        v["usage"] = a.run_spend(&id).await?.json();
+    }
+    ok(v)
 }
 
 /// `GET /compare?a=<run>&b=<run>&ignore=col,table.col`: two runs' snapshots, row by row.

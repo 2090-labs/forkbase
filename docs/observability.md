@@ -70,7 +70,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io OTEL_EXPORTER_OTLP_HEADERS=
   `gen_ai.agent.id`, `gen_ai.conversation.id` (the run id), `forkbase.run.intent` and `forkbase.run.outcome`.
 - **Each statement and tool call** is a child span, `execute_tool run_sql` (or the tool's name), with
   `gen_ai.tool.name`, `db.system.name`, `db.query.text`, `forkbase.rows` and its duration; a failure has an error
-  status. Every other ledger entry is a child span named by its kind.
+  status. A model call through `/llm/v1` is a `chat <model>` span with `gen_ai.request.model`,
+  `gen_ai.response.model`, `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`. Every other ledger entry is
+  a child span named by its kind.
 - Names and attributes follow the OpenTelemetry GenAI semantic conventions, so tools that understand agent traces
   show runs as agents, and their SQL as tool calls.
 - Export never blocks a request: spans go out with each ledger batch, metrics every `observe.metrics_every_s` (60).
@@ -86,6 +88,10 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io OTEL_EXPORTER_OTLP_HEADERS=
 | `forkbase_ledger_dropped_total` | counter | |
 | `forkbase_runs_total` | counter | `outcome`: `created`, `held`, `merged`, `rejected`, `conflict`, `discarded`, `expired`, `undone` |
 | `forkbase_agent_tool_duration_seconds` | histogram | `tool` |
+| `forkbase_llm_requests_total` | counter | `model`, `status`: `ok`, `error`, `refused`, `unmetered`, `imported` |
+| `forkbase_llm_tokens_total` | counter | `model`, `direction`: `input`, `output` |
+| `forkbase_llm_cost_usd_total` | counter | `model` |
+| `forkbase_llm_first_byte_seconds` | histogram | |
 
 With an endpoint set, the same go out over OTLP as `forkbase.ledger.entries`, `forkbase.ledger.dropped`,
 `forkbase.runs` and `forkbase.agent.tool.duration`. Counters start at zero when the server starts.

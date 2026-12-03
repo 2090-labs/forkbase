@@ -10,6 +10,9 @@ An insurance claims app on Forkbase, where AI agents decide claims and a merge p
   decision is **held** until an adjuster approves or rejects it on the desk.
 - Both run the same [function](functions/triage.mjs) in their own fork of the data: plain rules decide (covered
   causes, exclusions, a $250 deductible). With `ANTHROPIC_API_KEY` set, Claude writes the note the customer reads.
+  Better: add an `anthropic` connection in Forkbase (Settings, Connections) and deploy with `CLAIMS_LLM=gateway` in
+  the function's `env`: it calls Claude through Forkbase's [model gateway](../../docs/gateway.md#models) with its
+  run's token, so the key stays in Forkbase and each run shows what its note cost.
 - Every run's **ledger** is a click away: the SQL the agent ran, its proposal, the hold, who approved it.
 
 ## Run it

@@ -34,6 +34,10 @@
 //!
 //!   [[case.expect]]
 //!   status = "succeeded"               # how the job ended
+//!
+//!   [[case.expect]]
+//!   max_cost_usd = 0.05                # what its model calls through /llm/v1 may cost, at most
+//!   max_tokens = 20000                 # and their tokens, input and output
 //! ```
 //!
 //! Every case runs as a trial (`mode = "eval"`): in a world of its own forked from the data (and its setup), which
@@ -120,7 +124,7 @@ pub struct Case {
     pub expect: Vec<Value>,
 }
 
-const KINDS: [&str; 7] = ["sql", "changes", "no_changes", "action", "would", "status", "checks"];
+const KINDS: [&str; 9] = ["sql", "changes", "no_changes", "action", "would", "status", "checks", "max_cost_usd", "max_tokens"];
 
 fn strings(v: &Value, what: &str) -> Result<Vec<String>, String> {
     match v {
@@ -233,6 +237,18 @@ pub fn check(case: &Case, job: &Value, snap: &Value) -> Vec<String> {
     let checks = snap["checks"].as_array().cloned().unwrap_or_default();
     let mut sql_i = 0;
     for e in &case.expect {
+        if let Some(max) = e["max_cost_usd"].as_f64() {
+            let spent = snap["usage"]["cost_usd"].as_f64().unwrap_or(0.0);
+            if spent > max {
+                bad.push(format!("max_cost_usd: at most ${max} expected, its model calls cost ${spent:.4}"));
+            }
+        }
+        if let Some(max) = e["max_tokens"].as_i64() {
+            let used = snap["usage"]["input_tokens"].as_i64().unwrap_or(0) + snap["usage"]["output_tokens"].as_i64().unwrap_or(0);
+            if used > max {
+                bad.push(format!("max_tokens: at most {max} expected, its model calls used {used}"));
+            }
+        }
         if let Some(want) = e["status"].as_str()
             && job["status"] != want
         {
@@ -532,5 +548,23 @@ setup.sql = "insert into claims values (1)"
         assert!(x.contains("a &lt;b&gt;"));
         assert!(x.contains("run 2: x &amp; y"));
         assert!(x.contains("name=\"fine\" time=\"1.500\"/>"));
+    }
+
+    #[test]
+    fn budgets_are_checked() {
+        let case = Case {
+            name: "c".into(),
+            payload: json!({}),
+            setup: json!(null),
+            repeat: 1,
+            expect: vec![json!({ "max_cost_usd": 0.05 }), json!({ "max_tokens": 1000 })],
+        };
+        let job = json!({ "status": "succeeded" });
+        let cheap = json!({ "usage": { "cost_usd": 0.01, "input_tokens": 400, "output_tokens": 100 } });
+        assert!(check(&case, &job, &cheap).is_empty());
+        let dear = json!({ "usage": { "cost_usd": 0.2, "input_tokens": 900, "output_tokens": 300 } });
+        let bad = check(&case, &job, &dear);
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(bad[0].starts_with("max_cost_usd"));
     }
 }

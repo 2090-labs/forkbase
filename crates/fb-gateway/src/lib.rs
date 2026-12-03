@@ -7,11 +7,17 @@
 //! - **Actions:** effects on `slack.post`, `email.send` and `http.request` that a run queued with `NOTIFY ON MERGE`
 //!   are sent by Forkbase once the run merges (never if it is rejected), with retries, and their result on the run.
 //!
-//! Every route takes the service key (the dashboard's admins reach it through the team gate).
+//! - **Models:** `/llm/v1` passes Anthropic's Messages and OpenAI's Chat Completions to a connection with its key, for
+//!   a run's or an agent's token, within the policy's `models` and budgets, and counts tokens and cost on the run
+//!   from the price table (`/gateway/v1/prices`).
+//!
+//! Every `/gateway/v1` route takes the service key (the dashboard's admins reach it through the team gate).
 
 mod actions;
 mod connections;
+mod llm;
 mod net;
+mod prices;
 mod routes;
 mod send;
 
@@ -27,6 +33,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const PREFIX: &str = "/gateway/v1";
+/// The model gateway's prefix.
+pub const LLM_PREFIX: &str = llm::PREFIX;
 
 /// The gateway. Cheap to clone.
 #[derive(Clone)]
@@ -44,6 +52,8 @@ struct Inner {
     observe: fb_observe::Observe,
     /// The policy files, for which connections they name.
     policies: PathBuf,
+    /// Model calls in flight, and what they reserved of their budgets.
+    in_flight: Arc<llm::InFlight>,
 }
 
 /// What `Gateway::new` needs beside the database and the other services.
@@ -60,7 +70,7 @@ impl Gateway {
     pub fn new(db: Db, auth: Auth, agents: Option<Agents>, s: Setup) -> Gateway {
         let connections = Connections::new(db.clone(), &s.secret, s.cfg.allow_private_urls);
         Gateway {
-            inner: Arc::new(Inner { db, auth, cfg: s.cfg, connections, agents, observe: s.observe, policies: s.policies }),
+            inner: Arc::new(Inner { db, auth, cfg: s.cfg, connections, agents, observe: s.observe, policies: s.policies, in_flight: Default::default() }),
         }
     }
 
@@ -79,6 +89,17 @@ impl Gateway {
     pub(crate) fn policies_dir(&self) -> &std::path::Path {
         &self.inner.policies
     }
+    pub(crate) fn agents(&self) -> Option<&Agents> {
+        self.inner.agents.as_ref()
+    }
+    pub(crate) fn in_flight(&self) -> Arc<llm::InFlight> {
+        self.inner.in_flight.clone()
+    }
+
+    /// Writes the default prices of models (at start, after the migrations).
+    pub async fn prepare(&self) -> Result<(), String> {
+        self.seed_prices().await
+    }
 
     /// The service key, or else a refusal.
     pub(crate) async fn service(&self, headers: &HeaderMap) -> Res<()> {
@@ -95,9 +116,9 @@ impl Gateway {
         }
     }
 
-    /// The `/gateway/v1` routes.
+    /// The `/gateway/v1` routes, and the model gateway's `/llm/v1`.
     pub fn router(&self) -> Router {
-        routes::router(self.clone())
+        routes::router(self.clone()).merge(llm::router(self.clone()))
     }
 
     /// The background work: the actions' executor, when agents are on and `gateway.actions` isn't off.

@@ -182,6 +182,16 @@ function Words({ s, run }: { s: Summary | undefined; run: Run }) {
           </span>
         </li>
       ))}
+      {!!run.usage?.calls && (
+        <li>
+          <span className="mono muted">$</span>
+          <span>
+            {run.usage.calls} model {run.usage.calls === 1 ? "call" : "calls"}: {usd(run.usage.cost_usd)}, {run.usage.input_tokens.toLocaleString()} tokens in, {run.usage.output_tokens.toLocaleString()} out
+            {!!run.usage.unmetered && <span className="muted"> · {run.usage.unmetered} unmetered</span>}
+            {!!run.usage.unpriced && <span className="muted"> · {run.usage.unpriced} with no price</span>}
+          </span>
+        </li>
+      )}
       {run.meta && (
         <li>
           <span className="mono muted">i</span>
@@ -491,3 +501,7 @@ export function AgentsOff() {
   );
 }
 
+/** Dollars as the dashboard shows them: $0.02, $0.0031, $12.40. */
+export function usd(n: number) {
+  return n !== 0 && Math.abs(n) < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+}

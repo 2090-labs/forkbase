@@ -1,12 +1,15 @@
 <!-- Generated from docs/gateway.md by docs/build-llms.sh: edit that file, not this one. -->
 
-# Gateway: connections and actions
+# Gateway: connections, actions and models
 
-The gateway (`/gateway/v1`) holds what agents use through Forkbase instead of holding it themselves:
+The gateway (`/gateway/v1`, and `/llm/v1` for models) holds what agents use through Forkbase instead of holding it
+themselves:
 
 - **Connections:** each credential once (Slack, SMTP, an HTTP API, a model provider, an MCP server), sealed, by name.
 - **Actions:** a Slack post, an email or an HTTP request that a run queues in its world and Forkbase sends **only
   after the run merges**: never for a rejected, discarded or expired run, and checked against the policy before.
+- **[Models](#models):** calls to Anthropic, OpenAI or an OpenAI-compatible server with the run's token, within the
+  policy's models and budgets, with tokens and cost counted on the run.
 
 Every route takes the service key. In the dashboard, admins manage connections (**Settings, Connections**) and anyone
 sees actions (**Agents, Actions**); operators may retry or dismiss a failed action.
@@ -29,8 +32,8 @@ an unknown field is refused, so a secret under the wrong name is never stored in
 | `slack` | `bot_token` (`chat:write`), `signing_secret`? | `team_id`?, `default_channel`?, `base_url`? (`https://slack.com/api`) |
 | `smtp` | `password`? | `host`, `port`, `from` (`Ops <ops@yourco.com>`), `username`?, `tls`? (`starttls` default, `tls`, `none`) |
 | `http` | `header_value` (`Bearer ...`) | `base_url`, `header_name`? (`Authorization`), `allow_private`? |
-| `anthropic` | `api_key` | `base_url`? (`https://api.anthropic.com`) |
-| `openai` | `api_key` | `base_url`? (`https://api.openai.com`), `organization`? |
+| `anthropic` | `api_key` | `base_url`? (`https://api.anthropic.com`), `allow_private`? |
+| `openai` | `api_key` | `base_url`? (`https://api.openai.com`), `organization`?, `allow_private`? |
 | `openai_compatible` | `api_key`? | `base_url`, `organization`?, `allow_private`? |
 | `mcp` | `bearer_token`? | `url`, `allow_private`? |
 
@@ -133,3 +136,83 @@ the query left out). The engine's own rules (`max_effects`, `effects_per_hour`, 
 while a webhook listens for them (`*`, `effect.*` or the channel's own event): a consumer of your own would send them
 twice. Effects queued before the first start of a version with actions are never sent. With actions off, the three
 channels are events only, as other channels are.
+
+## Models
+
+Agents call models through Forkbase (`/llm/v1`) with their **run's token** instead of a provider's key. Forkbase
+checks the policy's models and budgets, sends the call to the provider with the connection's key, passes the answer
+back as the provider sent it (streams included), and counts its tokens and cost on the run.
+
+| Route | Format | Connections |
+|---|---|---|
+| `POST /llm/v1/messages` | Anthropic Messages | `anthropic` |
+| `POST /llm/v1/chat/completions` | OpenAI Chat Completions | `openai`, `openai_compatible` (OpenRouter, Ollama, vLLM, Groq...) |
+| `GET /llm/v1/models` | | the models the caller may name |
+
+Point the provider's SDK at Forkbase and use the run's token (`FORKBASE_RUN_TOKEN` in a job) as its key:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+const claude = new Anthropic({ baseURL: `${process.env.FORKBASE_URL}/llm`, apiKey: process.env.FORKBASE_RUN_TOKEN });
+await claude.messages.create({ model: "anthropic/claude-haiku-5-5", max_tokens: 512, messages: [...] });
+```
+
+```py
+from openai import OpenAI
+llm = OpenAI(base_url=f"{os.environ['FORKBASE_URL']}/llm/v1", api_key=os.environ["FORKBASE_RUN_TOKEN"])
+llm.chat.completions.create(model="openrouter/meta-llama/llama-4-scout", messages=[...])
+```
+
+- **Model.** `connection/model` (`anthropic/claude-sonnet-5-5`), or the model alone when only one connection speaks
+  the route's format. Forkbase sends the provider the model alone, and answers with `x-forkbase-model:
+  connection/model`.
+- **Who.** A run's token (`fbr_`, `x-api-key` or `Authorization: Bearer`) while the run is open: a held or decided
+  run calls no model (409 `run_not_open`). An agent's own token (`fba_`) bills the agent with no run, unless its
+  policy has `require_run`. Any other key is refused (403). A job's function uses its run's token.
+- **Passed through.** The body as sent (except `model`, a lowered `max_tokens`, and `stream_options.include_usage`
+  asked of an OpenAI stream), `anthropic-version` and `anthropic-beta`. The caller's own credentials never reach the
+  provider. A provider's error comes back with its status and body.
+- **Timeouts.** 120 s to the provider's first byte, 15 min for a whole call. Private addresses are refused as for
+  other connections (`allow_private` for a local Ollama).
+- **Errors** are in the route's format (`{type: "error", error: {type, message}}` or `{error: {message, type}}`)
+  with a `code`: `model_not_allowed` 403, `budget_exhausted` 402, `run_required` 403, `run_not_open` 409,
+  `format_mismatch` 400, `provider_unreachable` 502, `provider_timeout` 504.
+
+### Budgets in policies
+
+```toml
+# policies/claims.toml
+[forkbase]
+models = ["anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-5", "local/*"]
+max_cost_usd = 0.50          # per run
+max_tokens = 200000          # per run, input and output
+agent_daily_cost_usd = 20    # per agent, per UTC day, its runs and its own token
+over_budget = "hold"         # at propose: "hold" (the default), "reject" or "allow"
+require_run = true           # the agent's own token may not call models
+```
+
+- `models` lists `connection/model`, `connection/*`, a model alone (on any connection) or `*`. Absent: any.
+- **Before a call**, the run's spend plus what its calls in flight reserved (their `max_tokens` at the model's price)
+  must be under `max_cost_usd`, its tokens under `max_tokens`, and the agent's day under `agent_daily_cost_usd`;
+  otherwise 402 `budget_exhausted`. A token budget lowers the call's `max_tokens` (or `max_completion_tokens`) to the
+  tokens left. A call's cost is known only when it ends, so the last call may take a run past `max_cost_usd`.
+- **At propose**, a run that spent past `max_cost_usd` or `max_tokens` is held for a person with the reason
+  (`spent $0.62 of $0.50 on models`), rejected with 402 (`reject`: its world is discarded), or merged as its other
+  rules say (`allow`).
+
+### Spend and prices
+
+- `GET /agents/v1/runs/{id}` has `usage: {calls, input_tokens, output_tokens, cost_usd, unmetered, unpriced}`; the run
+  view shows it, and the overview shows what runs cost by outcome, and per merged run.
+- Usage is read from the answer (`usage`, or the stream's last events). A provider that reports none (some local
+  servers) leaves the call `unmetered`: counted, never failed.
+- Cost comes from the price table, per million tokens: input, output, cached input (Anthropic's cache writes at 1.25
+  times input). Forkbase ships prices for Anthropic's current models; `PUT /gateway/v1/prices/{model}
+  {input_usd, output_usd, cached_input_usd?}` sets any other (an OpenAI model, a local one at 0) or overrides one
+  (**Agents, Models** in the dashboard). A model with no price is counted in tokens (`unpriced`), at no cost.
+- A run's model calls made elsewhere count too: `POST /agents/v1/runs/{id}/usage {model, input_tokens,
+  output_tokens, cost_usd?}` with the run's token (without `cost_usd`, the price table's).
+- Each call is an `llm` ledger entry (model, connection, tokens, cost, time to first byte, `result`: `ok`, `error`,
+  `refused`, `unmetered`), an OpenTelemetry `chat <model>` span, and on `/metrics`: `forkbase_llm_requests_total`,
+  `forkbase_llm_tokens_total`, `forkbase_llm_cost_usd_total`, `forkbase_llm_first_byte_seconds`
+  ([observability](observability.md)). Prompts and answers are never kept.

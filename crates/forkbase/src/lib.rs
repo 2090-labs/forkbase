@@ -250,6 +250,7 @@ async fn bring_up(
             observe: observe.clone(),
         },
     );
+    gateway.prepare().await.map_err(|e| format!("the gateway's prices: {e}"))?;
     workers.extend(gateway.start());
     let pruning = auth.start_pruning();
     let app = App {

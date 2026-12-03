@@ -8,6 +8,7 @@ import { Callout, Failed, Icon, PageHead, Pill, StatusPill, Num, Tabs } from "@/
 import { ms, TimeChart } from "@/components/chart";
 import { useApi, useStored } from "@/lib/hooks";
 import { Run } from "@/lib/api";
+import { usd } from "@/components/run";
 import { ago, bytes, num } from "@/lib/format";
 
 export default function Home() {
@@ -145,6 +146,8 @@ type Stats = {
   step_ms: number;
   series: { at: number; requests: number; errors: number; refused: number; p50: number | null; p95: number | null }[];
   runs: { merged: number; held: number; rejected: number; undone: number }[];
+  /** What runs decided in the range spent on models, by their outcome. */
+  model_cost_usd?: { merged: number; held: number; rejected: number; undone: number; other: number; calls: number; per_merged?: number };
   total: { requests: number; errors: number; refused: number; p50: number | null; p95: number | null };
   db_bytes: number | null;
   storage: { objects: number | null; bytes: number | null };
@@ -236,10 +239,28 @@ function Metrics({ agents }: { agents: boolean }) {
                 points={d.runs.map((r, i) => ({ at: d.series[i]?.at ?? 0, values: [r.merged, r.held, r.rejected, r.undone] }))}
                 empty="No runs decided in this range."
               />
+              <ModelCost c={d.model_cost_usd} />
             </div>
           )}
         </div>
       )}
     </div>
+  );
+}
+
+/** What runs spent on models, by outcome: a line under the runs chart, when any model was called. */
+function ModelCost({ c }: { c: Stats["model_cost_usd"] }) {
+  if (!c || !c.calls) return null;
+  const parts = [
+    `${usd(c.merged)} merged`,
+    c.per_merged != null ? `${usd(c.per_merged)} a merged run` : null,
+    c.rejected ? `${usd(c.rejected)} rejected` : null,
+    c.undone ? `${usd(c.undone)} undone` : null,
+    c.held ? `${usd(c.held)} held` : null,
+  ].filter(Boolean);
+  return (
+    <p className="sub muted num" style={{ marginTop: 8 }}>
+      Models: {c.calls.toLocaleString("en-US")} {c.calls === 1 ? "call" : "calls"}, {parts.join(" · ")}
+    </p>
   );
 }

@@ -24,6 +24,7 @@ mod policies;
 mod routes;
 mod runs;
 mod trials;
+pub mod usage;
 mod workspace;
 
 pub use trials::{TrialSpec, compare, restore_rows, split_key};

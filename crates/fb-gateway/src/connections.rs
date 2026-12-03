@@ -28,8 +28,11 @@ struct Field(&'static str, bool, Is);
 fn fields(kind: &str) -> Option<(&'static [Field], &'static [Field])> {
     use Is::*;
     Some(match kind {
-        "anthropic" => (&[Field("api_key", true, Text)], &[Field("base_url", false, Url)]),
-        "openai" => (&[Field("api_key", true, Text)], &[Field("base_url", false, Url), Field("organization", false, Text)]),
+        "anthropic" => (&[Field("api_key", true, Text)], &[Field("base_url", false, Url), Field("allow_private", false, Flag)]),
+        "openai" => (
+            &[Field("api_key", true, Text)],
+            &[Field("base_url", false, Url), Field("organization", false, Text), Field("allow_private", false, Flag)],
+        ),
         "openai_compatible" => (
             &[Field("api_key", false, Text)],
             &[Field("base_url", true, Url), Field("organization", false, Text), Field("allow_private", false, Flag)],

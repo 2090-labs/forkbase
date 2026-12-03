@@ -94,6 +94,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/runs/{id}/changes?view=rows\|summary\|sql&limit=` | S, G, R |
 | GET | `/runs/{id}/ledger?after=&limit=&format=jsonl` | S, G, R |
 | GET | `/runs/{id}/snapshot` | S, G, R |
+| POST | `/runs/{id}/usage` (model calls made elsewhere) | S, G, R |
 | GET | `/compare?a=&b=&ignore=` | S, G |
 | POST | `/runs/{id}/propose`, `/runs/{id}/discard` | S, G, R |
 | POST | `/runs/{id}/approve`, `/runs/{id}/reject`, `/runs/{id}/undo` | S |
@@ -114,6 +115,16 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | POST | `/connections/{name}/test` | S |
 | GET | `/actions?status=&run=&limit=` | S |
 | POST | `/actions/{id}/retry`, `/actions/{id}/dismiss` | S |
+| GET | `/prices` | S |
+| PUT, DELETE | `/prices/{model}` | S |
+
+## `/llm/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| POST | `/messages` (Anthropic) | R, A |
+| POST | `/chat/completions` (OpenAI) | R, A |
+| GET | `/models` | R, A |
 
 ## `/jobs/v1`
 
