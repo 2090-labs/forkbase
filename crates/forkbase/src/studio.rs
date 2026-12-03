@@ -263,6 +263,12 @@ async fn run_sql(app: &App, h: &HeaderMap, b: &[u8]) -> Result<Value, Response> 
     if let Err(e) = c.batch_execute(&format!("set statement_timeout = '{}s'", SQL_TIME.as_secs())).await {
         tracing::debug!("statement_timeout: {}", fb_db::sql_words(&e));
     }
+    // unqualified names mean the served schemas, as in the REST API: the default "$user", public would put
+    // `create table items` in Forkbase's own `forkbase` schema in chronos mode (the role is named forkbase), where
+    // REST never serves it
+    if let Err(e) = c.batch_execute(&search_path(app.rest.schemas())).await {
+        tracing::warn!("search_path for the SQL editor: {}", fb_db::sql_words(&e));
+    }
     let token = c.cancel_token();
     let started = Instant::now();
     let ran = tokio::time::timeout(SQL_TIME + Duration::from_secs(5), stream(&c, q)).await;
@@ -302,6 +308,15 @@ async fn run_sql(app: &App, h: &HeaderMap, b: &[u8]) -> Result<Value, Response> 
             Ok(json!({ "results": results, "ms": ms }))
         }
     }
+}
+
+/// `set search_path to "a", "b"`: the schemas quoted as identifiers; `public` when none are served.
+fn search_path(schemas: &[String]) -> String {
+    let list: Vec<String> = schemas.iter().map(|s| format!("\"{}\"", s.replace('"', "\"\""))).collect();
+    if list.is_empty() {
+        return "set search_path to public".into();
+    }
+    format!("set search_path to {}", list.join(", "))
 }
 
 async fn logs(
@@ -643,6 +658,13 @@ async fn page(uri: Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editor_resolves_names_in_the_served_schemas() {
+        assert_eq!(search_path(&["public".into()]), r#"set search_path to "public""#);
+        assert_eq!(search_path(&["public".into(), r#"we"ird"#.into()]), r#"set search_path to "public", "we""ird""#);
+        assert_eq!(search_path(&[]), "set search_path to public");
+    }
 
     #[test]
     fn the_log_keeps_the_newest() {
