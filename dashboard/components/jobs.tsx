@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Btn, Callout, Cli, Failed, Kv, Pill, Sheet, StatusPill, Tabs, useConfirm, useToast } from "./ui";
+import { Btn, Callout, Cli, Copy, Failed, Kv, Pill, StatusPill, Tabs, useConfirm, useToast } from "./ui";
+import { Pane } from "./inbox";
 import { api, Job } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { ago, when } from "@/lib/format";
@@ -33,7 +34,7 @@ export function JobStatus({ job }: { job: Pick<Job, "status" | "attempts" | "max
 const pretty = (v: any) => (v === null || v === undefined ? "null" : JSON.stringify(v, null, 2));
 
 /** A job: what it was given, what it returned, each attempt with its output, its steps; cancel and retry. */
-export function JobSheet({ id, onClose, onChanged }: { id: string | null; onClose: () => void; onChanged: () => void }) {
+export function JobSheet({ id, onClose, onChanged, inline = false, prev, next }: { id: string | null; onClose: () => void; onChanged: () => void; inline?: boolean; prev?: () => void; next?: () => void }) {
   const job = useApi<Job>(id ? `/jobs/v1/jobs/${id}` : null, 2000);
   const [tab, setTab] = useState<"overview" | "logs" | "steps">("overview");
   const toast = useToast();
@@ -54,12 +55,15 @@ export function JobSheet({ id, onClose, onChanged }: { id: string | null; onClos
   };
   const attempts = j?.attempt_log ?? [];
   return (
-    <Sheet
+    <Pane
       open={!!id}
+      wide={inline}
+      sheetWide
+      prev={prev}
+      next={next}
       onClose={onClose}
-      wide
-      title={j ? `${j.function} · ${j.id}` : "Job"}
-      head={j && <JobStatus job={j} />}
+      title={j ? j.function : "Job"}
+      head={j && <><Copy text={j.id} label="job id" /><JobStatus job={j} /></>}
       foot={
         j && (
           <>
@@ -136,7 +140,7 @@ export function JobSheet({ id, onClose, onChanged }: { id: string | null; onClos
           )}
         </>
       )}
-    </Sheet>
+    </Pane>
   );
 }
 

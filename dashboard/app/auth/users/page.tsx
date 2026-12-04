@@ -5,11 +5,13 @@ import "../../platform-a.css";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useCan } from "@/components/shell";
 import { AuthMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Copy, Empty, Failed, Kv, LoadingRows, Num, Pill, SearchField, Sheet, useConfirm, useToast, Check } from "@/components/ui";
+import { Btn, Callout, Cli, Copy, Empty, Failed, Kv, Num, Pill, SearchField, Sheet, Tabs, useConfirm, useToast, Check } from "@/components/ui";
+import { Bulk, Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
+import { downloadCsv, eachOf, SelBox, useSelection } from "@/components/agents-adv";
 import { BarList, Card, ConsoleHead, Fact, Health, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
 import { int, perDay, useAggregates } from "@/components/platform-a";
 import { api, AuthSettings, User } from "@/lib/api";
-import { useApi, useQuery } from "@/lib/hooks";
+import { useApi, useKey, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
 const PER = 50;
@@ -65,14 +67,24 @@ function fromList(list: User[]): Agg {
   };
 }
 
+const TABS = ["all", "verified", "unverified", "disabled", "never"] as const;
+type Tab = (typeof TABS)[number];
+const TAB_LABEL: Record<Tab, string> = { all: "All", verified: "Verified", unverified: "Not verified", disabled: "Disabled", never: "Never signed in" };
+const inTab = (u: User, t: Tab) =>
+  t === "all" || (t === "verified" ? !u.disabled && !!u.email_verified : t === "unverified" ? !u.disabled && !u.email_verified : t === "disabled" ? u.disabled : !u.last_sign_in_at);
+
 export default function Users() {
   const [q, setQ] = useQuery();
   const { admin } = useCan();
+  const wide = useWide();
+  const confirm = useConfirm();
+  const toast = useToast();
   const [find, setFind] = useState("");
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(1);
   const [adding, setAdding] = useState<"create" | "invite" | null>(null);
   const [tick, setTick] = useState(0);
+  const tab = (q.get("tab") as Tab) || "all";
   useEffect(() => {
     const t = setTimeout(() => {
       setTerm(find.trim());
@@ -80,17 +92,29 @@ export default function Users() {
     }, 250);
     return () => clearTimeout(t);
   }, [find]);
+  useKey("/", (e) => {
+    const el = document.querySelector<HTMLInputElement>(".apv-find input");
+    if (el) {
+      e.preventDefault();
+      el.focus();
+    }
+  });
   const users = useApi<{ users: User[]; total: number }>(`/auth/v1/admin/users?page=${page}&per_page=${PER}${term ? `&q=${encodeURIComponent(term)}` : ""}`);
   const settings = useApi<AuthSettings>(admin ? "/auth/v1/admin/settings" : null);
   const secs = useMemo(() => Math.floor(Date.now() / 1000), [tick]); // eslint-disable-line react-hooks/exhaustive-deps
   const sql = useAggregates(admin ? usersSql(secs) : null, tick);
   const open = q.get("id");
-  const list = users.data?.users ?? [];
+  const all = useMemo(() => users.data?.users ?? [], [users.data]);
+  const list = useMemo(() => all.filter((u) => inTab(u, tab)), [all, tab]);
   const total = users.data?.total ?? 0;
   const reload = () => {
     void users.reload();
     setTick((t) => t + 1);
   };
+  const go = (id: string) => setQ({ id }, false);
+  const steps = useSteps(useMemo(() => list.map((u) => u.id), [list]), open, go);
+  const pick = useSelection(useMemo(() => list.map((u) => u.id), [list]));
+  const picked = list.filter((u) => pick.has(u.id));
 
   const agg: Agg | null = useMemo(() => {
     if (sql.data) {
@@ -110,12 +134,12 @@ export default function Users() {
         providers: (p ?? []).map((x) => ({ provider: x.provider ?? "?", n: int(x.n) })),
       };
     }
-    return users.data && !term && page === 1 ? fromList(list) : null;
+    return users.data && !term && page === 1 ? fromList(all) : null;
   }, [sql.data, users.data, term, page]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const s = settings.data;
   const sv = (k: string) => s?.settings[k]?.value;
-  const scope = agg && !agg.exact ? (total > list.length ? `of the ${num(list.length)} newest` : undefined) : undefined;
+  const scope = agg && !agg.exact ? (total > all.length ? `of the ${num(all.length)} newest` : undefined) : undefined;
   const methods = agg
     ? [
         { key: "password", label: "Password", n: agg.password, color: "var(--violet)" },
@@ -124,135 +148,164 @@ export default function Users() {
       ]
     : [];
 
-  return (
-    <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />}>
-      <ConsoleHead
-        title="Users"
-        facts={
-          <>
-            <Fact label="Users">{users.data ? num(total) : "…"}</Fact>
-            {s && <Fact label="Sign-ups" tone={sv("signups") ? undefined : "warn"}>{sv("signups") ? "open" : "closed"}</Fact>}
-            {s && <Health ok={s.email_on} label="Email" detail={String(sv("email.mode") ?? (s.email_on ? "on" : "off"))} />}
-            {s && <Health ok={s.google_on ? true : null} label="Google" logo={<Logo brand="google" size={13} />} />}
-            {s && <Health ok={s.github_on ? true : null} label="GitHub" logo={<Logo brand="github" size={13} />} />}
-          </>
-        }
-      >
-        <Btn onClick={() => setAdding("invite")}>Invite</Btn>
-        <Btn kind="primary" icon="plus" onClick={() => setAdding("create")}>
-          Add user
-        </Btn>
-      </ConsoleHead>
+  const bulk = async (what: string, step: (u: User) => Promise<unknown>, opts?: { danger?: boolean; body?: string }) => {
+    const n = picked.length;
+    const ok = await confirm({ title: `${what} ${num(n)} ${n === 1 ? "user" : "users"}?`, body: opts?.body ?? "", ok: what, danger: opts?.danger });
+    if (!ok) return;
+    const { ok: k, err } = await eachOf(picked.map((u) => u.id), (id) => step(all.find((u) => u.id === id)!));
+    if (err) toast.bad(`${num(k)} done; ${err}`);
+    else toast.ok(`${what}: ${num(k)} ${k === 1 ? "user" : "users"}`);
+    pick.clear();
+    reload();
+  };
+  const csv = (rs: User[]) =>
+    downloadCsv(
+      `users-${new Date().toISOString().slice(0, 10)}.csv`,
+      ["id", "email", "name", "status", "verified", "password", "created", "last_sign_in"],
+      rs.map((u) => [u.id, u.email ?? "", u.name ?? "", u.disabled ? "disabled" : "active", u.email_verified ? "yes" : "no", u.has_password ? "yes" : "no", u.created_at ?? "", u.last_sign_in_at ?? ""]),
+    );
 
+  const head = (
+    <ConsoleHead
+      title="Users"
+      facts={
+        <>
+          <Fact label="Users">{users.data ? num(total) : "…"}</Fact>
+          {agg && <Fact label="New, 7 days">{num(agg.new7)}</Fact>}
+          {agg && <Fact label="Signed in, 7 days">{num(agg.active7)}</Fact>}
+          {s && <Fact label="Sign-ups" tone={sv("signups") ? undefined : "warn"}>{sv("signups") ? "open" : "closed"}</Fact>}
+          {s && <Health ok={s.email_on} label="Email" detail={String(sv("email.mode") ?? (s.email_on ? "on" : "off"))} />}
+          {s && <Health ok={s.google_on ? true : null} label="Google" logo={<Logo brand="google" size={13} />} />}
+          {s && <Health ok={s.github_on ? true : null} label="GitHub" logo={<Logo brand="github" size={13} />} />}
+        </>
+      }
+    >
+      <Btn onClick={() => setAdding("invite")}>Invite</Btn>
+      <Btn kind="primary" icon="plus" onClick={() => setAdding("create")}>Add user</Btn>
+    </ConsoleHead>
+  );
+
+  const queue = (
+    <Queue
+      label="Users"
+      head={
+        <>
+          <div className="rn-tabs">
+            <Tabs small label="Status" value={tab} onChange={(t) => { pick.clear(); setQ({ tab: t === "all" ? null : t, id: null }); }} tabs={TABS.map((t) => ({ id: t, label: TAB_LABEL[t], n: users.data ? all.filter((u) => inTab(u, t)).length : null }))} />
+          </div>
+          <QueueTools>
+            {list.length > 0 && <SelBox checked={pick.all} mixed={pick.some} onChange={pick.toggleAll} label="Select every user listed" />}
+            <span className="apv-find"><SearchField value={find} onChange={setFind} placeholder="Search by email or name" label="Search users" /></span>
+            <Btn kind="ghost" iconOnly icon="download" aria-label="Export these users as CSV" disabled={!list.length} onClick={() => csv(list)} />
+            <Btn kind="ghost" iconOnly icon="refresh" aria-label="Refresh" onClick={reload} />
+          </QueueTools>
+          <Failed error={users.error} what="users" />
+        </>
+      }
+      bulk={
+        <Bulk n={pick.sel.size} onClear={pick.clear}>
+          <Btn onClick={() => void bulk("Sign out", (u) => api(`/auth/v1/admin/users/${u.id}/logout`, { method: "POST" }), { body: "Every session of theirs ends; they sign in again." })}>Sign out</Btn>
+          {picked.some((u) => !u.disabled) ? (
+            <Btn kind="danger" onClick={() => void bulk("Disable", (u) => (u.disabled ? Promise.resolve() : api(`/auth/v1/admin/users/${u.id}`, { method: "PUT", body: { disabled: true } })), { danger: true, body: "Their sessions end and sign-in is refused until you enable them." })}>Disable</Btn>
+          ) : (
+            <Btn onClick={() => void bulk("Enable", (u) => api(`/auth/v1/admin/users/${u.id}`, { method: "PUT", body: { disabled: false } }))}>Enable</Btn>
+          )}
+          <Btn kind="danger" icon="trash" aria-label="Delete the selected users" onClick={() => void bulk("Delete", (u) => api(`/auth/v1/admin/users/${u.id}`, { method: "DELETE" }), { danger: true, body: "Their sessions end and their rows in auth.users are removed. Rows of yours that point at them stay." })} />
+        </Bulk>
+      }
+      loading={users.loading && !users.data}
+      empty={
+        users.data && !list.length ? (
+          <Empty icon="lock" title={term ? `No user matches “${term}”` : tab !== "all" ? `No ${TAB_LABEL[tab].toLowerCase()} users` : "No users yet"}>
+            {term ? "Try part of the email." : tab !== "all" ? "Pick another tab." : "They appear here when they sign up through /auth/v1/signup, or when you add one."}
+          </Empty>
+        ) : null
+      }
+      foot={
+        <>
+          <span>{users.data ? `${num(total)} ${total === 1 ? "user" : "users"}${term ? " match" : ""}` : "…"}</span>
+          <span className="sp" />
+          {total > PER ? (
+            <>
+              <Btn small kind="ghost" iconOnly icon="left" aria-label="Previous page" disabled={page === 1} onClick={() => setPage(page - 1)} />
+              <span className="num">{page} / {Math.ceil(total / PER)}</span>
+              <Btn small kind="ghost" iconOnly icon="right" aria-label="Next page" disabled={page * PER >= total} onClick={() => setPage(page + 1)} />
+            </>
+          ) : (
+            <span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>/</kbd> search</span>
+          )}
+        </>
+      }
+    >
+      {list.map((u) => (
+        <Item
+          key={u.id}
+          on={open === u.id}
+          picked={pick.has(u.id)}
+          onOpen={() => go(u.id)}
+          onPick={() => pick.toggle(u.id)}
+          pickLabel={`Select ${u.email}`}
+          title={<>{u.email}{u.name && <span className="muted"> · {u.name}</span>}</>}
+          meta={
+            <>
+              {u.disabled ? <Pill tone="bad-p">disabled</Pill> : u.email_verified ? <Pill tone="ok-p">verified</Pill> : <Pill>unverified</Pill>}
+              <span>{u.has_password ? "password" : "link or social"}</span>
+              <span title={u.last_sign_in_at ? when(u.last_sign_in_at) : undefined}>{u.last_sign_in_at ? `signed in ${ago(u.last_sign_in_at)}` : "never signed in"}</span>
+            </>
+          }
+          aside={<span className="num muted" title={when(u.created_at)}>{ago(u.created_at).replace(" ago", "")}</span>}
+        />
+      ))}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
       <Kpis label="Users at a glance">
-        <Kpi
-          label="Users"
-          value={agg ? <Num n={agg.total} /> : "—"}
-          sub={agg ? `${num(agg.new7)} new in 7 days${scope ? ` ${scope}` : ""}` : "…"}
-          spark={<Spark values={agg?.days ?? []} />}
-        />
-        <Kpi
-          label="Verified"
-          value={agg ? pct(agg.total ? (agg.verified / agg.total) * 100 : null) : "—"}
-          sub={agg ? `${num(agg.unverified)} not verified` : "…"}
-          tone={agg && agg.unverified && s?.settings.require_verified?.value ? "warn" : undefined}
-        />
+        <Kpi label="Users" value={agg ? <Num n={agg.total} /> : "—"} sub={agg ? `${num(agg.new7)} new in 7 days${scope ? ` ${scope}` : ""}` : "…"} spark={<Spark values={agg?.days ?? []} />} />
+        <Kpi label="Verified" value={agg ? pct(agg.total ? (agg.verified / agg.total) * 100 : null) : "—"} sub={agg ? `${num(agg.unverified)} not verified` : "…"} tone={agg && agg.unverified && s?.settings.require_verified?.value ? "warn" : undefined} />
         <Kpi label="Signed in, 7 days" value={agg ? <Num n={agg.active7} /> : "—"} sub={agg ? `${num(agg.never)} never signed in` : "…"} />
         <Kpi label="Disabled" value={agg ? <Num n={agg.disabled} /> : "—"} sub={agg ? (agg.disabled ? "sessions ended, sign-in refused" : "none") : "…"} tone={agg?.disabled ? "bad" : undefined} />
       </Kpis>
-      {agg && !agg.exact && total > list.length && <p className="pa-note">Counts above cover the {num(list.length)} newest users. Admins see every user.</p>}
-
-      <div className="ov-grid">
-        <Card
-          title="All users"
-          count={users.data ? num(total) : undefined}
-          flush
-          actions={
-            <>
-              <SearchField value={find} onChange={setFind} placeholder="Search by email or name" label="Search users" />
-              <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={reload} />
-            </>
-          }
-        >
-          <Failed error={users.error} what="users" />
-          <div className="scroll" tabIndex={0} role="region" aria-label="Users">
-            <table className="ov-table pa-table">
-              <thead>
-                <tr><th>User</th><th>Sign-in</th><th>Status</th><th className="right">Created</th><th className="right">Last sign-in</th></tr>
-              </thead>
-              {users.loading && !users.data ? (
-                <LoadingRows cols={5} rows={6} />
-              ) : (
-                <tbody className="rows">
-                  {list.map((u) => (
-                    <tr key={u.id} tabIndex={0} aria-selected={open === u.id} onClick={() => setQ({ id: u.id })} onKeyDown={(e) => e.key === "Enter" && setQ({ id: u.id })}>
-                      <td>
-                        <div className="t ellipsis">{u.email}{u.name && <span className="muted"> · {u.name}</span>}</div>
-                        <div className="sub mono">{u.id}</div>
-                      </td>
-                      <td className="muted">{u.has_password ? "password" : "link or social"}</td>
-                      <td>
-                        {u.disabled ? <Pill tone="bad-p">disabled</Pill> : u.email_verified ? <Pill tone="ok-p">verified</Pill> : <Pill>unverified</Pill>}
-                      </td>
-                      <td className="right muted num" title={when(u.created_at)}>{ago(u.created_at)}</td>
-                      <td className="right muted num" title={u.last_sign_in_at ? when(u.last_sign_in_at) : undefined}>{u.last_sign_in_at ? ago(u.last_sign_in_at) : "never"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              )}
-            </table>
-            {users.data && !list.length && (
-              <Empty icon="lock" title={term ? `No user matches “${term}”` : "No users yet"}>
-                {term ? "Try part of the email." : "They appear here when they sign up through /auth/v1/signup, or when you add one."}
-              </Empty>
-            )}
-          </div>
-          <div className="tfoot">
-            <span>{users.data ? `${num(total)} ${total === 1 ? "user" : "users"}${term ? ` match` : ""}` : "…"}</span>
-            {total > PER && (
-              <>
-                <Btn small disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Btn>
-                <span className="num">Page {page} of {Math.ceil(total / PER)}</span>
-                <Btn small disabled={page * PER >= total} onClick={() => setPage(page + 1)}>Next</Btn>
-              </>
-            )}
-            <span className="sp" />
-            <span className="hide-sm">From a server: <code>supabase.auth.admin.listUsers()</code></span>
-          </div>
+      {agg && !agg.exact && total > all.length && <p className="pa-note">Counts cover the {num(all.length)} newest users. Admins see every user.</p>}
+      <div className="apv-sum-grid">
+        <Card title="Status" count={agg ? num(agg.total) : undefined}>
+          {agg ? (
+            <SegBar
+              parts={[
+                { key: "verified", label: "Verified", n: agg.verified, color: "var(--success)" },
+                { key: "unverified", label: "Not verified", n: agg.unverified, color: "var(--fg-lighter)" },
+                { key: "disabled", label: "Disabled", n: agg.disabled, color: "var(--destructive)" },
+              ]}
+            />
+          ) : (
+            <div className="ov-skel" style={{ height: 120 }} />
+          )}
         </Card>
-
-        <div className="pa-side">
-          <Card title="Status" count={agg ? num(agg.total) : undefined}>
-            {agg ? (
-              <SegBar
-                parts={[
-                  { key: "verified", label: "Verified", n: agg.verified, color: "var(--success)" },
-                  { key: "unverified", label: "Not verified", n: agg.unverified, color: "var(--fg-lighter)" },
-                  { key: "disabled", label: "Disabled", n: agg.disabled, color: "var(--destructive)" },
-                ]}
-              />
-            ) : (
-              <div className="ov-skel" style={{ height: 120 }} />
-            )}
-          </Card>
-          <Card title="Sign-in methods" flush>
-            {agg ? (
-              agg.total ? <BarList labelWidth="11ch" rows={methods} /> : <p className="pa-empty">No users yet.</p>
-            ) : (
-              <div className="ov-card-b"><div className="ov-skel" style={{ height: 90 }} /></div>
-            )}
-            {agg && !agg.exact && <p className="pa-empty">Linked Google and GitHub accounts show for admins.</p>}
-          </Card>
-        </div>
+        <Card title="Sign-in methods" flush>
+          {agg ? agg.total ? <BarList labelWidth="11ch" rows={methods} /> : <p className="pa-empty">No users yet.</p> : <div className="ov-card-b"><div className="ov-skel" style={{ height: 90 }} /></div>}
+          {agg && !agg.exact && <p className="pa-empty">Linked Google and GitHub accounts show for admins.</p>}
+        </Card>
       </div>
+      <Card title="From your server">
+        <Cli cmd="supabase.auth.admin.listUsers()" />
+      </Card>
+    </Summary>
+  );
 
-      <UserSheet id={open} onClose={() => setQ({ id: null })} onChanged={reload} />
+  return (
+    <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {open ? null : summary}
+        <UserPane id={open} wide={wide} onClose={() => setQ({ id: null }, false)} onChanged={reload} {...steps} />
+      </Inbox>
+      {!wide && <UserPane id={open} wide={false} onClose={() => setQ({ id: null })} onChanged={reload} {...steps} />}
       <AddSheet mode={adding} onClose={() => setAdding(null)} onDone={() => { setAdding(null); reload(); }} />
     </Frame>
   );
 }
 
-function UserSheet({ id, onClose, onChanged }: { id: string | null; onClose: () => void; onChanged: () => void }) {
+function UserPane({ id, wide, onClose, onChanged, prev, next }: { id: string | null; wide: boolean; onClose: () => void; onChanged: () => void; prev?: () => void; next?: () => void }) {
   const u = useApi<User>(id ? `/auth/v1/admin/users/${id}` : null);
   const toast = useToast();
   const confirm = useConfirm();
@@ -268,8 +321,11 @@ function UserSheet({ id, onClose, onChanged }: { id: string | null; onClose: () 
     }
   };
   return (
-    <Sheet
+    <Pane
       open={!!id}
+      wide={wide}
+      prev={prev}
+      next={next}
       onClose={onClose}
       title="User"
       head={id ? <Copy text={id} label="user id" /> : null}
@@ -338,7 +394,7 @@ function UserSheet({ id, onClose, onChanged }: { id: string | null; onClose: () 
           </div>
         </>
       )}
-    </Sheet>
+    </Pane>
   );
 }
 

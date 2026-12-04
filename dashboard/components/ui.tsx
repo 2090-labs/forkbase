@@ -218,6 +218,13 @@ export function Callout({ tone = "warn", title, children, icon }: { tone?: "warn
 
 export function Failed({ error, what }: { error: ApiError | Error | null; what: string }) {
   if (!error) return null;
+  // A 404 from a route this dashboard knows means the server is an older release without that feature.
+  if ((error as ApiError).status === 404)
+    return (
+      <Callout tone="info" title={`This server has no ${what}`}>
+        Its Forkbase release is older than this dashboard. Update the server to use them.
+      </Callout>
+    );
   return (
     <Callout tone="bad" title={`Couldn't load ${what}`}>
       {error.message}

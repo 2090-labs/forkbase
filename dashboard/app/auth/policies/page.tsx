@@ -5,10 +5,11 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AuthMenu } from "@/components/menus";
-import { Btn, Callout, Check, Empty, Failed, Icon, LoadingRows, Menu, Num, Pill, SearchField, Select, Sheet, Tabs, Toggle, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Check, Empty, Failed, Icon, Num, Pill, SearchField, Select, Sheet, Tabs, Toggle, useConfirm, useToast } from "@/components/ui";
+import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
 import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, pct, SegBar } from "@/components/console";
 import { objects, pgArray, runSql, Table } from "@/lib/api";
-import { useApi, useQuery } from "@/lib/hooks";
+import { useApi, useKey, useQuery } from "@/lib/hooks";
 import { highlight, ident, lit, num } from "@/lib/format";
 
 type Rel = { schema: string; name: string; rls: boolean; api: boolean };
@@ -90,7 +91,7 @@ export default function Policies() {
   const { rels, pols, error, load } = useRls(project.schemas);
   const tables = useApi<{ tables: Table[] }>("/platform/v1/tables");
   const [qs, setQs] = useQuery();
-  const [find, setFind] = useState(qs.get("t") ?? "");
+  const [find, setFind] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [sheet, setSheet] = useState<{ rel: Rel; policy: Policy | null } | null>(null);
   const toast = useToast();
@@ -149,10 +150,28 @@ export default function Policies() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rels]);
 
-  return (
-    <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />}>
+  const wide = useWide();
+  const openKey = qs.get("t");
+  const openRel = (rels ?? []).find((r) => key(r) === openKey) ?? null;
+  const go = (k: string) => setQs({ t: k }, false);
+  const steps = useSteps(useMemo(() => shown.map(key), [shown]), openKey, go);
+  useKey("/", (e) => {
+    const el = document.querySelector<HTMLInputElement>(".apv-find input");
+    if (el) {
+      e.preventDefault();
+      el.focus();
+    }
+  });
+  const coverPill = (r: Rel) => {
+    const c = state.get(key(r));
+    return c === "covered" ? <Pill tone="ok-p">RLS on</Pill> : c === "locked" ? <Pill tone="warn-p">no policy</Pill> : c === "exposed" ? <Pill tone="bad-p">exposed</Pill> : <Pill>service only</Pill>;
+  };
+
+  const head = (
+    <>
       <ConsoleHead
         title="Policies"
+        info={<>Row level security decides which rows the anon key and signed-in people can read and change through <code className="inline">/rest/v1</code>, realtime and storage. The service key skips it.</>}
         facts={
           rels ? (
             <>
@@ -165,28 +184,94 @@ export default function Policies() {
         }
       >
         <Link className="btn" href="/sql/?q=select%20*%20from%20pg_policies">Policies in SQL</Link>
+        <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void load()} />
       </ConsoleHead>
-      <p className="pa-lede">
-        Row level security decides which rows the anon key and signed-in people can read and change through <code className="inline">/rest/v1</code>, realtime and storage. The service key skips it.
-      </p>
       <Failed error={error} what="policies" />
+    </>
+  );
+
+  const queue = (
+    <Queue
+      label="Tables"
+      head={
+        <>
+          <div className="rn-tabs">
+            <Tabs
+              small
+              label="Show tables"
+              value={filter}
+              onChange={setFilter}
+              tabs={[
+                { id: "all", label: "All", n: rels?.length },
+                { id: "exposed", label: "Exposed", n: rels ? byCover("exposed") : null },
+                { id: "locked", label: "No policy", n: rels ? byCover("locked") : null },
+                { id: "covered", label: "Covered", n: rels ? byCover("covered") : null },
+                { id: "private", label: "Service only", n: rels ? byCover("private") : null },
+              ]}
+            />
+          </div>
+          <QueueTools>
+            <span className="apv-find"><SearchField value={find} onChange={setFind} placeholder="Search tables" label="Search tables" /></span>
+          </QueueTools>
+        </>
+      }
+      loading={!rels}
+      empty={
+        rels && !shown.length ? (
+          <Empty icon="shield" title={find || filter !== "all" ? "No table matches" : "No tables yet"}>
+            {find || filter !== "all" ? "Try another name or filter." : <>Make a table in the <Link href="/tables/" style={{ textDecoration: "underline" }}>table editor</Link> first.</>}
+          </Empty>
+        ) : null
+      }
+      foot={
+        <>
+          <span>{num(shown.length)} {shown.length === 1 ? "table" : "tables"}</span>
+          <span className="sp" />
+          <span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>/</kbd> search</span>
+        </>
+      }
+    >
+      {shown.map((r) => {
+        const mine = pols.filter((p) => p.schema === r.schema && p.table === r.name);
+        const cmds = [...new Set(mine.map((p) => p.cmd))];
+        return (
+          <Item
+            key={key(r)}
+            on={openKey === key(r)}
+            onOpen={() => go(key(r))}
+            mono
+            title={<span className="mono">{r.schema === "public" ? r.name : key(r)}</span>}
+            meta={
+              <>
+                {coverPill(r)}
+                {cmds.map((c) => <span key={c} className="ag-tag">{c.toLowerCase()}</span>)}
+                {r.schema === "storage" && <span>files in every bucket</span>}
+              </>
+            }
+            aside={<span className="num muted">{mine.length ? `${mine.length} ${mine.length === 1 ? "policy" : "policies"}` : "none"}</span>}
+          />
+        );
+      })}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
       {off.length > 0 && (
         <Callout tone="warn" title={`Row level security is off on ${off.length === 1 ? "1 table" : `${off.length} tables`}`}>
           {off.map((r) => r.name).join(", ")}: anyone with the anon key gets what the table&apos;s grants allow, every row. Turn it on, then add a policy for what people may do.
         </Callout>
       )}
-
       <Kpis label="Row level security">
         <Kpi label="RLS on" value={rels ? pct(rels.length ? (nRls / rels.length) * 100 : null) : "—"} sub={rels ? `${num(nRls)} of ${num(rels.length)} tables` : "…"} tone={rels && rels.length && nRls === rels.length ? "ok" : undefined} />
         <Kpi label="Exposed" value={rels ? <Num n={off.length} /> : "—"} sub="RLS off, API roles have grants" tone={off.length ? "bad" : undefined} />
         <Kpi label="No policy yet" value={rels ? <Num n={byCover("locked")} /> : "—"} sub="RLS on: service key only" />
         <Kpi label="Policies" value={rels ? <Num n={pols.length} /> : "—"} sub={rels ? `${num(restrictive)} restrictive, ${num(anonPols)} reach anon` : "…"} />
       </Kpis>
-
-      <div className="ov-grid3">
-        <Card title="Coverage" count={rels ? num(rels.length) : undefined}>
-          {rels ? <SegBar parts={COVER.map((c) => ({ key: c.k, label: c.label, n: byCover(c.k), color: c.color }))} /> : <div className="ov-skel" style={{ height: 150 }} />}
-        </Card>
+      <Card title="Coverage" count={rels ? num(rels.length) : undefined}>
+        {rels ? <SegBar parts={COVER.map((c) => ({ key: c.k, label: c.label, n: byCover(c.k), color: c.color }))} /> : <div className="ov-skel" style={{ height: 150 }} />}
+      </Card>
+      <div className="apv-sum-grid">
         <Card title="By command" count={num(pols.length)} flush>
           <BarList labelWidth="7ch" rows={cmdCounts} />
         </Card>
@@ -198,100 +283,77 @@ export default function Policies() {
           )}
         </Card>
       </div>
+    </Summary>
+  );
 
-      <div className="pa-bar">
-        <Tabs
-          small
-          label="Show tables"
-          value={filter}
-          onChange={setFilter}
-          tabs={[
-            { id: "all", label: "All", n: rels?.length },
-            { id: "exposed", label: "Exposed", n: rels ? byCover("exposed") : null },
-            { id: "locked", label: "No policy", n: rels ? byCover("locked") : null },
-            { id: "covered", label: "Covered", n: rels ? byCover("covered") : null },
-            { id: "private", label: "Service only", n: rels ? byCover("private") : null },
-          ]}
-        />
-        <span className="sp" />
-        <SearchField value={find} onChange={setFind} placeholder="Search tables" label="Search tables" />
-      </div>
-      {!rels ? (
-        <div className="card"><table><LoadingRows cols={4} /></table></div>
-      ) : !shown.length ? (
-        <div className="card">
-          <Empty icon="shield" title={find || filter !== "all" ? "No table matches" : "No tables yet"}>
-            {find || filter !== "all" ? "Try another name or filter." : <>Make a table in the <Link href="/tables/" style={{ textDecoration: "underline" }}>table editor</Link> first.</>}
-          </Empty>
-        </div>
-      ) : (
-        <div className="pa-stack">
-          {shown.map((r) => {
-            const mine = pols.filter((p) => p.schema === r.schema && p.table === r.name);
-            return (
-              <section key={key(r)} className="card ov-card" aria-label={`Policies of ${key(r)}`}>
-                <div className="ov-card-h pa-th">
-                  <Icon name={r.schema === "storage" ? "folder" : "table"} size={14} style={{ color: "var(--fg-lighter)" }} />
-                  <h2 className="mono pa-tname">{r.schema === "public" ? r.name : key(r)}</h2>
-                  <span className="ov-n num">{mine.length ? `${mine.length} ${mine.length === 1 ? "policy" : "policies"}` : ""}</span>
-                  {r.schema === "storage" && <span className="muted pa-hint">files in every bucket</span>}
-                  {r.rls ? <Pill tone="ok-p">RLS on</Pill> : <Pill tone={r.api ? "bad-p" : "warn-p"}>RLS off</Pill>}
-                  {!r.api && r.schema !== "storage" && (
-                    <span className="muted pa-hint" title="anon and authenticated have no grant on it">
-                      service key only · <Link href={`/tables/?t=${encodeURIComponent(key(r))}`} style={{ textDecoration: "underline" }}>open it to the API</Link> under Structure
-                    </span>
-                  )}
-                  <span className="sp" />
-                  <Toggle checked={r.rls} onChange={(v) => void setRls(r, v)}>
-                    Row level security
-                  </Toggle>
-                  <Btn small icon="plus" onClick={() => setSheet({ rel: r, policy: null })}>New policy</Btn>
-                </div>
-                {mine.length ? (
-                  <div className="scroll" tabIndex={0} role="region" aria-label={`Policies of ${r.name}`}>
-                    <table className="ov-table pa-table">
-                      <thead><tr><th>Name</th><th>Command</th><th>Applies to</th><th>Rule</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
-                      <tbody className="rows">
-                        {mine.map((p) => (
-                          <tr key={p.name} tabIndex={0} onClick={() => setSheet({ rel: r, policy: p })} onKeyDown={(e) => e.key === "Enter" && setSheet({ rel: r, policy: p })}>
-                            <td>
-                              <div className="t">{p.name}</div>
-                              {!p.permissive && <div className="sub">restrictive</div>}
-                            </td>
-                            <td><Pill>{p.cmd}</Pill></td>
-                            <td className="mono muted">{p.roles.join(", ") || "public"}</td>
-                            <td className="mono muted" style={{ maxWidth: 420 }}>
-                              {p.using && <div className="ellipsis" title={p.using}>using {p.using}</div>}
-                              {p.check && <div className="ellipsis" title={p.check}>check {p.check}</div>}
-                            </td>
-                            <td className="right" onClick={(e) => e.stopPropagation()}>
-                              <Menu
-                                label={`Actions for ${p.name}`}
-                                trigger={<Btn kind="ghost" iconOnly icon="more" aria-label={`Actions for ${p.name}`} />}
-                                items={[
-                                  { label: "Edit", icon: "edit", onSelect: () => setSheet({ rel: r, policy: p }) },
-                                  "sep",
-                                  { label: "Delete", icon: "trash", danger: true, onSelect: () => void drop(p) },
-                                ]}
-                              />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <p className="pa-empty">
-                    {r.rls
-                      ? "No policies: no one but the service key can reach these rows. Add one for what people may do."
-                      : "No policies. With row level security off they wouldn't apply anyway."}
-                  </p>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      )}
+  const pane = (w: boolean) => {
+    const r = openRel;
+    const mine = r ? pols.filter((p) => p.schema === r.schema && p.table === r.name) : [];
+    return (
+      <Pane
+        open={!!r}
+        wide={w}
+        sheetWide
+        onClose={() => setQs({ t: null }, false)}
+        title={r ? (r.schema === "public" ? r.name : key(r)) : ""}
+        head={r ? coverPill(r) : null}
+        {...steps}
+        foot={
+          r && (
+            <>
+              <Toggle checked={r.rls} onChange={(v) => void setRls(r, v)}>Row level security</Toggle>
+              <span className="sp" />
+              <Link className="btn" href={`/tables/?t=${encodeURIComponent(key(r))}`}>Open table</Link>
+              <Btn kind="primary" icon="plus" onClick={() => setSheet({ rel: r, policy: null })}>New policy</Btn>
+            </>
+          )
+        }
+      >
+        {r && (
+          <>
+            {!r.rls && r.api && (
+              <Callout tone="bad" title="Anyone with the anon key can reach every row">Turn on row level security, then add a policy for what people may do.</Callout>
+            )}
+            {!r.api && r.schema !== "storage" && (
+              <Callout tone="info" title="Service key only">
+                anon and authenticated have no grant on it. <Link href={`/tables/?t=${encodeURIComponent(key(r))}`} style={{ textDecoration: "underline" }}>Open it to the API</Link> under Structure.
+              </Callout>
+            )}
+            {mine.length ? (
+              <div className="pa-pols">
+                {mine.map((p) => (
+                  <section key={p.name} className="card pa-pol" aria-label={p.name}>
+                    <div className="pa-pol-h">
+                      <b>{p.name}</b>
+                      <Pill>{p.cmd}</Pill>
+                      {!p.permissive && <Pill tone="warn-p">restrictive</Pill>}
+                      <span className="mono muted">to {p.roles.join(", ") || "public"}</span>
+                      <span className="sp" />
+                      <Btn small kind="ghost" icon="edit" onClick={() => setSheet({ rel: r, policy: p })}>Edit</Btn>
+                      <Btn small kind="ghost" iconOnly icon="trash" aria-label={`Delete ${p.name}`} onClick={() => void drop(p)} />
+                    </div>
+                    {p.using && <pre className="code pa-rule" tabIndex={0}><span className="muted">using </span>{p.using}</pre>}
+                    {p.check && <pre className="code pa-rule" tabIndex={0}><span className="muted">with check </span>{p.check}</pre>}
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <Empty icon="shield" title="No policies">
+                {r.rls ? "No one but the service key can reach these rows. Add one for what people may do." : "With row level security off they wouldn't apply anyway."}
+              </Empty>
+            )}
+          </>
+        )}
+      </Pane>
+    );
+  };
+
+  return (
+    <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {openRel ? pane(true) : summary}
+      </Inbox>
+      {!wide && pane(false)}
       <PolicySheet
         target={sheet}
         table={sheet ? tables.data?.tables.find((t) => key(t) === key(sheet.rel)) : undefined}
