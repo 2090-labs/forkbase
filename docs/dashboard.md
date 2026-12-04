@@ -1,8 +1,9 @@
 # Dashboard
 
 `/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with your email and
-password: the installer asks for them, or make them with `forkbase owner --email you@company.com` (the password is
-read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
+password: the installer and `forkbase init` ask for them; on Docker or a server set `FORKBASE_OWNER_EMAIL` and
+`FORKBASE_OWNER_PASSWORD` (or `FORKBASE_OWNER_PASSWORD_FILE`) and the start makes that admin; or make them later with
+`forkbase owner --email you@company.com` (the password is read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
 someone has a password the page asks for a key instead: the `service_role` key (`forkbase keys`), or a team member's
 own key (below). A key stays in that browser tab unless you tick **Remember**.
 

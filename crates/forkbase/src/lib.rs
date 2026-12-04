@@ -284,6 +284,7 @@ async fn bring_up(
         service_key: keys.service_role.clone(),
         settings: std::sync::Arc::new(cfg.settings.clone()),
     };
+    team::first_owner(&app, cfg.owner.as_ref()).await.map_err(|e| format!("the dashboard sign-in: {e}"))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
     let server = tokio::spawn(async move {

@@ -19,6 +19,12 @@
   The **Agents** page shows spend by agent, and each agent's spend today against its daily cap.
 - Runs: a decided run shows the rows it changed (its snapshot) and can be replayed from the run pane; pick two runs to
   compare what they changed, row by row.
+- The dashboard's first sign-in is an email and a password, asked for during setup: the installer no longer lets it
+  be skipped in a terminal, `forkbase init` asks for it, and `FORKBASE_OWNER_EMAIL` with `FORKBASE_OWNER_PASSWORD` (or
+  `_FILE`) makes it at start for containers. The service key stays for scripts and recovery.
+- The dashboard's sign-in is always an email and a password: `forkbase init` asks for it in a terminal, the installer
+  no longer lets the step be skipped, and `FORKBASE_OWNER_EMAIL` with `FORKBASE_OWNER_PASSWORD` (or
+  `FORKBASE_OWNER_PASSWORD_FILE`) make that admin at start, for Docker and servers.
 
 ## 0.4.0 (2026-12-04)
 

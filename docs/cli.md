@@ -9,7 +9,8 @@ sets their level.
 
 ## `forkbase init`
 
-Writes a new `forkbase.toml` and makes the data folder's secrets.
+Writes a new `forkbase.toml` and makes the data folder's secrets. In a terminal it also asks for your dashboard
+sign-in (an email, and a password typed twice without showing it); the first `forkbase start` makes that admin.
 
 | Flag | |
 |---|---|

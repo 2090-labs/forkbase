@@ -202,7 +202,7 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
-        Command::Init { db, database_url, force } => init(&cli.config, db, database_url, force),
+        Command::Init { db, database_url, force } => init(&cli.config, db, database_url, force).await,
         Command::Start { background: true } => background_start(&cli.config).await,
         Command::Stop => {
             let cfg = Config::load(&cli.config).map_err(|e| e.to_string())?;
@@ -539,7 +539,7 @@ fn read_declared(path: &std::path::Path) -> Result<(serde_json::Map<String, serd
     Ok((files, d.name))
 }
 
-fn init(path: &std::path::Path, mode: DbMode, url: Option<String>, force: bool) -> Result<ExitCode, String> {
+async fn init(path: &std::path::Path, mode: DbMode, url: Option<String>, force: bool) -> Result<ExitCode, String> {
     if path.exists() && !force {
         return Err(format!("{} is there already (--force to overwrite)", path.display()));
     }
@@ -553,6 +553,11 @@ fn init(path: &std::path::Path, mode: DbMode, url: Option<String>, force: bool) 
     if let Ok(cfg) = Config::load(path) {
         fb_core::Secrets::load_or_create(&cfg.data)?;
         eprintln!("forkbase: secrets kept in {}", fb_core::Secrets::path(&cfg.data).display());
+        // in a terminal: the dashboard's sign-in, made at the first start (elsewhere FORKBASE_OWNER_EMAIL and
+        // FORKBASE_OWNER_PASSWORD do it, or `forkbase owner` once it runs)
+        if std::io::IsTerminal::is_terminal(&std::io::stdin()) && cfg.owner.is_none() {
+            ask_owner(&cfg.data).await?;
+        }
     }
     if mode == DbMode::Postgres && url.is_none() {
         eprintln!("forkbase: set database.url in {} or FORKBASE_DATABASE_URL, then `forkbase start`", path.display());
@@ -560,6 +565,59 @@ fn init(path: &std::path::Path, mode: DbMode, url: Option<String>, force: bool) 
         eprintln!("forkbase: next, `forkbase start`, then `forkbase keys` for the API keys");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Asks for the dashboard's sign-in (an email, a hidden password typed twice) and leaves it, hashed, for the first
+/// start.
+async fn ask_owner(data: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    eprintln!("forkbase: your dashboard sign-in (an admin), kept only in this project's database");
+    let email = loop {
+        eprint!("  Email: ");
+        let _ = std::io::stderr().flush();
+        let mut e = String::new();
+        std::io::stdin().read_line(&mut e).map_err(|e| format!("reading the email: {e}"))?;
+        let e = e.trim().to_lowercase();
+        if e.split_once('@').is_some_and(|(a, d)| !a.is_empty() && d.contains('.') && !d.starts_with('.')) && !e.contains(char::is_whitespace) {
+            break e;
+        }
+        eprintln!("  the dashboard signs in with an email address: type one");
+    };
+    let password = loop {
+        let p1 = read_hidden("  Password (8 or more characters): ")?;
+        if p1.chars().count() < 8 {
+            eprintln!("  at least 8 characters");
+            continue;
+        }
+        if read_hidden("  The same password again: ")? == p1 {
+            break p1;
+        }
+        eprintln!("  those two didn't match: once more");
+    };
+    let hash = fb_auth::hash_password(password).await.map_err(|e| e.message)?;
+    let file = data.join(forkbase::team::PENDING_OWNER);
+    std::fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
+    fb_core::write_private(&file, serde_json::json!({ "email": email, "hash": hash }).to_string().as_bytes())
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    eprintln!("forkbase: {email} signs in to the dashboard once Forkbase starts");
+    Ok(())
+}
+
+/// One line from the terminal without showing it (`stty -echo` around the read).
+fn read_hidden(prompt: &str) -> Result<String, String> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let stty = |arg: &str| std::process::Command::new("stty").arg(arg).stdin(std::process::Stdio::inherit()).status();
+    let hidden = stty("-echo").map(|s| s.success()).unwrap_or(false);
+    let mut line = String::new();
+    let r = std::io::stdin().read_line(&mut line);
+    if hidden {
+        let _ = stty("echo");
+        eprintln!();
+    }
+    r.map_err(|e| format!("reading the password: {e}"))?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_string())
 }
 
 async fn status(url: &str) -> Result<ExitCode, String> {

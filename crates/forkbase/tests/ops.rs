@@ -315,3 +315,57 @@ async fn ops_on_postgres() {
 async fn ops_on_chronos() {
     flow(DbMode::Chronos).await;
 }
+
+/// The dashboard's first sign-in made at start: from `forkbase init`'s file (a hash) and from FORKBASE_OWNER_*
+/// variables; a restart with another password leaves the one in force alone.
+async fn first_owner(mode: DbMode) {
+    let pg = match mode {
+        DbMode::Postgres => match PgDb::make().await {
+            Some(db) => Some(db),
+            None => return,
+        },
+        DbMode::Chronos => None,
+    };
+    if !engine_here() || !engine_at_least((0, 9, 2)) {
+        return;
+    }
+    let data = temp_dir("owner");
+    std::fs::create_dir_all(&data).unwrap();
+    let hash = fb_auth::hash_password("battery staple".into()).await.unwrap();
+    let pending = data.join(forkbase::team::PENDING_OWNER);
+    std::fs::write(&pending, json!({ "email": "bo@example.test", "hash": hash }).to_string()).unwrap();
+    let vars = [("FORKBASE_OWNER_EMAIL", "Ada@Example.test"), ("FORKBASE_OWNER_PASSWORD", "correct horse")];
+    let url = pg.as_ref().map(|p| p.url.clone());
+    let r = forkbase::start(config_with(mode, data.clone(), url.clone(), None, &vars)).await.unwrap();
+    let t = T { base: format!("http://{}", r.addr), http: reqwest::Client::new(), service: r.keys.service_role.clone() };
+    assert!(!pending.exists(), "the file is used once");
+    let (_, k) = t.call(M::GET, "/platform/v1/login", "", None).await;
+    assert_eq!(k["password"], true, "{k}");
+    for (email, pw) in [("ada@example.test", "correct horse"), ("bo@example.test", "battery staple")] {
+        let (s, l) = t.call(M::POST, "/platform/v1/login", "", Some(json!({ "email": email, "password": pw }))).await;
+        assert_eq!((s, l["member"]["role"].as_str()), (200, Some("admin")), "{email}: {l}");
+    }
+    r.stop().await;
+
+    // a restart never resets a password
+    let vars = [("FORKBASE_OWNER_EMAIL", "ada@example.test"), ("FORKBASE_OWNER_PASSWORD", "another one")];
+    let r = forkbase::start(config_with(mode, data.clone(), url, None, &vars)).await.unwrap();
+    let t = T { base: format!("http://{}", r.addr), http: reqwest::Client::new(), service: r.keys.service_role.clone() };
+    let login = |pw: &str| json!({ "email": "ada@example.test", "password": pw });
+    assert_eq!(t.call(M::POST, "/platform/v1/login", "", Some(login("correct horse"))).await.0, 200);
+    assert_eq!(t.call(M::POST, "/platform/v1/login", "", Some(login("another one"))).await.0, 400);
+    let (_, list) = t.svc(M::GET, "/platform/v1/members", None).await;
+    assert_eq!(list["members"].as_array().map(Vec::len), Some(2), "{list}");
+    r.stop().await;
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_owner_on_postgres() {
+    first_owner(DbMode::Postgres).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_owner_on_chronos() {
+    first_owner(DbMode::Chronos).await;
+}

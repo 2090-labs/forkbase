@@ -559,6 +559,16 @@ pub struct Config {
     pub gateway: Gateway,
     /// Every setting's effective value and where it came from, for the dashboard (secrets redacted).
     pub settings: Settings,
+    /// The dashboard's first sign-in, made at start when no member has that email (`FORKBASE_OWNER_EMAIL` and
+    /// `FORKBASE_OWNER_PASSWORD` or `FORKBASE_OWNER_PASSWORD_FILE`). Variables only: a password never sits in the file.
+    pub owner: Option<Owner>,
+}
+
+/// An email and a password for the dashboard's first admin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Owner {
+    pub email: String,
+    pub password: Secret,
 }
 
 /// Where a setting's value came from.
@@ -747,6 +757,7 @@ impl Config {
         let file = text.map(|_| path.to_path_buf());
         let mut seen = std::collections::HashSet::new();
         let mut url_file = None;
+        let (mut owner_email, mut owner_pw, mut owner_pw_file): (Option<String>, Option<String>, Option<PathBuf>) = (None, None, None);
         let mut otlp_endpoint: Option<String> = None;
         for (k, v) in env {
             if k.starts_with("FORKBASE_") || k.starts_with("OTEL_") {
@@ -850,12 +861,34 @@ impl Config {
                     f.observe.otlp_headers = list(&v).into_iter().map(Secret).collect();
                 }
                 "OTEL_SERVICE_NAME" => f.observe.service_name = v,
+                "FORKBASE_OWNER_EMAIL" => owner_email = Some(v.trim().to_lowercase()).filter(|e| !e.is_empty()),
+                "FORKBASE_OWNER_PASSWORD" => owner_pw = Some(v).filter(|p| !p.is_empty()),
+                "FORKBASE_OWNER_PASSWORD_FILE" => owner_pw_file = Some(PathBuf::from(v)),
                 _ => {}
             }
         }
         if let Some(e) = otlp_endpoint {
             f.observe.otlp_endpoint = Some(e);
         }
+        if let Some(file) = owner_pw_file {
+            let p = std::fs::read_to_string(&file).map_err(|e| ConfigError::Read(file.clone(), e))?;
+            owner_pw = Some(p.trim_end_matches(['\n', '\r']).to_string()).filter(|p| !p.is_empty());
+        }
+        let owner = match (owner_email, owner_pw) {
+            (None, None) => None,
+            (Some(email), Some(p)) => {
+                let plain = email.split_once('@').is_some_and(|(a, d)| !a.is_empty() && d.contains('.') && !d.starts_with('.'));
+                if !plain || email.contains(char::is_whitespace) {
+                    return Err(ConfigError::Invalid(format!("FORKBASE_OWNER_EMAIL {email:?}: an email address")));
+                }
+                if p.chars().count() < 8 {
+                    return Err(ConfigError::Invalid("FORKBASE_OWNER_PASSWORD: at least 8 characters".into()));
+                }
+                Some(Owner { email, password: Secret(p) })
+            }
+            (Some(_), None) => return Err(ConfigError::Invalid("FORKBASE_OWNER_EMAIL needs FORKBASE_OWNER_PASSWORD (or FORKBASE_OWNER_PASSWORD_FILE)".into())),
+            (None, Some(_)) => return Err(ConfigError::Invalid("FORKBASE_OWNER_PASSWORD needs FORKBASE_OWNER_EMAIL".into())),
+        };
         if let Some(file) = url_file {
             let url = std::fs::read_to_string(&file).map_err(|e| ConfigError::Read(file.clone(), e))?;
             f.database.url = Some(url.trim().to_string());
@@ -906,6 +939,7 @@ impl Config {
         }
         let settings = Settings { file, items };
         let cfg = Config {
+            owner,
             settings,
             agents,
             gateway: f.gateway,
@@ -1141,6 +1175,24 @@ mod tests {
         // folders are shown as the server uses them
         assert!(Path::new(get("", "data").value.as_str().unwrap()).is_absolute());
         assert_eq!(c.settings.file.as_deref(), Some(Path::new("forkbase.toml")));
+    }
+
+    #[test]
+    fn the_owner_comes_from_variables_only() {
+        let c = parse(Some("[database]\nmode = \"chronos\"\n"), &[]).unwrap();
+        assert_eq!(c.owner, None);
+        let c = parse(Some("[database]\nmode = \"chronos\"\n"), &[("FORKBASE_OWNER_EMAIL", " Ada@Example.test "), ("FORKBASE_OWNER_PASSWORD", "correct horse")]).unwrap();
+        assert_eq!(c.owner.as_ref().map(|o| (o.email.as_str(), o.password.as_str())), Some(("ada@example.test", "correct horse")));
+        assert!(!format!("{c:?}").contains("correct horse"), "the password is never printed");
+        for e in [
+            vec![("FORKBASE_OWNER_EMAIL", "ada@example.test")],
+            vec![("FORKBASE_OWNER_PASSWORD", "correct horse")],
+            vec![("FORKBASE_OWNER_EMAIL", "ada@example.test"), ("FORKBASE_OWNER_PASSWORD", "short")],
+            vec![("FORKBASE_OWNER_EMAIL", "nope"), ("FORKBASE_OWNER_PASSWORD", "correct horse")],
+            vec![("FORKBASE_OWNER_EMAIL", "ada@localhost"), ("FORKBASE_OWNER_PASSWORD", "correct horse")],
+        ] {
+            assert!(parse(Some("[database]\nmode = \"chronos\"\n"), &e).is_err(), "{e:?}");
+        }
     }
 
     #[test]
