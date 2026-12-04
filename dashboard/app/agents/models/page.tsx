@@ -1,5 +1,6 @@
 "use client";
 
+import { Branded } from "@/components/logos";
 import "../../agents-platform.css";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -203,7 +204,7 @@ export default function Models() {
                 <ul className="eps ap-conn">
                   {models.map((c) => (
                     <li key={c.name}>
-                      <Pill>{MODEL_KINDS[c.kind]}</Pill>
+                      <Pill><Branded name={MODEL_KINDS[c.kind]} size={12} /></Pill>
                       <span className="ellipsis"><span className="mono">{c.name}/…</span> <span className="muted">{c.kind === "anthropic" ? "Messages" : "Chat Completions, /v1"}</span></span>
                       <CopyBtn text={`${origin}/llm${c.kind === "anthropic" ? "" : "/v1"}`} what={`the base URL for ${c.name}`} />
                     </li>
@@ -221,7 +222,7 @@ export default function Models() {
           <ul className="words">
             {models.map((c) => (
               <li key={c.name}>
-                <Pill>{MODEL_KINDS[c.kind]}</Pill>
+                <Pill><Branded name={MODEL_KINDS[c.kind]} size={12} /></Pill>
                 <span>
                   <code>{c.name}</code>: base URL <code>{"$FORKBASE_URL/llm"}</code>
                   {c.kind === "anthropic" ? <> (Messages)</> : <> plus <code>/v1</code> (Chat Completions)</>}, model <code>{c.name}/…</code>

@@ -1,5 +1,7 @@
 "use client";
 
+import { Logo } from "./logos";
+import { Branded } from "./logos";
 import { MenuLink, MenuSec, useProject } from "./shell";
 import { usePathname } from "next/navigation";
 import { useQuery } from "@/lib/hooks";
@@ -17,7 +19,7 @@ export function AuthMenu() {
       <MenuSec label="Configuration">
         <MenuLink href="/auth/settings/" on={tab === "methods"}>Sign-in methods</MenuLink>
         <MenuLink href="/auth/settings/?tab=urls" on={tab === "urls"}>URLs</MenuLink>
-        <MenuLink href="/auth/settings/?tab=providers" on={tab === "providers"}>Google and GitHub</MenuLink>
+        <MenuLink href="/auth/settings/?tab=providers" on={tab === "providers"}><span className="branded"><Logo brand="google" size={14} /><Logo brand="github" size={14} /><span>Google and GitHub</span></span></MenuLink>
         <MenuLink href="/auth/settings/?tab=email" on={tab === "email"}>Email</MenuLink>
         <MenuLink href="/auth/settings/?tab=templates" on={tab === "templates"}>Email templates</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={false}>Signing keys</MenuLink>
@@ -82,7 +84,7 @@ export function SettingsMenu() {
         <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
         <MenuLink href="/settings/connections/">Connections</MenuLink>
-        <MenuLink href="/settings/slack/">Slack</MenuLink>
+        <MenuLink href="/settings/slack/"><Branded name="Slack" brand="slack" size={14} /></MenuLink>
       </MenuSec>
       <MenuSec label="Access">
         <MenuLink href="/settings/team/">Team</MenuLink>

@@ -1,5 +1,6 @@
 "use client";
 
+import { Branded } from "@/components/logos";
 import "../../admin.css";
 import Link from "next/link";
 import { useState } from "react";
@@ -45,7 +46,7 @@ function LinkMine() {
     }
   };
   return (
-    <Card title="Your Slack account" actions={me ? <Btn small kind={code ? "default" : "primary"} icon="key" onClick={make} disabled={busy}>{code ? "New code" : "Get my link code"}</Btn> : null}>
+    <Card title={<Branded name="Your Slack account" brand="slack" size={17} />} actions={me ? <Btn small kind={code ? "default" : "primary"} icon="key" onClick={make} disabled={busy}>{code ? "New code" : "Get my link code"}</Btn> : null}>
       <p className="ad-note">
         Approve and Reject in Slack act as you, so your Slack account is linked to your team member once. Get a code, click Approve or
         Reject on any message in the approvals channel, and paste the code when Slack asks.

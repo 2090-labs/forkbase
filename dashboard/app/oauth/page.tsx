@@ -1,5 +1,6 @@
 "use client";
 
+import { brandOf, Logo } from "@/components/logos";
 import "../platform-a.css";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -78,7 +79,7 @@ export default function Consent() {
         {d && (
           <>
             <div>
-              <h1>{d.client.name} wants to connect</h1>
+              <h1 className="branded">{brandOf(d.client.name) && <Logo brand={brandOf(d.client.name)!} size={24} />}<span>{d.client.name} wants to connect</span></h1>
               <p>Only approve an app you started connecting yourself.</p>
             </div>
             <dl className="pa-req">

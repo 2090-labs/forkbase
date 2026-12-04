@@ -35,11 +35,12 @@ export function ConsoleHead({ title, facts, children }: { title: string; facts?:
 }
 
 /** A health fact: the dot is bound to what the server reported. `ok` null means not in use. */
-export function Health({ ok, label, detail }: { ok: boolean | null; label: string; detail?: ReactNode }) {
+export function Health({ ok, label, detail, logo }: { ok: boolean | null; label: string; detail?: ReactNode; logo?: ReactNode }) {
   const state = ok === null ? "off" : ok ? "up" : "down";
   return (
     <span className={`hl ${state}`} title={`${label}: ${state === "off" ? "not in use" : state}`}>
       <i aria-hidden="true" />
+      {logo}
       <span>{label}</span>
       {detail != null && <span className="mono hl-d">{detail}</span>}
     </span>

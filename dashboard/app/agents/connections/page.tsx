@@ -1,5 +1,6 @@
 "use client";
 
+import { Branded } from "@/components/logos";
 import "../../agents-core.css";
 import { useEffect, useMemo, useState } from "react";
 import { Frame } from "@/components/shell";
@@ -106,7 +107,7 @@ export default function Connections() {
                 <tbody>
                   {shown.map((g) => (
                     <tr key={g.id}>
-                      <td><div className="t">{g.client}</div><div className="sub mono">{g.client_id}</div></td>
+                      <td><div className="t"><Branded name={g.client} /></div><div className="sub mono">{g.client_id}</div></td>
                       <td>{g.member ? <span className="gap2"><span>{g.member}</span><Pill>{g.role}{g.read_only ? ", read-only" : ""}</Pill></span> : <span className="mono">{g.agent}</span>}</td>
                       <td><span className="gap2">{g.scopes.filter((s) => s !== "member").map((s) => <Pill key={s}>{s}</Pill>)}</span></td>
                       <td className="right num muted" title={when(g.created_at)}>{ago(g.created_at)}</td>

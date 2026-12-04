@@ -1,5 +1,6 @@
 "use client";
 
+import { Branded } from "@/components/logos";
 import "../../admin.css";
 import Link from "next/link";
 import { useState } from "react";
@@ -169,7 +170,7 @@ export default function Connections() {
               flush
               actions={
                 kinds.length > 1 ? (
-                  <Tabs small label="Kind" value={kind} onChange={setKind} tabs={[{ id: "all", label: "All", n: list.length }, ...kinds.map((k) => ({ id: k, label: KINDS[k]?.label ?? k, n: list.filter((c) => c.kind === k).length }))]} />
+                  <Tabs small label="Kind" value={kind} onChange={setKind} tabs={[{ id: "all", label: "All", n: list.length }, ...kinds.map((k) => ({ id: k, label: <Branded name={KINDS[k]?.label ?? k} size={13} />, n: list.filter((c) => c.kind === k).length }))]} />
                 ) : null
               }
             >
@@ -192,7 +193,7 @@ export default function Connections() {
                           <tr key={c.id}>
                             <td>
                               <div className="t mono">{c.kind === "slack" ? <Link href="/settings/slack/">{c.name}</Link> : c.name}</div>
-                              <div className="sub">{KINDS[c.kind]?.label ?? c.kind}{w ? <> · <span className="mono">{w}</span></> : null}</div>
+                              <div className="sub"><Branded name={KINDS[c.kind]?.label ?? c.kind} size={13} />{w ? <> · <span className="mono">{w}</span></> : null}</div>
                             </td>
                             <td className="mono muted">{Object.entries(c.secret_hint).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}</td>
                             <td>{c.used_by.length ? c.used_by.map((u) => <Pill key={u}>{u}</Pill>) : <span className="muted">nothing yet</span>}</td>
@@ -221,7 +222,7 @@ export default function Connections() {
                 {conns.data && !list.length ? (
                   <div className="ad-empty">None yet.</div>
                 ) : (
-                  <BarList labelWidth="16ch" rows={Object.keys(KINDS).filter((k) => kinds.includes(k)).concat(kinds.filter((k) => !KINDS[k])).map((k) => ({ key: k, label: KINDS[k]?.label ?? k, n: list.filter((c) => c.kind === k).length }))} />
+                  <BarList labelWidth="16ch" rows={Object.keys(KINDS).filter((k) => kinds.includes(k)).concat(kinds.filter((k) => !KINDS[k])).map((k) => ({ key: k, label: <Branded name={KINDS[k]?.label ?? k} size={13} />, n: list.filter((c) => c.kind === k).length }))} />
                 )}
               </Card>
               <Card title="Most used by" flush>
@@ -322,7 +323,7 @@ function Edit({ conn, onClose, onDone }: { conn: Conn | "new" | null; onClose: (
             </label>
             <label className="fl">
               <span>Kind</span>
-              <Select value={kind} onChange={(v) => { setKind(v); setVals({}); }} options={Object.entries(KINDS).map(([id, x]) => ({ value: id, label: x.label }))} label="Kind" />
+              <Select value={kind} onChange={(v) => { setKind(v); setVals({}); }} options={Object.entries(KINDS).map(([id, x]) => ({ value: id, label: <Branded name={x.label} size={13} /> }))} label="Kind" />
             </label>
           </>
         )}

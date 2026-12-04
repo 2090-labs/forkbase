@@ -1,5 +1,6 @@
 "use client";
 
+import { Branded, Logo } from "@/components/logos";
 import "../../platform-a.css";
 import { useEffect, useMemo, useState } from "react";
 import { Frame } from "@/components/shell";
@@ -82,8 +83,8 @@ export default function AuthSettingsPage() {
             <>
               <Fact label="Sign-ups" tone={value("signups") ? undefined : "warn"}>{value("signups") ? "open" : "closed"}</Fact>
               <Health ok={data.email_on} label="Email" detail={String(value("email.mode") ?? "")} />
-              <Health ok={data.google_on ? true : null} label="Google" />
-              <Health ok={data.github_on ? true : null} label="GitHub" />
+              <Health ok={data.google_on ? true : null} label="Google" logo={<Logo brand="google" size={13} />} />
+              <Health ok={data.github_on ? true : null} label="GitHub" logo={<Logo brand="github" size={13} />} />
               <Fact label="Session">{ttlLabel(Number(value("access_ttl_s") ?? 3600))}</Fact>
               {changes > 0 && <Fact label="Unsaved" tone="warn">{changes}</Fact>}
             </>
@@ -268,7 +269,7 @@ function Providers(p: P & { data: AuthSettings }) {
   const one = (id: "google" | "github", name: string, where: React.ReactNode) => {
     const on = id === "google" ? p.data.google_on : p.data.github_on;
     return (
-      <Card key={id} title={name} flush actions={<>{!on && <span className="muted pa-hint">On once it has a client id and a secret</span>}{on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}</>}>
+      <Card key={id} title={<Branded name={name} brand={id} size={17} />} flush actions={<>{!on && <span className="muted pa-hint">On once it has a client id and a secret</span>}{on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}</>}>
         <Row title="Callback URL" desc={where}>
           <div className="gap2" style={{ flexWrap: "nowrap" }}><code className="inline ellipsis">{p.data.callbacks[id]}</code><Copy text={p.data.callbacks[id]} label={`Copy the ${name} callback URL`} /></div>
         </Row>

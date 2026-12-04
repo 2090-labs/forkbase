@@ -12,8 +12,13 @@ import { Card, Fact, Health } from "@/components/console";
 import { Btn, Callout, Icon, Pill, useToast } from "@/components/ui";
 import { apiBase, Project } from "@/lib/api";
 import { num } from "@/lib/format";
+import { Brand, Branded, Logo } from "@/components/logos";
 
-const AGENTS = ["Claude Code", "Codex", "Cursor"];
+const AGENTS: { name: string; brand: Brand }[] = [
+  { name: "Claude Code", brand: "claude" },
+  { name: "Codex", brand: "openai" },
+  { name: "Cursor", brand: "cursor" },
+];
 
 /** The server the dashboard talks to: this page's origin, or the one picked under "Another server". */
 export function useOrigin() {
@@ -34,7 +39,7 @@ function useCopy() {
 function PromptCard({ prompt, steps, children }: { prompt: string | null; steps: ReactNode[]; children: ReactNode }) {
   const copy = useCopy();
   return (
-    <Card title="With a coding agent" actions={<span className="cx-agents">{AGENTS.join(" · ")}</span>}>
+    <Card title="With a coding agent" actions={<span className="cx-agents">{AGENTS.map((a) => <Branded key={a.name} name={a.name} brand={a.brand} size={14} />)}</span>}>
       <p className="cx-lead">{children}</p>
       <div className="cx-prompt">
         <code>{prompt ?? "…"}</code>
@@ -99,7 +104,7 @@ function ValueRow({ r }: { r: Row }) {
 }
 
 // ---- code snippets in tabs, copy in the card's header ----
-type Snip = { id: string; label: string; file?: string; code: string };
+type Snip = { id: string; label: string; brand?: Brand; file?: string; code: string };
 
 function Snippets({ title, snips }: { title: string; snips: Snip[] }) {
   const [at, setAt] = useState(snips[0].id);
@@ -114,6 +119,7 @@ function Snippets({ title, snips }: { title: string; snips: Snip[] }) {
       <div className="cx-tabs" role="tablist" aria-label={title}>
         {snips.map((x) => (
           <button key={x.id} type="button" role="tab" aria-selected={x.id === s.id} className="cx-tab" onClick={() => setAt(x.id)}>
+            {x.brand && <Logo brand={x.brand} size={14} />}
             {x.label}
           </button>
         ))}
@@ -136,6 +142,7 @@ export function ConnectProject({ project, onClose }: { project: Project; onClose
     {
       id: "js",
       label: "supabase-js",
+      brand: "supabase",
       code: `import { createClient } from '@supabase/supabase-js'
 
 const forkbase = createClient(
@@ -149,6 +156,7 @@ const { data } = await forkbase.from('todos').select()`,
     {
       id: "py",
       label: "supabase-py",
+      brand: "supabase",
       code: `import os
 from supabase import create_client
 
@@ -158,12 +166,14 @@ rows = forkbase.table("todos").select("*").execute()`,
     {
       id: "env",
       label: ".env",
+      brand: "dotenv",
       file: ".env",
       code: `FORKBASE_URL=${url}\nFORKBASE_ANON_KEY=${anon}\n# servers only: it bypasses row-level security\nFORKBASE_SERVICE_ROLE_KEY=<service role key>`,
     },
     {
       id: "rest",
       label: "REST",
+      brand: "curl",
       code: `curl "${url}/rest/v1/todos?select=*" \\
   -H "apikey: $FORKBASE_ANON_KEY"`,
     },
@@ -206,7 +216,7 @@ rows = forkbase.table("todos").select("*").execute()`,
         ]}
       />
       <Snippets title="Clients" snips={snips} />
-      <p className="cx-foot muted">Forkbase speaks the Supabase APIs, so the Supabase clients work as they are.</p>
+      <p className="cx-foot muted"><Logo brand="supabase" />Forkbase speaks the Supabase APIs, so the Supabase clients work as they are.</p>
     </div>
   );
 }
@@ -219,12 +229,13 @@ export function ConnectAgent({ project, onClose }: { project: Project; onClose: 
     ? `Add the Forkbase MCP server at ${mcp}, sign in when the browser opens and connect as an agent, then read ${url}/skill/SKILL.md and follow it for every change you make to this project's data.`
     : null;
   const snips: Snip[] = [
-    { id: "claude", label: "Claude Code", code: `claude mcp add --transport http forkbase ${mcp}` },
-    { id: "cursor", label: "Cursor", file: ".cursor/mcp.json", code: `{ "mcpServers": { "forkbase": { "url": "${mcp}" } } }` },
-    { id: "codex", label: "Codex", file: "~/.codex/config.toml", code: `[mcp_servers.forkbase]\nurl = "${mcp}"` },
+    { id: "claude", label: "Claude Code", brand: "claude", code: `claude mcp add --transport http forkbase ${mcp}` },
+    { id: "cursor", label: "Cursor", brand: "cursor", file: ".cursor/mcp.json", code: `{ "mcpServers": { "forkbase": { "url": "${mcp}" } } }` },
+    { id: "codex", label: "Codex", brand: "openai", file: "~/.codex/config.toml", code: `[mcp_servers.forkbase]\nurl = "${mcp}"` },
     {
       id: "ts",
       label: "TypeScript",
+      brand: "typescript",
       code: `import { createClient } from "@chronosdb/forkbase";
 
 const fb = createClient("${url}", process.env.FORKBASE_AGENT_TOKEN!);
@@ -237,6 +248,7 @@ if (outcome.status === "held") console.log("waiting for a person:", outcome.reas
     {
       id: "py",
       label: "Python",
+      brand: "python",
       code: `from forkbase import create_client
 
 fb = create_client("${url}", agent_token)
@@ -249,6 +261,7 @@ print(scope.outcome)  # merged, held or conflict`,
     {
       id: "http",
       label: "HTTP",
+      brand: "curl",
       code: `curl -X POST ${url}/agents/v1/runs \\
   -H "apikey: $FORKBASE_SERVICE_ROLE_KEY" \\
   -H "authorization: Bearer $AGENT_TOKEN" \\

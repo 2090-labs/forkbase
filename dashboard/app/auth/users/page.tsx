@@ -1,5 +1,6 @@
 "use client";
 
+import { Logo } from "@/components/logos";
 import "../../platform-a.css";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useCan } from "@/components/shell";
@@ -132,8 +133,8 @@ export default function Users() {
             <Fact label="Users">{users.data ? num(total) : "…"}</Fact>
             {s && <Fact label="Sign-ups" tone={sv("signups") ? undefined : "warn"}>{sv("signups") ? "open" : "closed"}</Fact>}
             {s && <Health ok={s.email_on} label="Email" detail={String(sv("email.mode") ?? (s.email_on ? "on" : "off"))} />}
-            {s && <Health ok={s.google_on ? true : null} label="Google" />}
-            {s && <Health ok={s.github_on ? true : null} label="GitHub" />}
+            {s && <Health ok={s.google_on ? true : null} label="Google" logo={<Logo brand="google" size={13} />} />}
+            {s && <Health ok={s.github_on ? true : null} label="GitHub" logo={<Logo brand="github" size={13} />} />}
           </>
         }
       >
