@@ -217,8 +217,7 @@ export default function Models() {
       </div>
 
       {!!models.length && (
-        <Card title="Calling a model">
-          <p className="muted">Point the provider&apos;s SDK at Forkbase and use the run&apos;s token as its key. Name the model as <code className="inline">connection/model</code>, or by itself when one connection speaks its format.</p>
+        <Card title="Calling a model" info={<>Point the provider&apos;s SDK at Forkbase and use the run&apos;s token as its key. Name the model as <code>connection/model</code>, or by itself when one connection speaks its format.</>}>
           <ul className="words">
             {models.map((c) => (
               <li key={c.name}>

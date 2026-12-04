@@ -80,6 +80,7 @@ export default function Schedules() {
     <Frame section="jobs" menuTitle="Jobs" menu={<JobsMenu />}>
       <ConsoleHead
         title="Schedules"
+        info="Each time comes due once, however many servers share the database. A time missed while every server was down runs once when one is back."
         facts={
           list.data && (
             <>
@@ -87,7 +88,7 @@ export default function Schedules() {
               {paused > 0 && <Fact label="Paused" tone="warn">{num(paused)}</Fact>}
               {next && <Fact label="Next due">{ago(next.next_at)}</Fact>}
               {overdue > 0 && <Fact label="Overdue" tone="bad">{num(overdue)}</Fact>}
-              <span className="ov-meta" title="Each time comes due once, however many servers share the database; a time missed while every server was down runs once when one is back.">Cron, in UTC</span>
+              <Fact label="Cron">UTC</Fact>
             </>
           )
         }

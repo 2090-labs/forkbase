@@ -159,6 +159,17 @@ export function Tabs<V extends string>({ tabs, value, onChange, label, small }: 
 }
 
 // ---- page parts ----
+/** An (i) button; its tooltip carries the longer note about a page or card. Opens on hover and on keyboard focus. */
+export function Info({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <Tip label={<span className="tip-note">{children}</span>} side="bottom">
+      <button type="button" className="info-btn" aria-label={label}>
+        <Icon name="info" size={16} />
+      </button>
+    </Tip>
+  );
+}
+
 export function PageHead({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
   useEffect(() => {
     document.title = `${title} · Forkbase`;
@@ -166,8 +177,10 @@ export function PageHead({ title, sub, children }: { title: string; sub?: ReactN
   return (
     <div className="head">
       <div>
-        <h1>{title}</h1>
-        {sub && <p>{sub}</p>}
+        <div className="ov-h1">
+          <h1>{title}</h1>
+          {sub && <Info label={`About ${title}`}>{sub}</Info>}
+        </div>
       </div>
       <span className="sp" />
       {children}

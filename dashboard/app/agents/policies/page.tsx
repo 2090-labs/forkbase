@@ -197,7 +197,7 @@ export default function Policies() {
                   rows={[...users.entries()].sort((a, b) => b[1].length - a[1].length).map(([k, v]) => ({ key: k, label: <span className="mono">{k}</span>, title: v.join(", "), n: v.length, color: k === p.data?.default ? "var(--brand-fill)" : "var(--violet)", onClick: rows.some((r) => r.name === k) ? () => setQ({ edit: k }) : undefined }))}
                 />
               </Card>
-              <Card title="The rules">
+              <Card title="The rules" info="Any other merge-policy rule the engine has works too. One it doesn't know is refused on save.">
                 <dl className="ap-rules" style={{ padding: 0 }}>
                   {RULES.map(([k, v]) => (
                     <div key={k}>
@@ -206,7 +206,6 @@ export default function Policies() {
                     </div>
                   ))}
                 </dl>
-                <p className="muted" style={{ margin: 0 }}>Any other merge-policy rule the engine has works too; one it doesn&apos;t know is refused on save.</p>
               </Card>
             </div>
           </div>

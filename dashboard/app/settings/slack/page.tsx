@@ -46,11 +46,7 @@ function LinkMine() {
     }
   };
   return (
-    <Card title={<Branded name="Your Slack account" brand="slack" size={17} />} actions={me ? <Btn small kind={code ? "default" : "primary"} icon="key" onClick={make} disabled={busy}>{code ? "New code" : "Get my link code"}</Btn> : null}>
-      <p className="ad-note">
-        Approve and Reject in Slack act as you, so your Slack account is linked to your team member once. Get a code, click Approve or
-        Reject on any message in the approvals channel, and paste the code when Slack asks.
-      </p>
+    <Card title={<Branded name="Your Slack account" brand="slack" size={17} />} info="Approve and Reject in Slack act as you, so link your Slack account to your team member once. Get a code, click Approve or Reject on any message in the approvals channel, and paste the code when Slack asks." actions={me ? <Btn small kind={code ? "default" : "primary"} icon="key" onClick={make} disabled={busy}>{code ? "New code" : "Get my link code"}</Btn> : null}>
       {!me ? (
         <Callout tone="info" title="You are signed in with the service key">Sign in with your own member key to link your Slack account: a decision in Slack is recorded as a person.</Callout>
       ) : code ? (
@@ -146,6 +142,7 @@ export default function SlackSettings() {
     <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />}>
       <ConsoleHead
         title="Slack"
+        info="Held runs go to a channel with Approve and Reject. A click decides as the linked team member, with the same checks and audit log as this dashboard. Refreshes every 10s."
         facts={
           admin && s && st ? (
             <>
@@ -153,14 +150,12 @@ export default function SlackSettings() {
               <Fact label="Channel">{s.channel ?? "none"}</Fact>
               <Fact label="Linked">{num(s.users.length)}</Fact>
               {mc.failed > 0 && <Fact label="Failed posts" tone="bad">{num(mc.failed)}</Fact>}
-              <span className="ov-meta">refreshes every 10s</span>
             </>
           ) : undefined
         }
       >
         {admin && <Link className="btn" href="/settings/connections/">Connections</Link>}
       </ConsoleHead>
-      <p className="ad-note">Held runs posted to a channel with Approve and Reject. A click decides as the team member the Slack account is linked to, with the same checks and audit log as this dashboard.</p>
       {!admin ? (
         <LinkMine />
       ) : (

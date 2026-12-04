@@ -138,20 +138,19 @@ export default function Connections() {
     <Frame section="settings" menuTitle="Settings" menu={<SettingsMenu />}>
       <ConsoleHead
         title="Connections"
+        info="Credentials agents use through Forkbase: Slack, email, HTTP APIs, model providers and MCP servers. Secrets are sealed and never shown again."
         facts={
           admin && conns.data ? (
             <>
               <Fact label="Connections">{num(list.length)}</Fact>
               <Fact label="In use">{num(inUse)}</Fact>
               {failing > 0 && <Fact label="Failed a test" tone="bad">{num(failing)}</Fact>}
-              <span className="ov-meta">secrets sealed</span>
             </>
           ) : undefined
         }
       >
         {admin && <Btn kind="primary" icon="plus" onClick={() => setEditing("new")}>New connection</Btn>}
       </ConsoleHead>
-      <p className="ad-note">Credentials agents use through Forkbase: Slack, email, HTTP APIs, model providers and MCP servers. Secrets are sealed and never shown again.</p>
       {!admin ? (
         <Callout tone="info" title="Connections are for admins">Ask an admin to add or change one.</Callout>
       ) : (

@@ -59,6 +59,7 @@ export default function Worlds() {
     <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
       <ConsoleHead
         title="Worlds and undo"
+        info={<>main is the real data{project.mode === "chronos" ? ", kept by the engine" : " in your Postgres; merges are written back to it in one checked transaction"}. Each run forks it into a world of its own, copy-on-write. Its changes reach main only by a merge, which can be undone.</>}
         facts={
           <>
             <Health ok={project.database.ok} label="main" detail={project.mode === "chronos" ? "Chronos engine" : "Postgres"} />
@@ -119,11 +120,6 @@ export default function Worlds() {
             </div>
 
             <div className="ag-side">
-              <Card title="main">
-                <p className="ag-note">
-                  The real data. {project.mode === "chronos" ? "The engine keeps it." : "Your Postgres; merges are written back to it in one checked transaction."} Each run forks it into a world of its own, copy-on-write, and its changes reach main only by a merge, which can be undone.
-                </p>
-              </Card>
               <Card title="Open worlds by agent" count={runs.data ? num(byAgent.length) : undefined} flush>
                 {runs.data ? (
                   byAgent.length ? (

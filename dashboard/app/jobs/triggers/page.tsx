@@ -55,13 +55,13 @@ export default function Triggers() {
     <Frame section="jobs" menuTitle="Jobs" menu={<JobsMenu />}>
       <ConsoleHead
         title="Triggers"
+        info="A job for each change or event. A table trigger's job gets the changed row as its payload, as Supabase's database webhooks send it."
         facts={
           list.data && (
             <>
               <Fact label="On tables">{num(nTable)}</Fact>
               <Fact label="On events">{num(nEvent)}</Fact>
               {paused > 0 && <Fact label="Paused" tone="warn">{num(paused)}</Fact>}
-              <span className="ov-meta" title="A table trigger's job gets the changed row as its payload, as Supabase's database webhooks send it.">A job for each change or event</span>
             </>
           )
         }

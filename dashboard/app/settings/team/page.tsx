@@ -84,6 +84,7 @@ export default function Team() {
     <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />}>
       <ConsoleHead
         title="Team"
+        info="People who sign in here with their own key and a role, so the audit log says who did what. The service key stays on your servers."
         facts={
           <>
             {me?.kind === "member" ? <Fact label="You">{me.email} · {me.role}</Fact> : <Fact label="You">service key</Fact>}
@@ -99,7 +100,6 @@ export default function Team() {
       >
         {admin && <Btn kind="primary" icon="plus" onClick={() => setAdding(true)}>Add a member</Btn>}
       </ConsoleHead>
-      <p className="ad-note">People who sign in to this dashboard with their own key, each with a role, so the audit log says who did what. The service key stays for your servers.</p>
       {me?.kind === "member" && (
         <Callout tone="info" title={`You are signed in as ${me.email}`}>Your role: <b>{me.role}</b>. {ROLES.find((r) => r.value === me.role)?.what}</Callout>
       )}

@@ -61,12 +61,12 @@ export default function Webhooks() {
     <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
       <ConsoleHead
         title="Webhooks"
+        info="Each delivery is signed with HMAC-SHA256 and retried with backoff."
         facts={
           project.agents && hooks.data ? (
             <>
               <Fact label="Endpoints">{num(list.length)}</Fact>
               {ev.data && <Fact label={capped ? "Events, 7d (first 1,000)" : "Events, 7d"}>{num(events.length)}</Fact>}
-              <span className="ov-meta">Signed with HMAC-SHA256, retried with backoff</span>
             </>
           ) : undefined
         }

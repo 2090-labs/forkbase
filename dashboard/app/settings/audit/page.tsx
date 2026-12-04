@@ -128,6 +128,7 @@ export default function Audit() {
     <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />}>
       <ConsoleHead
         title="Audit log"
+        info="Every change a member made, what their role refused, and the service key's changes to the team, backups, policies, auth settings and agents' runs. Refreshes every 15s."
         facts={
           log.data ? (
             <>
@@ -135,14 +136,12 @@ export default function Audit() {
               <Fact label="People">{num(actors.length)}</Fact>
               <Fact label="Refused" tone={counts.refused ? "bad" : undefined}>{num(counts.refused)}</Fact>
               {oldest !== null && <span className="ov-meta" title={when(oldest)}>back to {ago(oldest)}</span>}
-              <span className="ov-meta">refreshes every 15s</span>
             </>
           ) : undefined
         }
       >
         {actor && <Btn icon="x" onClick={() => setActor("")}>Everyone</Btn>}
       </ConsoleHead>
-      <p className="ad-note">Every change a member made (and what their role refused), and the service key&apos;s changes to the team, backups, policies, auth settings and agents&apos; runs.</p>
       <Failed error={log.error} what="the audit log" />
 
       <Kpis label="Audit in what is loaded">

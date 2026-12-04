@@ -136,14 +136,13 @@ export default function Connections() {
         </Card>
 
         <div className="ag-side">
-          <Card title="Connect" flush>
+          <Card title="Connect" flush info="Claude, Cursor or your own client. Each works as a person, with their role, or as an agent, through that agent's runs and merge policy.">
             <KeyList
               rows={[
                 { k: "MCP URL", v: mcp, action: <Btn kind="ghost" iconOnly small icon="copy" aria-label="Copy the MCP URL" disabled={!base} onClick={() => copy(mcp, mcp)} /> },
                 { k: "Sign-in", v: "OAuth", plain: true },
               ]}
             />
-            <p className="muted ag-note ag-pad-x">Claude, Cursor or your own client. Each works as a person, with their role, or as an agent, through that agent&apos;s runs and merge policy.</p>
           </Card>
           <Card title="Scopes granted" count={list.data ? num(scopes.length) : undefined} flush>
             {list.data ? (

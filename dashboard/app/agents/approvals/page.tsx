@@ -96,12 +96,12 @@ export default function Approvals() {
     <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
       <ConsoleHead
         title="Approvals"
+        info={<>Nothing held has touched <code>main</code> yet.</>}
         facts={
           runs.data ? (
             <>
               <Fact label="Waiting" tone={held.length ? "warn" : "ok"}>{num(held.length)}</Fact>
               {held.length > 0 && <Fact label="Oldest" tone={Date.now() - oldest > 86_400_000 ? "warn" : undefined}>{ago(oldest).replace(" ago", "")}</Fact>}
-              <span className="ov-meta">Nothing held has touched <span className="mono">main</span> yet</span>
             </>
           ) : undefined
         }

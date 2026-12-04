@@ -128,8 +128,8 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
           )}
         </Card>
         <div className="dt-side">
-          <Card title="Point in time">
-            <p className="muted">main keeps its history, so it can go back to any moment the engine still keeps, or to a checkpoint. Restoring writes the old rows back as a new change: what it replaced stays in history, and you can restore forward again.</p>
+          <Card title="Point in time" info="Restoring writes the old rows back as a new change. What it replaced stays in history, so you can restore forward again.">
+            <p className="muted">main can go back to any moment the engine still keeps, or to a checkpoint.</p>
             {admin && <div><Btn icon="undo" onClick={() => setRestore({ at: "" })}>Restore to a time</Btn></div>}
           </Card>
           <Card title="Start from a backup" actions={<Copy text={d.restore_from_backup.split("; ").join("\n")} label="the commands" show="Copy" />}>
@@ -262,7 +262,7 @@ function PostgresBackups({ d }: { d: Postgres }) {
   const curl = `curl -o forkbase.dump ${apiBase()}/platform/v1/backups/dump \\\n  -H "apikey: $FORKBASE_SERVICE_ROLE_KEY"`;
   return (
     <div className="ov-grid">
-      <Card title="Dump" actions={<Btn kind="primary" small icon="download" disabled={!admin || !d.pg_dump || busy} onClick={() => void download()}>{busy ? "Dumping…" : "Download a dump"}</Btn>}>
+      <Card title="Dump" info={<>Your Postgres holds everything. For point-in-time recovery use your Postgres host&apos;s backups (WAL archiving, your provider&apos;s PITR). Copy the data folder too: it holds the signing secret.</>} actions={<Btn kind="primary" small icon="download" disabled={!admin || !d.pg_dump || busy} onClick={() => void download()}>{busy ? "Dumping…" : "Download a dump"}</Btn>}>
         <KeyList
           rows={[
             { k: "Database", v: d.server_version },
@@ -272,7 +272,6 @@ function PostgresBackups({ d }: { d: Postgres }) {
         />
         {!d.pg_dump && <Callout tone="warn" title="pg_dump isn't on this server">Install the Postgres client tools (the same major version as the database or newer), or set <code className="inline">FORKBASE_PG_DUMP</code> to its path.</Callout>}
         {!admin && <span className="muted">Admins only.</span>}
-        <p className="muted">Postgres mode: your Postgres holds everything. For point-in-time recovery, use your Postgres host&apos;s backups (WAL archiving, your provider&apos;s PITR). Copy the data folder too: it holds the signing secret.</p>
       </Card>
       <div className="dt-side">
         <Card title="From a script" actions={<Copy text={curl} label="the curl command" show="Copy curl" />}>

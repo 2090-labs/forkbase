@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { ReactNode, useEffect, useId } from "react";
 import { num } from "@/lib/format";
+import { Info } from "@/components/ui";
+export { Info };
 
 /**
  * The console kit: the parts every page is built from, first used on the project overview.
@@ -17,16 +19,20 @@ import { num } from "@/lib/format";
  *  SegBar       one bar split by parts, with a legend table under it
  *  BarList      rows of label, proportional bar, number (counts by status etc.)
  *  KeyList      rows of key, mono value, optional action (endpoints, settings)
+ *  Info         an (i) button whose tooltip holds what a page or card is for, so the screen itself stays bare
  */
 
-export function ConsoleHead({ title, facts, children }: { title: string; facts?: ReactNode; children?: ReactNode }) {
+export function ConsoleHead({ title, facts, info, children }: { title: string; facts?: ReactNode; info?: ReactNode; children?: ReactNode }) {
   useEffect(() => {
     document.title = `${title} · Forkbase`;
   }, [title]);
   return (
     <header className="ov-head">
       <div className="ov-title">
-        <h1>{title}</h1>
+        <div className="ov-h1">
+          <h1>{title}</h1>
+          {info && <Info label={`About ${title}`}>{info}</Info>}
+        </div>
         {facts && <div className="ov-health">{facts}</div>}
       </div>
       {children && <div className="ov-actions">{children}</div>}
@@ -113,13 +119,14 @@ export function Kpi({ label, value, sub, spark, tone, href }: { label: string; v
 }
 
 /** A card with a header. `flush` drops the body padding (tables, lists). */
-export function Card({ title, count, actions, children, flush, className = "", id }: { title: ReactNode; count?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean; className?: string; id?: string }) {
+export function Card({ title, count, info, actions, children, flush, className = "", id }: { title: ReactNode; count?: ReactNode; info?: ReactNode; actions?: ReactNode; children: ReactNode; flush?: boolean; className?: string; id?: string }) {
   const hid = useId();
   return (
     <section className={`card ov-card ${className}`} aria-labelledby={hid} id={id}>
       <div className="ov-card-h">
         <h2 id={hid}>{title}</h2>
         {count != null && <span className="ov-n num">{count}</span>}
+        {info && <Info label={`About ${typeof title === "string" ? title : "this card"}`}>{info}</Info>}
         <span className="sp" />
         {actions}
       </div>

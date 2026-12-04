@@ -161,10 +161,10 @@ function Assign({ tools, agent, setAgent, onDone }: { tools: Tool[]; agent: stri
     <Card
       id="ap-assign"
       title="Give tools to an agent"
+      info={<>An agent sees only its tools that are approved and on. Its policy can narrow them with <code>[forkbase] tools = [...]</code>.</>}
       count={agent && current.data ? `${num(chosen.length)} of ${num(usable.length)}` : undefined}
       actions={<Select label="Agent" value={agent} onChange={setAgent} options={(agents.data?.agents ?? []).map((a) => ({ value: a.name, label: a.name }))} placeholder="Choose an agent" width={240} />}
     >
-      <p className="muted" style={{ margin: 0 }}>An agent sees only its tools (and only those approved and on). Its policy can narrow them further with <code className="inline">[forkbase] tools = [...]</code>.</p>
       {agent && (
         <>
           <div className="ap-grants">
@@ -259,13 +259,13 @@ export default function ToolsPage() {
     <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
       <ConsoleHead
         title="Tools"
+        info="Tools of other MCP servers your agents call through Forkbase. A definition is pinned when you approve it, and write tools run after the merge."
         facts={
           <>
             {servers.data && <Fact label="MCP servers" tone={failedSync.length ? "bad" : undefined}>{num(list.length)}</Fact>}
             {tools.data && <Fact label="Tools">{num(all.length)}</Fact>}
             {tools.data && <Fact label="On" tone={on.length ? "ok" : undefined}>{num(on.length)}</Fact>}
             {tools.data && review.length > 0 && <Fact label="To review" tone="warn">{num(review.length)}</Fact>}
-            <span className="ov-meta">pinned on approval; write tools run after the merge</span>
           </>
         }
       >

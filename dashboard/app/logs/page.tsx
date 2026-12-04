@@ -234,11 +234,11 @@ function ApiLog() {
     <div className="op-logs">
       <ConsoleHead
         title="API requests"
+        info="Kept in memory, so a restart clears them. Paths only: query strings and bodies aren't kept, since they can hold tokens and personal data."
         facts={
           <>
             <Fact label="Kept">{num(rows.length)} / 5,000</Fact>
             {rows.length > 0 && <Fact label="Oldest">{ago(oldest)}</Fact>}
-            <span className="ov-meta" title="Kept in memory: a restart clears them. Paths only, never query strings.">In memory, paths only</span>
           </>
         }
       >
@@ -332,7 +332,6 @@ function ApiLog() {
                     <Btn small onClick={() => set("statuses", new Set([CLASSES[classOf(r.status)]]))}>Only {CLASSES[classOf(r.status)]}</Btn>
                     <Copy text={`${r.method} ${r.path}`} label="method and path" />
                   </div>
-                  <p className="muted op-note">The query string and body aren&apos;t kept: they can hold tokens and personal data.</p>
                 </>
               )}
               empty={<Empty icon="logs" title={rows.length ? "Nothing matches" : "No requests yet"}>{rows.length ? "Change the facets, the search or the time range." : "Requests to /rest/v1, /auth/v1, /storage/v1 and /agents/v1 show here as they come."}</Empty>}
@@ -387,7 +386,7 @@ function AuthLog() {
             <>
               <Fact label="Loaded">{num(events.length)}</Fact>
               {bad > 0 && <Fact label="Failed in range" tone="warn">{num(bad)}</Fact>}
-              <span className="ov-meta">Kept 90 days</span>
+              <Fact label="Kept">90 days</Fact>
             </>
           )
         }
@@ -514,12 +513,12 @@ function AgentLog() {
     <div className="op-logs">
       <ConsoleHead
         title="Agent events"
+        info="Agent events as webhooks receive them."
         facts={
           ev.data && (
             <>
               <Fact label="Loaded">{num(events.length)}</Fact>
               <Fact label="Runs in range">{num(new Set(base.map((e) => e.run).filter(Boolean)).size)}</Fact>
-              <span className="ov-meta">As webhooks receive them</span>
             </>
           )
         }

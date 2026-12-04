@@ -39,8 +39,7 @@ function useCopy() {
 function PromptCard({ prompt, steps, children }: { prompt: string | null; steps: ReactNode[]; children: ReactNode }) {
   const copy = useCopy();
   return (
-    <Card title="With a coding agent" actions={<span className="cx-agents">{AGENTS.map((a) => <Branded key={a.name} name={a.name} brand={a.brand} size={14} />)}</span>}>
-      <p className="cx-lead">{children}</p>
+    <Card title="With a coding agent" info={children} actions={<span className="cx-agents">{AGENTS.map((a) => <Branded key={a.name} name={a.name} brand={a.brand} size={14} />)}</span>}>
       <div className="cx-prompt">
         <code>{prompt ?? "…"}</code>
         <Btn kind="primary" icon="copy" disabled={!prompt} onClick={() => prompt && copy(prompt, "the prompt")}>

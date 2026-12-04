@@ -92,13 +92,13 @@ export default function Actions() {
     <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
       <ConsoleHead
         title="Actions"
+        info="Sent after a run merges. An undo cancels what wasn't sent."
         facts={
           project.agents && list.data ? (
             <>
               <Fact label="Failed" tone={n("failed") ? "bad" : undefined}>{num(n("failed"))}</Fact>
               <Fact label="Waiting">{num(n("pending") + n("running"))}</Fact>
               <Fact label={capped ? `Latest ${num(LIMIT)}` : "Actions"}>{num(all.length)}</Fact>
-              <span className="ov-meta">Sent after a run merges; an undo cancels what wasn&apos;t sent</span>
             </>
           ) : undefined
         }

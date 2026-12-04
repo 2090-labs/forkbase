@@ -616,6 +616,7 @@ tr.muted td{opacity:.6}
 /* ---- project overview: an operator's console ---- */
 .ov-head{display:flex;align-items:flex-end;gap:var(--space-6);flex-wrap:wrap}
 .ov-title{display:flex;flex-direction:column;gap:var(--space-3);min-width:0;flex:1}
+.ov-h1{display:flex;align-items:center;gap:var(--space-2)}
 .ov-title h1{font:500 var(--text-title)/1.1 var(--font-heading);letter-spacing:-.03em}
 .ov-health{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
 .hl{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10.5px;border:1px solid var(--border);border-radius:var(--radius-full);background:var(--bg-surface-100);font-size:var(--text-sm);color:var(--fg-light)}
@@ -713,8 +714,7 @@ tr.muted td{opacity:.6}
 .cx{display:flex;flex-direction:column;gap:var(--space-5)}
 .cx .ov-card{margin:0}
 .cx-agents{display:flex;align-items:center;gap:var(--space-4);font-size:var(--text-xs);color:var(--fg-lighter)}
-.cx-lead{color:var(--fg-lighter);margin-bottom:var(--space-4)}
-.cx-prompt{display:flex;align-items:center;gap:var(--space-4);padding:var(--space-4) var(--space-4) var(--space-4) var(--space-5);border:1px solid var(--brand-border);border-radius:var(--radius-lg);background:var(--brand-soft)}
+.cx-prompt{display:flex;margin-top:0;align-items:center;gap:var(--space-4);padding:var(--space-4) var(--space-4) var(--space-4) var(--space-5);border:1px solid var(--brand-border);border-radius:var(--radius-lg);background:var(--brand-soft)}
 .cx-prompt code{flex:1;min-width:0;font:400 var(--text-sm)/1.65 var(--font-mono);color:var(--fg);overflow-wrap:anywhere}
 .cx-prompt .btn{flex:none}
 .cx-steps{list-style:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3);margin-top:var(--space-4)}
@@ -746,3 +746,9 @@ tr.muted td{opacity:.6}
 .logo{flex:none;display:inline-block;vertical-align:-.15em}
 .branded{display:inline-flex;align-items:center;gap:7px;min-width:0}
 .branded > span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+
+/* ---- info button: the longer note about a page or card lives in its tooltip ---- */
+.info-btn{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:var(--radius-full);color:var(--fg-muted);background:none;border:0;cursor:help;transition:color var(--dur) var(--ease),background-color var(--dur) var(--ease)}
+.info-btn:hover,.info-btn[data-state=delayed-open],.info-btn[data-state=instant-open]{color:var(--fg);background:var(--bg-hover)}
+.tip-note{display:block;max-width:340px;white-space:normal;font-weight:400;line-height:1.5}
+.tip-note code{font-family:var(--font-mono);font-size:.95em}

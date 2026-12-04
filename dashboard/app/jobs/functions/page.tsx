@@ -597,7 +597,7 @@ function TryPanel({ fn, onJob }: { fn: Fn; onJob: (id: string) => void }) {
   return (
     <div className="stack">
       <p className="muted">
-        A dry run works in a world of its own, forked from the data as it is now. Its agent may read and write there and nothing else: it can't merge, its effects are never sent, and no webhook or trigger hears of it.
+        A dry run works in its own world, forked from the data as it is now. It can&apos;t merge, its effects are never sent, and no webhook or trigger hears of it.
       </p>
       <label className="fl">
         <span>Payload (JSON)</span>

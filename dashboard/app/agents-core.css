@@ -47,7 +47,6 @@
 /* padding for plain content inside flush cards */
 .ag-pad{padding:var(--space-4) var(--space-5)}
 .ag-pad-x{padding:0 var(--space-5) var(--space-4)}
-.ag-note{font-size:var(--text-sm);color:var(--fg-lighter);line-height:1.55}
 
 /* a short list of name + meta rows */
 .ag-mini{list-style:none;margin:0;padding:var(--space-2) 0}

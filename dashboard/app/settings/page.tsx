@@ -64,6 +64,7 @@ function General() {
     <>
       <ConsoleHead
         title="General"
+        info={<>Change it in <code>forkbase.toml</code> or <code>FORKBASE_*</code> variables, then restart.</>}
         facts={
           <>
             {h ? <Health ok={h.status === "ok"} label={h.status === "ok" ? "Healthy" : "Degraded"} detail="GET /health" /> : <Health ok={null} label="Checking" />}
@@ -74,7 +75,6 @@ function General() {
           </>
         }
       />
-      <p className="ad-note">This server as it runs now. Change it in <code className="inline">forkbase.toml</code> or <code className="inline">FORKBASE_*</code> variables, then restart.</p>
       <Failed error={health.error} what="health" />
 
       <Kpis label="Server">
@@ -125,7 +125,7 @@ function General() {
               </details>
             )}
           </Card>
-          <Card title="Probes" flush>
+          <Card title="Probes" flush info="Health answers 200 or 503. Metrics are in Prometheus format.">
             <KeyList
               rows={[
                 { k: "Health", v: "/health", action: <CopyBtn text={`${url}/health`} what="the health URL" /> },
@@ -133,7 +133,6 @@ function General() {
                 { k: "Public keys", v: "/auth/v1/jwks", action: <CopyBtn text={`${url}/auth/v1/jwks`} what="the JWKS URL" /> },
               ]}
             />
-            <div className="ov-card-b"><p className="ad-note">Health answers 200 or 503. Metrics are in Prometheus format.</p></div>
           </Card>
         </div>
       </div>
@@ -148,6 +147,7 @@ function ApiKeys() {
     <>
       <ConsoleHead
         title="API keys"
+        info={<>Every request sends one in the <code>apikey</code> header. The current signing key signs both.</>}
         facts={
           <>
             <Fact label="Header">apikey</Fact>
@@ -157,7 +157,6 @@ function ApiKeys() {
       >
         {admin && <Link className="btn" href="/settings/?tab=signing">Signing keys</Link>}
       </ConsoleHead>
-      <p className="ad-note">Every request carries one in the <code className="inline">apikey</code> header. Both are signed by the current signing key.</p>
       <div className="ad-keys">
         <Card title="anon" actions={<Pill>public</Pill>}>
           <p>For browsers and phones. Requests run as <code className="inline">anon</code>, or <code className="inline">authenticated</code> with a user&apos;s session, so row level security decides what they see.</p>
@@ -212,6 +211,7 @@ function Signing() {
     <>
       <ConsoleHead
         title="Signing keys"
+        info={<>Ed25519 keys that sign sessions and API keys. Public halves at <code>/auth/v1/jwks</code>.</>}
         facts={
           keys.data ? (
             <>
@@ -225,7 +225,6 @@ function Signing() {
       >
         <Btn kind="primary" icon="refresh" onClick={rotate}>Rotate</Btn>
       </ConsoleHead>
-      <p className="ad-note">The Ed25519 keys that sign sessions and API keys. Their public halves are at <code className="inline">/auth/v1/jwks</code>.</p>
       <Failed error={keys.error} what="signing keys" />
       {n("verifying") > 0 && (
         <Callout tone="info" title={`${n("verifying")} old ${n("verifying") === 1 ? "key still verifies" : "keys still verify"}`}>

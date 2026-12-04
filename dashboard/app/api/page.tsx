@@ -157,6 +157,13 @@ export default function ApiDocs() {
     <Frame section="api" menuTitle="API docs" menu={menu}>
       <ConsoleHead
         title={title === "Getting started" ? "API docs" : `${title} · API`}
+        info={
+          page === "table" && table ? (
+            <>Served at <code>/rest/v1/{table.name}</code>{table.schema !== "public" ? <> in the schema <code>{table.schema}</code></> : null}. Examples use real column names.</>
+          ) : (
+            "Forkbase speaks the Supabase APIs, so these use supabase-js and supabase-py as they are."
+          )
+        }
         facts={
           page === "table" && table ? (
             <>
@@ -188,13 +195,6 @@ export default function ApiDocs() {
           ]}
         />
       </ConsoleHead>
-      <p className="ad-note">
-        {page === "table" && table ? (
-          <>Served at <code className="inline">/rest/v1/{table.name}</code>{table.schema !== "public" ? <> in the schema <code className="inline">{table.schema}</code></> : null}. Examples use real column names.</>
-        ) : (
-          "Forkbase speaks the Supabase APIs: these use supabase-js and supabase-py as they are."
-        )}
-      </p>
       <Failed error={tables.error} what="tables" />
       {page === "intro" && <Intro s={s} />}
       {page === "auth" && <AuthDocs s={s} />}
@@ -288,7 +288,7 @@ function Intro({ s }: { s: S }) {
       eps={eps}
       before={
         <div className="ov-grid">
-          <Card title="Keys" className="ad-kl" flush actions={<Link className="btn btn-sm" href="/settings/?tab=signing">Signing keys</Link>}>
+          <Card title="Keys" className="ad-kl" flush info="Both keys are JWTs this server signed. The service key is for servers only." actions={<Link className="btn btn-sm" href="/settings/?tab=signing">Signing keys</Link>}>
             <KeyList
               rows={[
                 { k: "Project URL", v: <Secret value={s.url} label="the project URL" />, plain: true },
@@ -296,7 +296,6 @@ function Intro({ s }: { s: S }) {
                 { k: "Service key", v: project.keys.service_role ? <Secret value={project.keys.service_role} label="the service key" /> : <span className="muted">Admins only.</span>, plain: true },
               ]}
             />
-            <div className="ov-card-b"><p className="ad-note">Both keys are JWTs this server signed. The service key is for servers only.</p></div>
           </Card>
           <Bases s={s} />
         </div>
