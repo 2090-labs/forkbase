@@ -29,7 +29,8 @@ In a terminal the installer then offers to set up a project: it asks for a folde
 sign-in (an email and a password), starts Forkbase and opens the dashboard. It also asks whether to share that email
 with the Forkbase team; it sends nothing unless you say yes, and never the password.
 
-**With Docker**: see [Self-hosting](self-hosting.md).
+**With Docker**: see [Docker](docker.md). Every install option, and what the machine needs: [Install](install.md)
+and [Requirements](requirements.md).
 
 **From source** (Rust 1.90+, Node 20+ for the dashboard):
 
@@ -2836,6 +2837,645 @@ differ. Exits 0 when they are the same.
 
 
 ---
+<!-- docs/requirements.md -->
+
+# Requirements
+
+What Forkbase needs to run: the machines it runs on, the memory, processor and disk it wants for each kind of
+use, the ports it opens, and the other software each part needs.
+
+## Platforms
+
+| Platform | Install script | Docker image | Notes |
+|---|---|---|---|
+| Linux, x86-64 | yes | yes (`linux/amd64`) | static build: runs on any distribution (Debian, Ubuntu, RHEL, Alpine, Amazon Linux...) |
+| Linux, ARM64 | yes | yes (`linux/arm64`) | AWS Graviton, Ampere, Raspberry Pi 4 and 5 with a 64-bit OS |
+| macOS, Apple silicon | yes | through Docker Desktop or OrbStack | |
+| macOS, Intel | yes | through Docker Desktop or OrbStack | |
+| Windows | no | through Docker Desktop | or run the Linux build inside WSL 2 (not tested by us) |
+
+There is no 32-bit build. A platform missing here: [open an issue](https://github.com/2090-labs/forkbase/issues)
+saying which you need.
+
+## Hardware
+
+Forkbase is two programs: `forkbase` (the API, auth, storage, realtime, jobs and the dashboard) and `chronos` (the
+engine: in chronos mode it is the database; in both modes it holds agents' worlds). Both are small. What grows is
+your data, the number of agent runs open at once, and the jobs you run.
+
+| | Minimum | Recommended | For production with agents |
+|---|---|---|---|
+| CPU | 1 core | 2 cores | 4 cores or more |
+| Memory | 1 GB | 2 GB | 4 GB or more |
+| Disk | 2 GB free | 20 GB SSD | 50 GB SSD or more, plus room for backups |
+| Good for | trying it, a demo, a hobby app | a small app with a few agents | a team's app, many agents at once, jobs |
+
+What we measured (Forkbase 0.3, Chronos 0.9.3, chronos mode, on an Apple silicon Mac):
+
+| | `forkbase` | `chronos` |
+|---|---|---|
+| Memory at rest, just started | about 21 MB | about 24 MB |
+| Memory under 30 REST reads at once (1,000 rows each) | about 86 MB | about 51 MB |
+| Program size | about 22 MB | about 49 MB |
+| A new project's data folder | 4 MB | |
+
+So the minimum is set by your data and the operating system, not by Forkbase. Plan for more when:
+
+- **Agents run at once.** Each open run has a world: a copy of the database that costs almost nothing until it
+  writes, then holds the rows it changed until the run merges or is dropped. Many runs that each change many rows
+  want more memory and disk.
+- **Jobs run.** Each job is a Node or Python process of its own, with the memory you give it (`--memory-mb` on
+  `forkbase deploy`). Count your busiest minute: jobs at once times their memory.
+- **History is kept.** In chronos mode main keeps its recent history so you can restore it to a time. That history
+  lives on disk.
+- **Files are stored locally.** Storage on disk counts against the same disk. Move it to S3 to keep the server small
+  (see [Storage](storage.md)).
+- **postgres mode.** Your Postgres needs its own memory and disk on top of these, sized as you would size it for
+  any app. On the same machine, add at least 1 GB.
+
+Use an SSD. The engine and Postgres both write often and small.
+
+**Building from source** is the heavy part: compiling Forkbase wants 8 GB of memory and several GB of disk for the
+build. The release binaries and the Docker image need none of that.
+
+## Software
+
+| Need | When | Version |
+|---|---|---|
+| `curl`, `tar`, and `sha256sum` or `shasum` | the install script | any. macOS has them all |
+| `cosign` | only to check release signatures by hand, or with `FORKBASE_VERIFY=1` | 2.x |
+| Postgres | postgres mode only | 16 or later. Local, RDS, Cloud SQL, Neon, Supabase and others all work |
+| The Chronos engine (`chronos`) | chronos mode, and agents in postgres mode | the version the release names. The installer and the Docker image bring it |
+| Node | TypeScript and JavaScript [jobs](jobs.md) | 22.6 or later for `.ts`. The Docker image has Node 22 |
+| Python 3 | Python [jobs](jobs.md) | `python3` on `PATH` or `jobs.python_bin`. Not in the Docker image |
+| `pg_dump` | the dashboard's dump download, postgres mode | the major version of your Postgres or newer |
+| Docker | only for the Docker install | Docker Engine 20.10+ with Compose v2, Docker Desktop, or OrbStack |
+| A TLS proxy | anything reached from outside the machine | Caddy, nginx, a cloud load balancer. Forkbase serves plain HTTP |
+| A browser | the dashboard | a current Chrome, Edge, Firefox or Safari |
+
+In postgres mode, Forkbase makes its own schemas in your database (`auth`, `storage`, `agents` and others) at start,
+so its role must be allowed to create schemas and tables there. The database's owner is simplest.
+
+## Ports
+
+| Port | What | Default bind | Open it to |
+|---|---|---|---|
+| 8000 | the API, the dashboard (`/dashboard/`), realtime WebSockets, `/health`, `/metrics` | `127.0.0.1` | your TLS proxy only |
+| 54329 | chronos mode: the database over the Postgres protocol, for `psql` and your app's drivers | `127.0.0.1` | the apps that need SQL. Never the internet |
+| 5432 | postgres mode: your Postgres | yours | Forkbase |
+
+Change them with `server.listen` (`FORKBASE_LISTEN`) and `chronos.pg_listen` (`FORKBASE_CHRONOS_PG_LISTEN`). The
+installer picks free ports when these are taken. In a container, listen on `0.0.0.0` and publish the port on the
+host's `127.0.0.1`.
+
+## Network
+
+Forkbase itself calls out only to what you configure: your Postgres, SMTP for email, Google and GitHub for sign-in,
+S3 for storage, Slack, model providers and webhooks. The install script downloads from `github.com` (and asks before
+sending your email to the Forkbase team: it sends nothing unless you say yes). A server with no internet access
+works: copy the release files over and install them by hand ([Install](install.md#install-without-the-script)).
+
+## Next
+
+- [Install](install.md): the install script, every option, and installing by hand.
+- [Docker](docker.md): the image, `docker run`, Compose for both modes.
+- [Self-hosting](self-hosting.md): a TLS proxy, systemd, the production checklist, backups, upgrades.
+
+
+---
+<!-- docs/install.md -->
+
+# Install
+
+Forkbase is one program, `forkbase`. The Chronos engine, `chronos`, goes beside it: it is the database in chronos
+mode, and it holds agents' worlds in both modes. This page installs both from a terminal. For containers, see
+[Docker](docker.md). For what the machine needs, see [Requirements](requirements.md).
+
+## The one-line install
+
+On macOS or Linux:
+
+```bash
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
+```
+
+forkbase.tech serves the latest release's installer, the same file as
+`https://github.com/2090-labs/forkbase/releases/latest/download/install.sh`. It runs as you, never as root, and
+changes nothing outside the folder it installs to (and, if you say yes, your shell's startup file, for `PATH`).
+
+### What it does, step by step
+
+1. **Picks the build** for your OS and CPU: macOS (Apple silicon or Intel), or Linux (x86-64 or ARM64). Linux builds
+   are static and run on any distribution. Any other platform stops here with a clear message.
+2. **Checks it can write** to the install folder, `~/.local/bin` by default.
+3. **Asks whether to install the engine** too, about 20 MB, when you didn't say (`FORKBASE_ENGINE`). If the engine
+   is already in the folder, it is checked and updated without asking.
+4. **Downloads** each file with its size, speed and time left, and retries and resumes a download that stalls.
+5. **Checks** each file's SHA-256 against the release's `SHA256SUMS`, and its Sigstore signature when `cosign` is
+   on your `PATH`.
+6. **Runs the new program once** (`--version`) before putting it in place, so a broken download never replaces a
+   working install. The same version already there is left as it is (`--force` reinstalls).
+7. **Checks your `PATH`.** When the folder isn't on it, it offers to add it to your shell's startup file. When
+   another `forkbase` comes first on your `PATH`, it warns you.
+8. **Offers to set up a project** (in a terminal only): see below.
+
+### Setting up a project
+
+Say yes when it asks *Set up a project now?* and it walks you through the rest, one question at a time:
+
+| It asks | Default | What happens |
+|---|---|---|
+| Project folder | `./myapp` (or `myapp-2`...) | an existing project there is used as it is; a folder with other files asks first |
+| Database | `chronos` | `chronos`: the engine, nothing else to run. `postgres`: it asks for your Postgres URL |
+| Start Forkbase now | yes | starts it in the background and waits for `/health` (up to 3 minutes; the first start sets up the database) |
+| Your dashboard sign-in | | an email and a password (typed hidden), kept only in this project's database as an Argon2 hash |
+| Share that email with the Forkbase team | no | sends only the email, and only on a yes |
+| Open the dashboard in your browser | yes | opens `http://127.0.0.1:8000/dashboard/` |
+
+It picks free ports when 8000 (the API) or 54329 (the engine's SQL port) are taken, and writes them to
+`forkbase.toml`. At the end it prints the API and dashboard addresses, the anon key, and the commands to stop,
+start and uninstall. Forkbase keeps running after the installer ends and after you close the terminal. Logs go to
+`<project>/.forkbase/forkbase.log`.
+
+### Options
+
+Each option is a flag (after `sh -s --`) or an environment variable. Both of these do the same:
+
+```bash
+curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --version v0.4.0
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION=v0.4.0 sh
+```
+
+| Flag | Variable | What it does |
+|---|---|---|
+| `--engine`, `--no-engine` | `FORKBASE_ENGINE=1\|0` | install the Chronos engine too, or not (asked in a terminal) |
+| `--version <tag>` | `FORKBASE_VERSION` | a release tag such as `v0.4.0` (default: the release the script came from, the latest) |
+| `--dir <folder>` | `FORKBASE_INSTALL_DIR` | where the programs go (default `~/.local/bin`) |
+| `--add-path` | `FORKBASE_ADD_PATH=1` | add that folder to your shell's `PATH` (asked in a terminal) |
+| `--force` | `FORKBASE_FORCE=1` | reinstall even when the same version is there |
+| `--setup`, `--no-setup` | `FORKBASE_SETUP=1\|0` | set up a project after installing (asked in a terminal) |
+| `--project <folder>` | `FORKBASE_PROJECT` | the project's folder (default `./myapp`) |
+| `--db chronos\|postgres` | `FORKBASE_DB` | the project's database |
+| `--database-url <url>` | `FORKBASE_DATABASE_URL` | postgres mode: your database (implies `--db postgres`) |
+| `--no-start` | `FORKBASE_START=0` | set the project up but don't start it |
+| `--email <address>` | `FORKBASE_OWNER_EMAIL` | the dashboard sign-in's email. The password comes from `FORKBASE_OWNER_PASSWORD`, or is asked, hidden |
+| `--share-email`, `--no-share-email` | `FORKBASE_SHARE_EMAIL=1\|0` | send that email (only) to the Forkbase team (asked in a terminal; never sent unasked) |
+| `--yes`, `-y` | `FORKBASE_YES=1` | ask nothing, take the defaults. No project is set up unless `--setup` |
+| `--quiet`, `-q` | `FORKBASE_QUIET=1` | print only errors and the last line |
+| `--no-color` | `NO_COLOR=1` | plain text |
+| | `FORKBASE_VERIFY=1\|0` | `1` requires the signature check (and `cosign`). `0` skips it, with a warning |
+| | `FORKBASE_BASE_URL`, `FORKBASE_ENGINE_BASE_URL` | download from a mirror instead of GitHub |
+
+### Without questions (CI, scripts, servers)
+
+Piped into `sh` from a script, with no terminal, the installer asks nothing. To be explicit:
+
+```bash
+# programs only
+curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --yes
+
+# programs and a running project on the engine
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_OWNER_PASSWORD="$PW" sh -s -- \
+  --engine --yes --setup --project ~/myapp --db chronos --email you@company.com --no-share-email
+
+# over your Postgres
+curl -fsSL https://forkbase.tech/install.sh | sh -s -- \
+  --engine --yes --setup --project ~/myapp --database-url "$DATABASE_URL"
+```
+
+### On a server
+
+Install into `/usr/local/bin` so every user (and systemd) finds it. The script never asks for root, so download it
+and run it with `sudo` yourself:
+
+```bash
+curl -fsSL https://forkbase.tech/install.sh -o install.sh
+less install.sh                                   # read it first
+sudo env FORKBASE_INSTALL_DIR=/usr/local/bin FORKBASE_ENGINE=1 sh install.sh --yes
+```
+
+Then run it as a service: [Self-hosting, systemd](self-hosting.md#systemd).
+
+## Start a project by hand
+
+If you skipped the project setup:
+
+```bash
+mkdir myapp && cd myapp
+forkbase init --db chronos                      # or: --db postgres --database-url postgres://...
+forkbase start --background                     # or forkbase start, to keep it in this terminal
+forkbase status                                 # {"status": "ok", ...}
+forkbase keys                                   # the anon and service_role keys
+printf '%s\n' "$PASSWORD" | forkbase owner --email you@company.com   # a dashboard sign-in
+```
+
+Then open `http://127.0.0.1:8000/dashboard/`. The rest is in [Getting started](getting-started.md#4-make-a-table).
+
+What `init` makes:
+
+| Path | What |
+|---|---|
+| `forkbase.toml` | the configuration (see [Configuration](configuration.md)) |
+| `.forkbase/secrets.json` | the keys that sign API keys and sessions, and the engine's tokens. Back it up; keep it secret |
+| `.forkbase/api-keys.json` | the anon and service_role keys, written at each start |
+| `.forkbase/chronos/` | chronos mode: the database |
+| `.forkbase/storage/` | stored files, unless storage is on S3 |
+| `.forkbase/forkbase.log`, `forkbase.pid` | the background server's log and process id |
+
+## Check a release by hand
+
+Every release's files are signed keylessly by 2090 Labs' release account. With [cosign](https://docs.sigstore.dev):
+
+```bash
+cosign verify-blob --bundle forkbase-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --certificate-identity chronos-release@project-7a947b34-cb98-4716-8f2.iam.gserviceaccount.com \
+  --certificate-oidc-issuer https://accounts.google.com forkbase-x86_64-unknown-linux-musl.tar.gz
+```
+
+## Install without the script
+
+For a machine with no internet access, or to see each step. The release files are named by target:
+
+| Target | Machine |
+|---|---|
+| `aarch64-apple-darwin` | macOS, Apple silicon |
+| `x86_64-apple-darwin` | macOS, Intel |
+| `x86_64-unknown-linux-musl` | Linux, x86-64 |
+| `aarch64-unknown-linux-musl` | Linux, ARM64 |
+
+```bash
+T=x86_64-unknown-linux-musl V=v0.4.0
+curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/forkbase-$T.tar.gz
+curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/SHA256SUMS
+grep " forkbase-$T.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
+tar -xzf forkbase-$T.tar.gz && install -m 755 forkbase ~/.local/bin/
+```
+
+The engine is the same, from [Chronos-DB's releases](https://github.com/2090-labs/Chronos-DB/releases): get the
+version the Forkbase release names (its notes say which; 0.4.0 uses `v0.9.3`) and put `chronos` beside `forkbase`,
+or anywhere and set `FORKBASE_CHRONOS_BIN`.
+
+## Build from source
+
+Needs Rust 1.90+, Node 20+ (for the dashboard) and 8 GB of memory:
+
+```bash
+git clone https://github.com/2090-labs/forkbase && cd forkbase
+(cd dashboard && npm ci && npm run build)      # the dashboard is built into the program
+cargo build --profile dist -p forkbase          # target/dist/forkbase
+```
+
+## Upgrade
+
+Run the installer again. It installs the latest release (or `FORKBASE_VERSION`), and the engine version that release
+was tested with. Then restart:
+
+```bash
+curl -fsSL https://forkbase.tech/install.sh | sh -s -- --yes
+cd myapp && forkbase stop && forkbase start --background
+```
+
+Read the release notes first: [releases](https://github.com/2090-labs/forkbase/releases), or the
+[changelog](https://forkbase.tech/changelog). Migrations run at start, are append-only and never drop your data. To
+go back, install the older version with `--version` (a newer database may not run on an older Forkbase: restore a
+backup taken before the upgrade).
+
+## Uninstall
+
+From the project's folder:
+
+```bash
+forkbase uninstall            # stops it, deletes forkbase and chronos, keeps your projects
+forkbase uninstall --purge    # also deletes this folder's data folder and forkbase.toml
+```
+
+It asks first (`--yes` doesn't). `--purge` deletes this project's database, files and keys for good: take a backup
+first if you may want them. Remove the `PATH` line from your shell's startup file yourself, if the installer added
+one.
+
+## When something goes wrong
+
+| You see | Do this |
+|---|---|
+| `no prebuilt binary for <OS> <CPU> yet` | use [Docker](docker.md), or [build from source](#build-from-source) |
+| `can't write to <folder>` | pick a folder you own with `--dir`, or run the downloaded script with `sudo` |
+| `needs curl`, `needs tar`, `needs sha256sum or shasum` | install that tool (`apt install curl`, `apk add curl`...) |
+| `forkbase: command not found` after installing | open a new terminal, or add `~/.local/bin` to `PATH` (rerun with `--add-path`) |
+| `another forkbase comes first on your PATH` | remove the old one, or put the install folder first on `PATH` |
+| `something already answers on http://127.0.0.1:8000` | another Forkbase (or app) runs there: stop it, or change `server.listen` |
+| `Forkbase stopped while starting` | it prints the end of the log: often a wrong Postgres URL or password. Fix it, then `forkbase start --background` |
+| `didn't answer within 3 minutes` | read `.forkbase/forkbase.log`. A slow first start on a big Postgres can take longer: start it again |
+| a checksum or signature fails | don't use the file. Download again; if it fails twice, [tell us](https://github.com/2090-labs/forkbase/issues) |
+
+More in [Troubleshooting](troubleshooting.md).
+
+
+---
+<!-- docs/docker.md -->
+
+# Docker
+
+Forkbase publishes a container image for each release: `ghcr.io/2090-labs/forkbase`. It holds `forkbase`, the
+Chronos engine and Node 22, for `linux/amd64` and `linux/arm64`. This page runs it with `docker run` and with
+Docker Compose, in both database modes, and covers configuration, keys, logs, upgrades, backups and removal.
+
+What the machine needs: [Requirements](requirements.md). Docker Engine 20.10+ with Compose v2, Docker Desktop
+(macOS, Windows) or OrbStack.
+
+## The image
+
+| | |
+|---|---|
+| Name | `ghcr.io/2090-labs/forkbase` |
+| Tags | the version, such as `0.4.0`, and `latest`. Pin the version in anything you keep |
+| Platforms | `linux/amd64`, `linux/arm64` |
+| Holds | `forkbase`, `chronos` (the engine the release was tested with), Node 22 for TypeScript and JavaScript jobs |
+| User | non-root, uid `65532` |
+| Data | `/data`, a volume: the engine's database, secrets, keys, stored files |
+| Port | `8000` (the API and dashboard). In chronos mode also the engine's SQL port when you set `FORKBASE_CHRONOS_PG_LISTEN` |
+| Base | Google's distroless Node 22 image: no shell, no package manager |
+| Built from | the release's signed tarballs, each checked against its `SHA256SUMS` ([`deploy/Dockerfile.release`](https://github.com/2090-labs/forkbase/blob/main/deploy/Dockerfile.release)) |
+
+```bash
+docker pull ghcr.io/2090-labs/forkbase:0.4.0
+```
+
+## Quick start: one container
+
+On the engine, nothing else to run:
+
+```bash
+docker run -d --name forkbase --restart unless-stopped \
+  -p 127.0.0.1:8000:8000 \
+  -e FORKBASE_DB=chronos \
+  -v forkbase-data:/data \
+  ghcr.io/2090-labs/forkbase:0.4.0
+```
+
+Then:
+
+```bash
+docker exec forkbase forkbase status          # {"status": "ok", ...} once it's up
+docker exec forkbase forkbase keys            # the anon and service_role keys
+printf '%s\n' "$PASSWORD" | docker exec -i forkbase forkbase owner --email you@company.com
+```
+
+Open `http://127.0.0.1:8000/dashboard/` and sign in with that email and password.
+
+`FORKBASE_DB=chronos` matters: the default mode is `postgres`, which needs a database URL. The port is published on
+the host's `127.0.0.1` only, so nothing outside the machine reaches it until you put a TLS proxy in front.
+
+## Docker Compose
+
+Save one of these as `compose.yml`, beside an `.env` file, and run `docker compose up -d`.
+
+### On the engine (chronos mode)
+
+```yaml
+services:
+  forkbase:
+    image: ghcr.io/2090-labs/forkbase:0.4.0
+    restart: unless-stopped
+    environment:
+      FORKBASE_DB: chronos
+      FORKBASE_EXTERNAL_URL: ${FORKBASE_EXTERNAL_URL:-http://127.0.0.1:8000}
+      FORKBASE_CHRONOS_PG_LISTEN: 0.0.0.0:54329     # only if apps need SQL; else leave it out
+    volumes:
+      - forkbase-data:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:54329:54329"                     # only with FORKBASE_CHRONOS_PG_LISTEN
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/forkbase", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+volumes:
+  forkbase-data:
+```
+
+### Over Postgres (postgres mode)
+
+A Postgres 16 beside it. To use a Postgres you already run, drop the `postgres` service and set
+`FORKBASE_DATABASE_URL` to yours.
+
+```yaml
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: forkbase
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forkbase -d app"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  forkbase:
+    image: ghcr.io/2090-labs/forkbase:0.4.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FORKBASE_DB: postgres
+      FORKBASE_DATABASE_URL: postgres://forkbase:${POSTGRES_PASSWORD}@postgres:5432/app?sslmode=disable
+      FORKBASE_EXTERNAL_URL: ${FORKBASE_EXTERNAL_URL:-http://127.0.0.1:8000}
+    volumes:
+      - forkbase-data:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/forkbase", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+volumes:
+  pgdata:
+  forkbase-data:
+```
+
+```bash
+# .env
+POSTGRES_PASSWORD=<openssl rand -hex 16>
+FORKBASE_EXTERNAL_URL=https://api.myapp.com
+```
+
+Postgres is not published on the host: only Forkbase reaches it, over Compose's network. Agents in postgres mode
+use the engine inside the same container; nothing more to run.
+
+### Then
+
+```bash
+docker compose ps                                   # forkbase: healthy
+docker compose exec forkbase forkbase keys
+printf '%s\n' "$PASSWORD" | docker compose exec -T forkbase forkbase owner --email you@company.com
+docker compose logs -f forkbase
+```
+
+## Configure it
+
+Every setting in [Configuration](configuration.md) has a `FORKBASE_*` variable, and a variable always wins over
+`forkbase.toml`, so a container needs no file. The ones you'll set first:
+
+| Variable | Set it to |
+|---|---|
+| `FORKBASE_DB` | `chronos` or `postgres` |
+| `FORKBASE_DATABASE_URL` | postgres mode: the database (or `FORKBASE_DATABASE_URL_FILE` for a Docker secret) |
+| `FORKBASE_EXTERNAL_URL` | the address people and apps reach, `https://api.myapp.com`. Tokens name it; emailed links and OAuth point at it |
+| `FORKBASE_SITE_URL` and the email settings | your app's address and SMTP, for sign-up and password emails (see [Auth](auth.md)) |
+| `FORKBASE_LOG` | `info` (default) or `debug` |
+
+The image already sets `FORKBASE_DATA=/data`, `FORKBASE_LISTEN=0.0.0.0:8000`, the engine's path and Node's path:
+leave those.
+
+For a full file instead (merge policies, many settings), mount it and the policies folder:
+
+```yaml
+    volumes:
+      - forkbase-data:/data
+      - ./forkbase.toml:/etc/forkbase/forkbase.toml:ro
+      - ./policies:/etc/forkbase/policies:ro
+    environment:
+      FORKBASE_CONFIG: /etc/forkbase/forkbase.toml
+```
+
+Keep secrets (database password, SMTP password, OAuth secrets, S3 keys) in variables, not in the file. The database
+URL can also come from a Docker secret with `FORKBASE_DATABASE_URL_FILE`.
+
+## Behind HTTPS
+
+The container serves plain HTTP. Put a TLS proxy in front, on the same host, and set `FORKBASE_EXTERNAL_URL` to the
+`https://` address. Caddy gets the certificate itself:
+
+```
+api.myapp.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+Realtime WebSockets pass through. With nginx, forward the `Upgrade` and `Connection` headers and set
+`X-Forwarded-For`. More in [Self-hosting](self-hosting.md#a-tls-proxy).
+
+## Reach the database with SQL
+
+**postgres mode**: connect to your Postgres as usual (`docker compose exec postgres psql -U forkbase app`).
+
+**chronos mode**: publish the engine's port (`FORKBASE_CHRONOS_PG_LISTEN: 0.0.0.0:54329` and
+`127.0.0.1:54329:54329`), then connect as `app` with the engine token from `/data/secrets.json`. The image has no
+shell, so read the file with a throwaway container:
+
+```bash
+docker run --rm -v forkbase-data:/data busybox cat /data/secrets.json     # engine_token
+psql "postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require"
+```
+
+The dashboard's SQL page needs none of this.
+
+## Jobs
+
+TypeScript and JavaScript [jobs](jobs.md) run in the container with its Node 22. Python jobs need `python3`, which
+the image doesn't have: build your own image on top of it with Python added, or run Forkbase with the
+[install script](install.md) on a machine that has Python. Give the container memory for its busiest minute of jobs.
+
+## Limits
+
+Forkbase is small at rest (tens of MB, see [Requirements](requirements.md#hardware)); give it room for agent runs and
+jobs:
+
+```yaml
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: "2"
+```
+
+## Upgrade
+
+Change the tag, then pull and recreate. The volume keeps your data; migrations run at start and never drop data.
+
+```bash
+# compose.yml: ghcr.io/2090-labs/forkbase:0.4.0 -> the new version
+docker compose pull && docker compose up -d
+docker compose exec forkbase forkbase status
+```
+
+Read the [changelog](https://forkbase.tech/changelog) first, and back up before an upgrade: going back to an older
+version means restoring that backup. With several Forkbase containers on one Postgres, run
+`docker compose run --rm forkbase migrate` once before starting the new ones.
+
+## Back up
+
+What to keep is the `forkbase-data` volume (and, in postgres mode, your Postgres).
+
+- **While it runs** (chronos mode): the dashboard's **Database, Backups**, or `POST /platform/v1/backups`, copies
+  the engine's database into `/data/backups/<time>`. Copy it off the host.
+- **The whole volume**, with Forkbase stopped:
+
+  ```bash
+  docker compose stop forkbase
+  docker run --rm -v forkbase-data:/data -v "$PWD":/backup busybox tar -czf /backup/forkbase-data.tgz -C /data .
+  docker compose start forkbase
+  ```
+
+- **postgres mode**: `docker compose exec postgres pg_dump -U forkbase -Fc app > app.dump`, plus the volume (its
+  `secrets.json` signs your API keys and sessions: without it, every key and session stops working).
+
+To restore the volume: stop Forkbase, then
+`docker run --rm -v forkbase-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar -xzf /backup/forkbase-data.tgz -C /data'`,
+and start it.
+
+## Stop and remove
+
+```bash
+docker compose stop          # stop, keep everything
+docker compose down          # remove the containers, keep the volumes (your data)
+docker compose down -v       # also delete the volumes: the database, files and keys, for good
+```
+
+With `docker run`: `docker stop forkbase`, `docker rm forkbase`, and `docker volume rm forkbase-data` only when you
+mean to delete the data.
+
+## Build the image yourself
+
+From a release's tarballs (a minute, both platforms):
+
+```bash
+git clone --branch v0.4.0 https://github.com/2090-labs/forkbase && cd forkbase
+docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
+  --build-arg VERSION=0.4.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.4.0 .
+```
+
+Or compile it: `docker build -f deploy/Dockerfile -t forkbase .` (wants 8 GB of memory). The repository's
+`deploy/docker-compose.chronos.yml` and `deploy/docker-compose.postgres.yml` build this way.
+
+## When something goes wrong
+
+| You see | Do this |
+|---|---|
+| `postgres mode needs the database's URL` | set `FORKBASE_DB=chronos`, or `FORKBASE_DATABASE_URL` |
+| `permission denied` under `/data` | a bind mount owned by root: `sudo chown -R 65532:65532 ./data`, or use a named volume |
+| `docker exec ... sh`: no such file | the image has no shell. Use `forkbase` commands, or a `busybox` container on the volume |
+| `no matching manifest for linux/arm/v7` | 32-bit ARM isn't built. Use a 64-bit OS |
+| `exec format error` | the image doesn't match the host's CPU: pull without `--platform`, or pick `linux/arm64` / `linux/amd64` |
+| the dashboard's links or emails point at `127.0.0.1` | set `FORKBASE_EXTERNAL_URL` |
+| unhealthy, `database` not ok | postgres mode: check the URL and that Postgres is healthy. `docker compose logs forkbase` |
+| Python jobs fail with `python3` not found | see [Jobs](#jobs) |
+
+More in [Troubleshooting](troubleshooting.md).
+
+
+---
 <!-- docs/http-reference.md -->
 
 # HTTP reference
@@ -3060,91 +3700,17 @@ Forkbase is free to self-host under [FSL-1.1-ALv2](../LICENSE): use it for your 
 version becomes Apache-2.0 two years after its release. What the licence doesn't allow is offering Forkbase itself as
 a competing hosted service.
 
-## What you need
+## Before you start
 
-- A Linux or macOS machine. 1 vCPU and 1 GB of RAM run a small app; agents' worlds and jobs want more.
-- **postgres mode**: Postgres 16 or later, anywhere Forkbase can reach. **chronos mode**: nothing else.
-- The Chronos engine for agents: the installer adds it with `FORKBASE_ENGINE=1`, and the Docker image has it.
-- Node 22.6+ and/or Python 3 on the machine if you run [jobs](jobs.md).
-- A TLS proxy (Caddy, nginx, a load balancer) in front. Forkbase serves plain HTTP.
+- [Requirements](requirements.md): platforms, memory, processor and disk for each kind of use, ports, and the
+  software each part needs.
+- [Install](install.md): the install script, every option, a server install into `/usr/local/bin`, installing by
+  hand, upgrades and removal.
+- [Docker](docker.md): the published image, `docker run`, Compose for both database modes, backups and upgrades in
+  containers.
 
-## Install the binary
-
-One command puts `forkbase` and the engine in `~/.local/bin`:
-
-```bash
-curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
-```
-
-It picks the build for the machine (macOS or Linux, x86-64 or ARM; the Linux builds are static and run on any
-distribution), checks it against the release's `SHA256SUMS`, runs it once, and only then puts it in place. It never
-runs anything as root. For a server, install into `/usr/local/bin` yourself:
-
-```bash
-curl -fsSL https://forkbase.tech/install.sh -o install.sh
-sudo env FORKBASE_INSTALL_DIR=/usr/local/bin FORKBASE_ENGINE=1 sh install.sh
-```
-
-| Variable | What it does |
-|---|---|
-| `FORKBASE_ENGINE=1` | also installs the Chronos engine (the version this release was tested with), with its own checks |
-| `FORKBASE_VERSION=v0.2.0` | installs that release instead of the one the script came from |
-| `FORKBASE_INSTALL_DIR` | where the binaries go (default `~/.local/bin`) |
-| `FORKBASE_VERIFY=1` | requires the Sigstore signature check (needs `cosign`); `0` skips it. With `cosign` on the PATH it runs anyway |
-
-Each build is signed keylessly by 2090 Labs' release account. To check a download by hand:
-
-```bash
-cosign verify-blob --bundle forkbase-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
-  --certificate-identity chronos-release@project-7a947b34-cb98-4716-8f2.iam.gserviceaccount.com \
-  --certificate-oidc-issuer https://accounts.google.com forkbase-x86_64-unknown-linux-musl.tar.gz
-```
-
-Every release, its notes and its files: [github.com/2090-labs/forkbase/releases](https://github.com/2090-labs/forkbase/releases).
-To build from source instead: `cargo build --profile dist -p forkbase` (the dashboard first: `cd dashboard && npm ci &&
-npm run build`).
-
-## Docker
-
-There is no published image yet: build it from the release you want.
-
-```bash
-git clone --branch v0.2.0 https://github.com/2090-labs/forkbase && cd forkbase
-```
-
-The image holds `forkbase`, the engine and Node 22 (so TypeScript and JavaScript [jobs](jobs.md) run in it), runs
-as a non-root user, keeps its state in `/data`, and listens on `0.0.0.0:8000`.
-
-```bash
-docker build -f deploy/Dockerfile -t forkbase .
-```
-
-That compiles Forkbase (it wants 8 GB of memory). `deploy/Dockerfile.release` makes the same image from a release's
-signed tarballs instead, in a minute, for both architectures:
-
-```bash
-docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=0.2.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.2.0 .
-```
-
-Python jobs need `python3` in the image: build `FROM` it, or run jobs on a server that has it (`jobs.enabled`).
-
-Over your own Postgres:
-
-```bash
-POSTGRES_PASSWORD=$(openssl rand -hex 16) docker compose -f deploy/docker-compose.postgres.yml up -d
-curl http://127.0.0.1:8000/health
-docker compose -f deploy/docker-compose.postgres.yml exec forkbase forkbase keys
-```
-
-On the engine alone:
-
-```bash
-docker compose -f deploy/docker-compose.chronos.yml up -d
-```
-
-Both compose files publish port 8000 on the host's loopback only. Configure with `FORKBASE_*` variables (see
-[Configuration](configuration.md)).
+This page covers what comes after: a TLS proxy, systemd, the production checklist, several servers, backups,
+upgrades and monitoring.
 
 ## A TLS proxy
 
@@ -3775,7 +4341,10 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Every `forkbase.toml` key and `FORKBASE_*` variable | [references/configuration.md](references/configuration.md) |
 | CLI: init, start, migrate, keys, status, deploy, invoke | [references/cli.md](references/cli.md) |
 | Every route, its credential, error shapes | [references/http-reference.md](references/http-reference.md) |
-| Docker, TLS proxy, systemd, production checklist, backups | [references/self-hosting.md](references/self-hosting.md) |
+| Requirements: platforms, CPU, memory, disk, ports | [references/requirements.md](references/requirements.md) |
+| Install script options, server and offline installs, upgrade, uninstall | [references/install.md](references/install.md) |
+| Docker image, docker run, Compose, backups in containers | [references/docker.md](references/docker.md) |
+| TLS proxy, systemd, production checklist, backups | [references/self-hosting.md](references/self-hosting.md) |
 | An error message | [references/troubleshooting.md](references/troubleshooting.md) |
 | Installing these skills elsewhere, the skill routes | [references/skills.md](references/skills.md) |
 

@@ -21,7 +21,8 @@ In a terminal the installer then offers to set up a project: it asks for a folde
 sign-in (an email and a password), starts Forkbase and opens the dashboard. It also asks whether to share that email
 with the Forkbase team; it sends nothing unless you say yes, and never the password.
 
-**With Docker**: see [Self-hosting](self-hosting.md).
+**With Docker**: see [Docker](docker.md). Every install option, and what the machine needs: [Install](install.md)
+and [Requirements](requirements.md).
 
 **From source** (Rust 1.90+, Node 20+ for the dashboard):
 

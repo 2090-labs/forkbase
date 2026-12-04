@@ -36,7 +36,10 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Every `forkbase.toml` key and `FORKBASE_*` variable | [references/configuration.md](references/configuration.md) |
 | CLI: init, start, migrate, keys, status, deploy, invoke | [references/cli.md](references/cli.md) |
 | Every route, its credential, error shapes | [references/http-reference.md](references/http-reference.md) |
-| Docker, TLS proxy, systemd, production checklist, backups | [references/self-hosting.md](references/self-hosting.md) |
+| Requirements: platforms, CPU, memory, disk, ports | [references/requirements.md](references/requirements.md) |
+| Install script options, server and offline installs, upgrade, uninstall | [references/install.md](references/install.md) |
+| Docker image, docker run, Compose, backups in containers | [references/docker.md](references/docker.md) |
+| TLS proxy, systemd, production checklist, backups | [references/self-hosting.md](references/self-hosting.md) |
 | An error message | [references/troubleshooting.md](references/troubleshooting.md) |
 | Installing these skills elsewhere, the skill routes | [references/skills.md](references/skills.md) |
 
