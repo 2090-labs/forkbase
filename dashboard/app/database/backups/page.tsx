@@ -5,7 +5,7 @@ import "../../storage-rt.css";
 import { useMemo, useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Copy, Empty, Failed, Icon, LoadingRows, Menu, Num, Pill, SearchField, Sheet, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Copy, Empty, Failed, Icon, LoadingRows, Menu, Num, Pill, SearchField, Sheet, Tip, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis, Spark } from "@/components/console";
 import { api, apiBase, call } from "@/lib/api";
 import { useApi, useStored } from "@/lib/hooks";
@@ -69,6 +69,7 @@ type BSort = "name" | "at" | "files" | "bytes";
 function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
   const { admin } = useCan();
   const toast = useToast();
+  const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const [mark, setMark] = useState("");
   const [find, setFind] = useState("");
@@ -107,6 +108,16 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
       toast.bad(e.message);
     } finally {
       setBusy(false);
+    }
+  };
+  const remove = async (name: string) => {
+    if (!(await confirm({ title: `Delete the backup ${name}?`, body: <>Its folder is deleted from {d.folder}. Copies kept elsewhere stay. This can&apos;t be undone.</>, ok: "Delete backup", danger: true }))) return;
+    try {
+      await api(`/platform/v1/backups/${encodeURIComponent(name)}`, { method: "DELETE" });
+      toast.ok(`Deleted ${name}`);
+      reload();
+    } catch (e: any) {
+      toast.bad(e.message);
     }
   };
   const checkpoint = async () => {
@@ -159,7 +170,12 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
                     </span>
                   </td>
                   <td className="right num muted">{total ? `${((x.bytes / total) * 100).toFixed(x.bytes / total < 0.1 ? 1 : 0)}%` : "—"}</td>
-                  <td className="right">
+                  <td className="right" style={{ whiteSpace: "nowrap" }}>
+                    {admin && (
+                      <Tip label="Delete backup" side="top">
+                        <Btn kind="ghost" iconOnly small icon="trash" aria-label={`Delete the backup ${x.name}`} onClick={() => void remove(x.name)} />
+                      </Tip>
+                    )}
                     <Menu
                       label={`Actions for ${x.name}`}
                       trigger={<Btn kind="ghost" iconOnly small icon="more" aria-label={`Actions for ${x.name}`} />}
@@ -167,6 +183,7 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
                         { label: "Copy its path", icon: "copy", onSelect: () => copyText(path(x.name), "the backup's path") },
                         { label: "Copy the restore commands", icon: "term", onSelect: () => copyText(restoreCmds(x.name), `the commands to start from ${x.name}`) },
                         { label: "Copy its name", icon: "copy", onSelect: () => copyText(x.name, "the name") },
+                        ...(admin ? ["sep" as const, { label: "Delete backup", icon: "trash", danger: true, onSelect: () => void remove(x.name) }] : []),
                       ]}
                     />
                   </td>

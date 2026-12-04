@@ -4,7 +4,7 @@ import "../../admin.css";
 import { useEffect, useState } from "react";
 import { Frame, useCan } from "@/components/shell";
 import { SettingsMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Copy, Empty, Failed, LoadingRows, Menu, Pill, Select, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Copy, Empty, Failed, LoadingRows, Menu, Pill, Select, Sheet, Tip, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact } from "@/components/console";
 import { api, currentProject, openProject, setProject } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
@@ -80,6 +80,11 @@ export default function Projects() {
       </td>
       <td className="muted num" title={p.created_at ? when(p.created_at) : undefined}>{main ? "with the server" : p.created_at ? ago(p.created_at) : ""}</td>
       <td className="ad-acts">
+        {!main && admin && (
+          <Tip label="Delete project" side="top">
+            <Btn kind="ghost" iconOnly icon="trash" aria-label={`Delete the project ${p.name}`} onClick={() => void remove(p)} />
+          </Tip>
+        )}
         <Menu
           label={`${p.name} actions`}
           trigger={<Btn kind="ghost" iconOnly icon="more" aria-label={`Actions for ${p.name}`} />}

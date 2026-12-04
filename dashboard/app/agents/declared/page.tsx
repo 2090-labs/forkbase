@@ -3,10 +3,10 @@
 import "../../agents-core.css";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Frame, useProject } from "@/components/shell";
+import { Frame, useCan, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentName, AgentsOff } from "@/components/run";
-import { Btn, Callout, Cli, Empty, Failed, Kv, Num, Pill, SearchField, Tabs, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, Kv, Num, Pill, SearchField, Tabs, useConfirm, useToast } from "@/components/ui";
 import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
 import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, pct, SegBar } from "@/components/console";
 import { cap, Find, useSlashFind } from "@/components/agents-core-kit";
@@ -269,6 +269,20 @@ function Editor({ name, fn, inline = false, onClose, onDone, prev, next }: { nam
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
+  const { admin } = useCan();
+  const remove = async () => {
+    if (!name) return;
+    if (!(await confirm({ title: `Delete ${name}?`, body: "The agent stops: its versions, schedules and triggers go and its queued turns are canceled. Runs it made are kept.", ok: "Delete agent", danger: true, type: name }))) return;
+    try {
+      await api(`/jobs/v1/functions/${encodeURIComponent(name)}`, { method: "DELETE" });
+      toast.ok(`Deleted ${name}`);
+      onDone("");
+      onClose();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
 
   useEffect(() => {
     setErr(null);
@@ -326,6 +340,7 @@ function Editor({ name, fn, inline = false, onClose, onDone, prev, next }: { nam
         <>
           <Cli cmd={`forkbase deploy agents/${deployName || "triage"}.md`} />
           <span className="sp" />
+          {!isNew && name && admin && <Btn kind="danger" icon="trash" onClick={() => void remove()}>Delete</Btn>}
           {!isNew && name && <Link className="btn" href={`/jobs/functions/?name=${encodeURIComponent(name)}`}>Jobs and versions</Link>}
           {isNew && <Btn onClick={onClose}>Cancel</Btn>}
           <Btn kind="primary" disabled={!deployName || busy} onClick={deploy}>{isNew ? "Deploy agent" : "Deploy new version"}</Btn>

@@ -7,7 +7,7 @@ import { Frame, useCan, useProject } from "@/components/shell";
 import { SettingsMenu } from "@/components/menus";
 import { Btn, Callout, Failed, LoadingRows, Num, Pill, Secret, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis } from "@/components/console";
-import { api, apiBase } from "@/lib/api";
+import { api, apiBase, currentProject, setProject } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
@@ -136,7 +136,45 @@ function General() {
           </Card>
         </div>
       </div>
+      <DeleteProject />
     </>
+  );
+}
+
+/** Only on a project other than main, for admins: deletes the project shown. */
+function DeleteProject() {
+  const { admin } = useCan();
+  const confirm = useConfirm();
+  const toast = useToast();
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => setName(currentProject()), []);
+  if (!admin || !name || name === "main") return null;
+  const remove = async () => {
+    const ok = await confirm({
+      title: `Delete ${name}?`,
+      body: "Its server stops and its folder, with its database, is deleted. This can't be undone.",
+      ok: "Delete project",
+      danger: true,
+      type: name,
+    });
+    if (!ok) return;
+    try {
+      setProject(null);
+      await api(`/platform/v1/projects/${encodeURIComponent(name)}`, { method: "DELETE" });
+      toast.ok(`${name} deleted`);
+      window.location.assign("/settings/projects/");
+    } catch (e: any) {
+      setProject(name);
+      toast.bad(e.message);
+    }
+  };
+  return (
+    <Card title="Delete this project" flush>
+      <div className="ov-card-b" style={{ display: "flex", alignItems: "center", gap: 16 }}>
+        <span className="muted" style={{ flex: 1 }}>Stops {name}&apos;s server and deletes its database, users, files and agents.</span>
+        <Btn kind="danger" icon="trash" onClick={() => void remove()}>Delete project</Btn>
+      </div>
+    </Card>
   );
 }
 

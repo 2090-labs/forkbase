@@ -6,6 +6,7 @@
 //! - `GET /backups`: chronos mode: main's checkpoints and the backups in the data folder's `backups/`; postgres mode:
 //!   whether `pg_dump` is installed.
 //! - `POST /backups`: chronos mode: a backup of the engine's folder into `backups/<UTC time>`, made while it runs.
+//! - `DELETE /backups/<name>`: chronos mode: deletes a backup from `backups/` (admins only).
 //! - `POST /backups/checkpoints {name}`: chronos mode: marks main as it is now, to restore later.
 //! - `POST /backups/restore {checkpoint | at, confirm: true}`: chronos mode: puts main back as it was at a checkpoint or
 //!   a time (`"2026-12-02 09:00:00"`, `"10 minutes ago"`). The rows are written back as an ordinary write, so history
@@ -35,6 +36,7 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/backups/checkpoints"), post(checkpoint))
         .route(&format!("{PREFIX}/backups/restore"), post(restore))
         .route(&format!("{PREFIX}/backups/dump"), get(dump))
+        .route(&format!("{PREFIX}/backups/{{name}}"), axum::routing::delete(delete_backup))
         .with_state(app.clone())
         .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
@@ -376,6 +378,22 @@ async fn backup_now(State(app): State<App>, h: HeaderMap) -> Res<Response> {
     let to_abs = std::fs::canonicalize(&dir).map(|d| d.join(&name)).unwrap_or(to);
     let v = e.op("backup", json!({ "to": to_abs }), None).await.map_err(engine_err)?;
     Ok((StatusCode::CREATED, Json(json!({ "name": name, "files": v["files"], "bytes": v["bytes"], "at": now_ms() }))).into_response())
+}
+
+/// Deletes a backup the dashboard listed: a folder directly in `backups/`, named as `list_backups` names it.
+async fn delete_backup(State(app): State<App>, h: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>) -> Res<StatusCode> {
+    service(&app, &h).await?;
+    let known = list_backups(&app).iter().any(|b| b["name"] == name.as_str());
+    // (a name is one folder: never a path out of backups/)
+    if !known || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err(Fail::not_found(format!("there is no backup {name:?}")));
+    }
+    let dir = backups_dir(&app).join(&name);
+    tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())))
+        .await
+        .map_err(Fail::internal)?
+        .map_err(Fail::internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn checkpoint(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
