@@ -137,11 +137,18 @@ fn token_of(h: &HeaderMap) -> Option<String> {
 
 /// The URL a call goes to: `base` + `/v1/<path>`, or `base` + `/<path>` when the base already ends in a version.
 fn endpoint(base: &str, f: Format) -> String {
+    endpoint_for(base, f.path())
+}
+
+fn endpoint_for(base: &str, path: &str) -> String {
     let base = base.trim_end_matches('/');
     let last = base.rsplit('/').next().unwrap_or_default();
     let versioned = last.len() >= 2 && last.starts_with('v') && last[1..].chars().next().is_some_and(|c| c.is_ascii_digit());
-    if versioned { format!("{base}/{}", f.path()) } else { format!("{base}/v1/{}", f.path()) }
+    if versioned { format!("{base}/{path}") } else { format!("{base}/v1/{path}") }
 }
+
+/// The most inputs sent in one embeddings request.
+const EMBED_BATCH: usize = 128;
 
 /// Usage read from an answer.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -348,6 +355,41 @@ fn passed(name: &HeaderName) -> bool {
 }
 
 impl Gateway {
+    /// The embeddings of `inputs`, in order, from an OpenAI-format connection's `/embeddings` (`model`:
+    /// `connection/model`, or a bare model when one connection speaks the format). For Forkbase's own use (vector
+    /// collections), so it is not metered to a run.
+    pub async fn embed(&self, model: &str, inputs: &[String]) -> Res<Vec<Vec<f32>>> {
+        let (conn, model) = self.target(Format::OpenAi, model).await?;
+        let base = conn.base().ok_or_else(|| Fail::internal(format!("connection {} has no base_url", conn.name)))?;
+        let url = endpoint_for(&base, "embeddings");
+        let parsed = url::Url::parse(&url).map_err(|e| Fail::internal(format!("{url}: {e}")))?;
+        let client = crate::net::client_for(&parsed, self.connections().allow_private(&conn), WHOLE)
+            .await
+            .map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "provider_unreachable", e))?;
+        let mut out = Vec::with_capacity(inputs.len());
+        for chunk in inputs.chunks(EMBED_BATCH) {
+            let mut req = client.post(parsed.clone()).json(&json!({ "model": model, "input": chunk }));
+            if let Some(k) = conn.secret_str("api_key") {
+                req = req.bearer_auth(k);
+            }
+            if let Some(o) = conn.meta_str("organization") {
+                req = req.header("openai-organization", o);
+            }
+            let res = tokio::time::timeout(FIRST_BYTE, req.send())
+                .await
+                .map_err(|_| Fail::new(StatusCode::GATEWAY_TIMEOUT, "provider_timeout", format!("{} didn't answer in time", conn.name)))?
+                .map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "provider_unreachable", format!("{}: {e}", conn.name)))?;
+            let status = res.status();
+            let text = res.text().await.map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "provider_unreachable", e.to_string()))?;
+            if !status.is_success() {
+                let said: String = text.chars().take(300).collect();
+                return Err(Fail::new(StatusCode::BAD_GATEWAY, "embedding_failed", format!("{} answered {status}: {said}", conn.name)));
+            }
+            out.extend(embeddings_of(&text, chunk.len()).map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "embedding_failed", format!("{}: {e}", conn.name)))?);
+        }
+        Ok(out)
+    }
+
     /// Refuses a call before it is made, with its `llm` ledger entry (`result: refused`).
     fn refuse(&self, who: &Spender, model: &str, e: Fail) -> Fail {
         self.observe().record(
@@ -697,9 +739,35 @@ async fn models(State(g): State<Gateway>, h: HeaderMap) -> Response {
     }
 }
 
+/// The `n` vectors of an OpenAI embeddings answer (`data[].embedding`, put in `index` order).
+fn embeddings_of(text: &str, n: usize) -> Result<Vec<Vec<f32>>, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("the answer isn't JSON: {e}"))?;
+    let mut data: Vec<(u64, Vec<f32>)> = vec![];
+    for (i, d) in v["data"].as_array().ok_or("the answer has no data")?.iter().enumerate() {
+        let e = d["embedding"].as_array().ok_or("an item of data has no embedding (ask for floats, not base64)")?;
+        let e: Option<Vec<f32>> = e.iter().map(|x| x.as_f64().map(|f| f as f32)).collect();
+        data.push((d["index"].as_u64().unwrap_or(i as u64), e.ok_or("an embedding holds something other than numbers")?));
+    }
+    if data.len() != n {
+        return Err(format!("{n} inputs were sent and {} embeddings came back", data.len()));
+    }
+    data.sort_by_key(|(i, _)| *i);
+    Ok(data.into_iter().map(|(_, e)| e).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embeddings_come_back_in_order() {
+        let t = r#"{"data": [{"index": 1, "embedding": [0.5, 1]}, {"index": 0, "embedding": [1, 0]}]}"#;
+        assert_eq!(embeddings_of(t, 2).unwrap(), vec![vec![1.0, 0.0], vec![0.5, 1.0]]);
+        assert!(embeddings_of(t, 3).is_err());
+        assert!(embeddings_of(r#"{"data": [{"embedding": "AAAA"}]}"#, 1).is_err());
+        assert_eq!(endpoint_for("http://x/compat/v1", "embeddings"), "http://x/compat/v1/embeddings");
+        assert_eq!(endpoint_for("https://api.openai.com", "embeddings"), "https://api.openai.com/v1/embeddings");
+    }
 
     #[test]
     fn endpoints() {

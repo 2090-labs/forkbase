@@ -19,6 +19,7 @@ pub mod skills;
 pub mod studio;
 pub mod team;
 pub mod ops;
+pub mod vectors;
 
 use fb_auth::{ApiKeys, Auth};
 use fb_core::{Config, DbMode, Secrets};

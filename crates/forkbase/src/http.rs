@@ -32,6 +32,7 @@ pub fn router(app: App) -> Router {
         .merge(crate::ops::router(app.clone()))
         .merge(crate::eval_runs::router(app.clone()))
         .merge(crate::projects::router(app.clone()))
+        .merge(crate::vectors::router(app.clone()))
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::team::gate))
         .layer(axum::middleware::from_fn_with_state(app, crate::studio::record))
 }

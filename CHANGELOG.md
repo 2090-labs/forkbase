@@ -10,6 +10,11 @@
   indexes, functions, triggers and enum types (**Database**, from an object's sheet), declared agents (from the
   editor) and projects (**Settings, Projects**, or **Settings, General** on the project shown). Admins only; each
   asks first, and a project or agent asks for its name.
+- Vectors: collections of items (id, text, JSON metadata, embedding) searched by nearness, for agents' memory and
+  retrieval (`/vectors/v1`). Text sent without an embedding is embedded by the collection's model connection
+  (OpenAI or OpenAI-compatible `/embeddings`); a search takes an embedding or text, `k`, a metadata `filter` and
+  `max_distance`; cosine, L2 or inner product. pgvector's type and an HNSW index in chronos mode and on a Postgres
+  with pgvector; `real[]` searched exactly otherwise. Each collection is the table `vectors.<name>`.
 
 ## 0.5.0 (2026-12-05)
 

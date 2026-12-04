@@ -137,6 +137,10 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
     if *method == Method::POST && path == "/oauth/consent" {
         return Ok(());
     }
+    // a vector search reads
+    if *method == Method::POST && path.starts_with("/vectors/v1/collections/") && path.ends_with("/query") {
+        return Ok(());
+    }
     // and link their own Slack account (a viewer's link decides nothing)
     if *method == Method::POST && path == "/gateway/v1/slack/link" {
         return Ok(());
@@ -172,6 +176,7 @@ fn audited(path: &str) -> bool {
     path.starts_with(&format!("{PREFIX}/members"))
         || path.starts_with(&format!("{PREFIX}/projects"))
         || path.starts_with(&format!("{PREFIX}/backups"))
+        || path.starts_with("/vectors/v1/collections") && path.matches('/').count() <= 4
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
         || path.starts_with("/agents/v1/approvals/")
         || path.starts_with("/auth/v1/admin/settings")
