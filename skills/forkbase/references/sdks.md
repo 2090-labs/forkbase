@@ -81,6 +81,17 @@ see [Acting as a person](agents.md#acting-as-a-person)).
 | `cancel(id)`, `retry(id)` | |
 | `schedule(fn, cron, payload?)` | |
 
+### `fb.chat`
+
+Threads with a declared agent that has `chat:` ([Chat](chat.md)). Each method takes `{ token }` (a person's access
+token; make the client with the anon key) or `{ userId }` (with the service key).
+
+| Method | |
+|---|---|
+| `createThread(agent, { title?, token?, userId? })` | |
+| `threads({ agent?, ... })`, `thread(id, who)`, `deleteThread(id, who)` | |
+| `send(threadId, content, { onEvent?, token?, userId? })` | `{message, reply}` at once; with `onEvent(name, data)` the turn streams and it resolves with the reply |
+
 ### Everything else
 
 `fb.request(method, path, body?)` calls any route. `await fb.supabase()` returns a supabase-js client for the same
@@ -119,7 +130,8 @@ print(scope.outcome)   # {"status": "merged" | "held" | "conflict", ...}; an exc
 The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, meta=, act_as=, policy=)`,
 `with_run`, `get`, `list_runs`, `create`, `list`, `approve`, `reject`, `undo(run_id, skip_changed=False)`;
 `fb.jobs.deploy(**fn)`, `functions`, `invoke(name, payload, delay_s=, run_at=, idempotency_key=, wait=)`, `get`,
-`list`, `cancel`, `retry`, `schedule`; `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
+`list`, `cancel`, `retry`, `schedule`; `fb.chat.create_thread(agent, title=, token=, user_id=)`, `threads`,
+`thread`, `delete_thread`, `send(thread_id, content, token=, user_id=, on_event=)`; `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
 `ForkbaseError` (`status`, `code`, `body`).
 
 Inside a job: `from forkbase import step, sleep, sql, context`.

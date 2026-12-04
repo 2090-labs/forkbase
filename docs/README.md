@@ -25,6 +25,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [Realtime](realtime.md) | Table changes and broadcast over WebSocket |
 | [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies |
 | [Agents](agents.md) | Runs, policies as code, approvals, webhooks, undo |
+| [Chat](chat.md) | Your app's people chat with a declared agent: threads, streamed turns, each run as the person and held to their rows |
 | [Jobs](jobs.md) | TypeScript and Python functions: retries, steps, sleeps, schedules, triggers |
 | [Dry runs, evals and replay](evals.md) | Try an agent function without merging, test it with eval suites, replay a past run |
 | [Gateway: connections and actions](gateway.md) | Sealed credentials for Slack, email, HTTP APIs and model providers; Slack posts, emails and HTTP calls sent after the merge |

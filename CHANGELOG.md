@@ -13,6 +13,13 @@
   a suite's `max_cost_usd` skips the rest once spent (also in `forkbase eval`), and a run can be stopped. Compare two
   runs case by case: cases now failing or passing, whether the outcome (rows, effects, verdict) changed, and the cost
   and time. The **Agents, Evals** pages; `/evals/v1`.
+- Chat: your app's people chat with a declared agent whose file says `chat:`. `/chat/v1` keeps each person's threads;
+  each message is a turn of the agent run as that person (their claims, never their token) and held to their rows
+  (`chat.owner_column`; also a run's new `tenant` field). A turn streams over SSE step by step (`text`, `tool`,
+  `done`); a reply whose changes are held turns `done` or `rejected` once reviewed, broadcast on realtime
+  `thread:<id>`. `client.chat` in both SDKs; the **Agents, Chat** page.
+- Declared agents in chronos mode read their tables whole when row-level security is on (a policy for their role
+  alone, matching its grants), as in postgres mode; before, such a table read as empty.
 
 ## 0.4.0 (2026-12-04)
 

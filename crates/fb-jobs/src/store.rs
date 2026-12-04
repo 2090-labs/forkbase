@@ -566,6 +566,38 @@ impl Jobs {
         self.job(&id).await
     }
 
+    /// Queues a live job of `f` that opens its run with `with` (`act_as`, `tenant`): a chat turn, run as the user who
+    /// sent it. The spec is kept beside the job (it holds the user's claims, never a token).
+    pub(crate) async fn enqueue_with(&self, f: &Function, payload: &Value, with: &Value, source: &str) -> Res<Value> {
+        let text = payload.to_string();
+        if text.len() > MAX_JSON {
+            return Err(Fail::bad(format!("payload: at most {} KB of JSON", MAX_JSON / 1024)));
+        }
+        let spec = with.to_string();
+        let id = fb_core::id("job_");
+        let now = now_ms();
+        {
+            let c = self.db().conn().await?;
+            // the spec first: the worker never sees the job without it
+            c.execute("insert into jobs.run_with (job_id, spec) values ($1, $2)", &[&id, &spec]).await?;
+            c.execute(
+                "insert into jobs.jobs (id, function_id, function, version, status, payload, max_attempts, run_at, source, \
+                 depth, dedupe, created_at, updated_at) values ($1, $2, $3, $4, 'queued', $5, 1, $6, $7, 0, $1, $6, $6)",
+                &[&id, &f.id, &f.name, &f.version, &text, &now, &source],
+            )
+            .await?;
+        }
+        self.wake();
+        self.job(&id).await
+    }
+
+    /// How a job's run is opened (`act_as`, `tenant`), when it was queued with one.
+    pub(crate) async fn run_with_of(&self, id: &str) -> Res<Option<Value>> {
+        let c = self.db().conn().await?;
+        let rows = c.query("select spec from jobs.run_with where job_id = $1", &[&id]).await?;
+        Ok(rows.first().and_then(|r| serde_json::from_str(&r.get::<_, String>(0)).ok()))
+    }
+
     /// A trial job's spec, None for a live job.
     pub(crate) async fn trial_of(&self, id: &str) -> Res<Option<Value>> {
         let c = self.db().conn().await?;

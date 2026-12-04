@@ -788,6 +788,7 @@ agent's token stops working.
 | `agent` | with the service key: whose run it is |
 | `policy` | with the service key: a policy for this run instead of the agent's |
 | `act_as` | `{"user_token": "<a signed-in person's access token>"}`: the run's changes merge only if that person could make them under row-level security. See [Acting as a person](#acting-as-a-person) for what this does and doesn't cover |
+| `tenant` | with the service key: `{"column": "user_id", "value": "..."}`. In its world the run reads and changes only rows whose `column` holds `value`, in every table that has that column (tables without it read whole). [Chat](chat.md) holds each turn to its person this way |
 
 Answers 201 with the run: `id`, `status`, `agent`, `intent`, `world`, `token` (`fbr_`, shown once) and
 `database_url`.
@@ -837,7 +838,8 @@ What is **not** enforced:
 
 - **Reads inside the world.** In its world the run reads as its own engine agent, not as the person: every row is
   visible (`current_user` is the run's id and the person's settings are unset there). Don't use `act_as` to keep
-  data from an agent; give the agent only the tables it may read, or a policy with `tables`.
+  data from an agent; give the agent only the tables it may read, a policy with `tables`, or a `tenant` (which does
+  filter the world's rows).
 - **Writes inside the world.** The run can change any row in its own world; only the merge is judged. Its
   `/changes` show those rows, so a review can show a change that will be refused when merged.
 
@@ -901,6 +903,7 @@ triggers:
 limits: { max_steps: 8, max_cost_usd: 0.50, timeout_s: 300, max_tokens: 4096 }
 temperature: 0.2
 output: { schema: ./triage.schema.json }
+# chat: { owner_column: user_id }  # people may chat with it (see Chat); not with output
 ---
 You triage new insurance claims. ...
 ```
@@ -938,6 +941,9 @@ without a tool call.
 
 Its SQL runs as a database role of its own, `fbagent_<name>_<hash>`, granted SELECT on its `read` tables and INSERT,
 UPDATE, DELETE on its `write` tables (write tables are readable too), so any other table is "permission denied".
+Row-level security is for people, not for this role: in chronos mode Forkbase adds a policy for the role alone on
+each of its tables (`fbagent_<hash>_r` or `_w`), so it reads them whole as in postgres mode. To hold it to one
+person's rows, use [chat](chat.md) (a run's `tenant`).
 Each call is one statement that starts with a word its tool allows; a second statement, `SET`, `RESET`, `NOTIFY`,
 `COPY` and the like are refused before they run. A tool's error goes back to the model to work around; three in a
 row stop the run.
@@ -955,6 +961,9 @@ fails the run). These end the job without another attempt.
 `additionalProperties`, `items`, `minimum`/`maximum`, lengths, `anyOf`), the answer is read as JSON (a ```` ```json
 ```` fence is fine), checked, and asked for once more if it doesn't fit; it is the job's result. Without one, the
 result is the answer's text.
+
+**Chat.** With `chat:`, your app's people can talk to it in threads, each turn run as the person and held to their
+rows: see [Chat](chat.md).
 
 ## Policies as code
 
@@ -1106,6 +1115,140 @@ Three channels Forkbase performs itself, with a [connection](gateway.md) that ke
   held for a person, who Forkbase never stands in for.
 - Merges can be undone for `agents.undo_window` (`"7 days"`).
 - Table triggers and realtime don't see merged rows: react to `run.merged` events instead.
+
+
+---
+<!-- docs/chat.md -->
+
+# Chat
+
+Let the people who use your app talk to a [declared agent](agents.md#declared-agents). Each person has their own
+threads; each message they send is one turn of the agent, run **as that person** and **held to their rows**. What the
+agent changes goes through the agent's merge policy like any run, so a turn that deletes or changes too much waits for
+a reviewer, and the person's reply says so.
+
+## Make an agent you can chat with
+
+Add `chat:` to the agent's file:
+
+```markdown
+---
+name: notes_helper
+model: claude-haiku-5-5
+tools:
+  - sql: { read: [notes, tags], write: [notes] }
+chat:
+  owner_column: user_id     # the column holding a row's owner (default user_id)
+  history: 20               # earlier messages each turn sends the model (default 20, at most 200)
+---
+You help a person keep their notes tidy. ...
+```
+
+`chat: true` takes both defaults. An agent people chat with answers in text, so `chat:` and `output.schema` can't
+be used together. Deploy it as any declared agent (`forkbase deploy notes_helper.md`).
+
+## What a turn may see and do
+
+Each turn is a job of the agent's, in a run of its own:
+
+- **Held to the person's rows.** In its world the run reads and changes only rows whose `owner_column` holds the
+  person's user id, in every table that has that column. A table without the column reads whole, so give the agent
+  only tables that are either owned (have the column) or shared on purpose (a price list, tags).
+- **Judged as the person.** The run acts as the person (role `authenticated`, their claims, so `auth.uid()` is
+  theirs): its merge holds only if they could make those writes under your row-level security and grants. See
+  [Acting as a person](agents.md#acting-as-a-person).
+- **Under the agent's policy.** The run belongs to the agent's identity; its policy decides what merges at once and
+  what is held for review.
+- **Their token is never kept.** The run keeps the claims the request carried (or, with the service key, the
+  `user_id` given), not the access token.
+
+The model reads the thread so far: the person's messages and the agent's replies that stood (`done` or `held`), the
+last `history` of them.
+
+## The API: `/chat/v1`
+
+Every call is either **a person** (their access token as `Authorization: Bearer`, with the anon key as `apikey`) or
+**your server speaking for one** (the service key, with `user_id`: in the body, or `?user_id=` on GET and DELETE).
+A person can't pass another's `user_id`. The anon key alone is refused.
+
+| Method | Path | |
+|---|---|---|
+| POST | `/threads` | `{agent, title?}`: a new thread (201). 400 if the agent has no `chat:` |
+| GET | `/threads?agent=` | the person's threads, latest first |
+| GET | `/threads/{id}` | the thread and its `messages` |
+| DELETE | `/threads/{id}` | the thread and its messages (204); its runs and jobs stay, as history |
+| POST | `/threads/{id}/messages` | `{content}`: sends a message (see below) |
+| GET | `/threads/{id}/messages/{reply}/stream` | a reply's turn as a stream again (after a dropped connection) |
+
+Another person's thread answers 404. A thread whose last reply is still `working` refuses a new message (409
+`busy`).
+
+### Sending a message
+
+Without streaming, `POST /threads/{id}/messages` answers 202 with `{message, reply}`: the person's message, and the
+agent's reply, `working`. Read the reply from the thread later, or listen on realtime (below).
+
+With `Accept: text/event-stream` (or `?stream=true`), the same call answers with the turn as server-sent events:
+
+| Event | Data |
+|---|---|
+| `message` | `{message, reply}`, first |
+| `text` | `{step, text}`: what the model said at a step (a step's whole text, not token by token) |
+| `tool` | `{step, name, is_error}`: a tool it called |
+| `done` | the reply as the turn left it, last |
+| `error` | `{message}`, if the stream can't go on |
+
+A stream follows a turn for up to 10 minutes, then sends `done` with the reply as it is then.
+
+### A reply's status
+
+| Status | |
+|---|---|
+| `working` | its job runs |
+| `done` | it answered, and its changes merged (or it changed nothing) |
+| `held` | it answered; its changes wait for a reviewer (`run_id` is the held run). Turns `done`, `rejected` or `expired` once decided |
+| `rejected` | a reviewer rejected its changes |
+| `expired` | its run ended undecided |
+| `failed` | its job failed, or its changes conflicted (`error` says why) |
+
+Each change of a reply's status is broadcast on the realtime topic `thread:<thread id>`, event `message`, with
+`{id, thread_id, status}` only (never the text): read the thread to get the rest.
+
+```js
+supabase.channel(`thread:${threadId}`).on("broadcast", { event: "message" }, () => reload()).subscribe();
+```
+
+## From the SDKs
+
+```ts
+import { createClient } from "@chronosdb/forkbase";
+
+// in the browser, as the signed-in person
+const fb = createClient(url, anonKey);
+const t = await fb.chat.createThread("notes_helper", { token: session.access_token });
+const reply = await fb.chat.send(t.id, "Archive my notes from last year", {
+  token: session.access_token,
+  onEvent: (name, data) => name === "text" && show(data.text),
+});
+// reply.status: "done", "held", "failed", ...
+
+// on your server, for one of your people
+const server = createClient(url, serviceKey);
+await server.chat.send(threadId, "What changed today?", { userId });
+```
+
+```python
+fb = create_client(url, service_key)
+t = fb.chat.create_thread("notes_helper", user_id=user_id)
+reply = fb.chat.send(t["id"], "What changed today?", user_id=user_id, on_event=lambda n, d: print(n, d))
+```
+
+`threads`, `thread`, `deleteThread` (`delete_thread`) take the same `token` or `userId` (`user_id`).
+
+## In the dashboard
+
+**Agents ▸ Chat** talks to an agent as one of your people (by their user id), through the service key: a way to try
+an agent before your app does.
 
 
 ---
@@ -2176,6 +2319,17 @@ see [Acting as a person](agents.md#acting-as-a-person)).
 | `cancel(id)`, `retry(id)` | |
 | `schedule(fn, cron, payload?)` | |
 
+### `fb.chat`
+
+Threads with a declared agent that has `chat:` ([Chat](chat.md)). Each method takes `{ token }` (a person's access
+token; make the client with the anon key) or `{ userId }` (with the service key).
+
+| Method | |
+|---|---|
+| `createThread(agent, { title?, token?, userId? })` | |
+| `threads({ agent?, ... })`, `thread(id, who)`, `deleteThread(id, who)` | |
+| `send(threadId, content, { onEvent?, token?, userId? })` | `{message, reply}` at once; with `onEvent(name, data)` the turn streams and it resolves with the reply |
+
 ### Everything else
 
 `fb.request(method, path, body?)` calls any route. `await fb.supabase()` returns a supabase-js client for the same
@@ -2214,7 +2368,8 @@ print(scope.outcome)   # {"status": "merged" | "held" | "conflict", ...}; an exc
 The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, meta=, act_as=, policy=)`,
 `with_run`, `get`, `list_runs`, `create`, `list`, `approve`, `reject`, `undo(run_id, skip_changed=False)`;
 `fb.jobs.deploy(**fn)`, `functions`, `invoke(name, payload, delay_s=, run_at=, idempotency_key=, wait=)`, `get`,
-`list`, `cancel`, `retry`, `schedule`; `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
+`list`, `cancel`, `retry`, `schedule`; `fb.chat.create_thread(agent, title=, token=, user_id=)`, `threads`,
+`thread`, `delete_thread`, `send(thread_id, content, token=, user_id=, on_event=)`; `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
 `ForkbaseError` (`status`, `code`, `body`).
 
 Inside a job: `from forkbase import step, sleep, sql, context`.
@@ -2267,6 +2422,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Agents, Runs** | every run and its outcome |
 | **Agents, Evals** | eval suites kept on the server: run one against the deployed code or a version, watch its cases, see what failed and its trials; compare two runs case by case (now failing, now passing, a different outcome, cost and time) |
 | **Agents, Tools** | upstream MCP servers and their tools: sync, review a tool's definition, approve it as read or write, give tools to agents |
+| **Agents, Chat** | talk to a declared agent with `chat:` as one of your people (by user id): threads, each turn streamed, held replies marked |
 | **Agents, Worlds** | open worlds; undo a merged run |
 | **Agents, Agents / Webhooks** | agents and their tokens, webhook endpoints |
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
@@ -2827,6 +2983,17 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | PATCH, DELETE | `/triggers/{id}` | S |
 | GET | `/self` | J |
 | GET, PUT | `/self/steps/{name}` | J |
+
+## `/chat/v1`
+
+A person's token (**U**, with the anon key), or the service key with `user_id`. See [Chat](chat.md).
+
+| Method | Path | Key |
+|---|---|---|
+| POST, GET | `/threads` (`?agent=`) | U, S |
+| GET, DELETE | `/threads/{id}` | U, S |
+| POST | `/threads/{id}/messages` (SSE with `Accept: text/event-stream`) | U, S |
+| GET | `/threads/{id}/messages/{reply}/stream` | U, S |
 
 ## MCP and OAuth
 
@@ -3600,6 +3767,7 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Live table changes, broadcast | [references/realtime.md](references/realtime.md) |
 | Buckets, files, signed URLs, storage policies, S3 | [references/storage.md](references/storage.md) |
 | Agents, runs, propose outcomes, policy rules, approvals, webhooks, events, undo | [references/agents.md](references/agents.md) |
+| Chat with a declared agent: threads, SSE turns, per-person rows | [references/chat.md](references/chat.md) |
 | Functions, jobs, retries, steps, sleep, schedules, triggers, agent functions | [references/jobs.md](references/jobs.md) |
 | MCP server, its tools, OAuth 2.1, connecting clients | [references/mcp.md](references/mcp.md) |
 | `forkbase` SDK (TS, Python), supabase-js | [references/sdks.md](references/sdks.md) |

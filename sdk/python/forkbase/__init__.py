@@ -3,6 +3,8 @@
 - ``create_client(url, key)``: agents' runs (each a world of its own; propose; review) and jobs. The key is the
   service_role key (servers only) or an agent's ``fba_`` token. Tables, auth, storage and realtime speak Supabase's
   APIs: ``client.supabase()`` gives a supabase-py client for them (``pip install supabase``).
+- ``client.chat``: threads with a declared agent, as a person (their access token, with the anon key) or for one
+  (``user_id=``, with the service key).
 - Inside a job (a function Forkbase runs), ``step``, ``sleep``, ``sql`` and ``context`` are the job's own helpers.
 """
 import json, os, time, urllib.error, urllib.parse, urllib.request
@@ -210,17 +212,96 @@ class Jobs:
         return self._c._do("POST", "/jobs/v1/schedules", {"function": function, "cron": cron, "payload": payload})
 
 
+class Chat:
+    """Threads with a declared agent whose file says ``chat:``. Each call is as a person (``token=``: their access
+    token, with the client's anon key) or for one (``user_id=``, with the service key)."""
+
+    def __init__(self, c):
+        self._c = c
+
+    def _call(self, method, path, body=None, token=None, user_id=None, stream=False):
+        h = {"apikey": self._c.key, "authorization": f"Bearer {token or self._c.key}", **self._c._headers}
+        if user_id and method in ("GET", "DELETE"):
+            path += ("&" if "?" in path else "?") + f"user_id={_q(user_id)}"
+        if user_id and isinstance(body, dict):
+            body = {**body, "user_id": user_id}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["content-type"] = "application/json"
+        if stream:
+            h["accept"] = "text/event-stream"
+        req = urllib.request.Request(self._c.url + path, data=data, method=method, headers=h)
+        try:
+            r = urllib.request.urlopen(req, timeout=660 if stream else 120)
+        except urllib.error.HTTPError as e:
+            text = e.read().decode()
+            try:
+                v = json.loads(text) if text else None
+            except ValueError:
+                v = text
+            raise _fail(method, path, e.code, v) from None
+        if stream:
+            return r
+        with r:
+            text = r.read().decode()
+        return json.loads(text) if text else None
+
+    def create_thread(self, agent, title=None, token=None, user_id=None):
+        return self._call("POST", "/chat/v1/threads", {"agent": agent, "title": title}, token, user_id)
+
+    def threads(self, agent=None, token=None, user_id=None):
+        return self._call("GET", "/chat/v1/threads" + (f"?agent={_q(agent)}" if agent else ""), None, token, user_id)
+
+    def thread(self, thread_id, token=None, user_id=None):
+        """A thread with its messages."""
+        return self._call("GET", f"/chat/v1/threads/{_q(thread_id)}", None, token, user_id)
+
+    def delete_thread(self, thread_id, token=None, user_id=None):
+        return self._call("DELETE", f"/chat/v1/threads/{_q(thread_id)}", None, token, user_id)
+
+    def send(self, thread_id, content, token=None, user_id=None, on_event=None):
+        """Sends a message. Without ``on_event``: ``{message, reply}`` at once (the reply is ``working``; read it from
+        the thread). With ``on_event(name, data)``: the turn streams (``message``, ``text``, ``tool``, ``done``) and
+        this returns the reply as ``done`` gave it."""
+        path = f"/chat/v1/threads/{_q(thread_id)}/messages"
+        if on_event is None:
+            return self._call("POST", path, {"content": content}, token, user_id)
+        last = None
+        with self._call("POST", path, {"content": content}, token, user_id, stream=True) as r:
+            name, data = "message", ""
+            for raw in r:
+                line = raw.decode().rstrip("\r\n")
+                if line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data += line[5:].lstrip()
+                elif line == "" and data:
+                    try:
+                        v = json.loads(data)
+                    except ValueError:
+                        v = data
+                    on_event(name, v)
+                    if name == "done":
+                        last = v
+                    if name == "error":
+                        raise ForkbaseError(500, "stream", v.get("message") if isinstance(v, dict) else str(v), v)
+                    name, data = "message", ""
+        return last
+
+
 class Client:
     def __init__(self, url, key, headers=None):
         if not url:
             raise ValueError("create_client: the server's URL")
         if not key:
-            raise ValueError("create_client: a key (service_role, or an agent's fba_ token)")
+            raise ValueError("create_client: a key (service_role, an agent's fba_ token, or anon for chat)")
         self.url = str(url).rstrip("/")
         self.key = key
         self._headers = headers or {}
         self.agents = Agents(self)
         self.jobs = Jobs(self)
+        self.chat = Chat(self)
 
     def _raw(self, method, path, body=None, token=None, timeout=120):
         return _request(self.url, token or self.key, method, path, body, self._headers, timeout)

@@ -4,6 +4,8 @@
 // - `createClient(url, key)`: agents' runs (each a world of its own; propose; review) and jobs. The key is the
 //   service_role key (servers only) or an agent's `fba_` token. Tables, auth, storage and realtime speak Supabase's
 //   APIs: `client.supabase()` gives a supabase-js client for them (install `@supabase/supabase-js`).
+// - `client.chat`: threads with a declared agent, as a person (their access token, with the anon key) or for one
+//   (`userId`, with the service key).
 // - Inside a job (a function Forkbase runs), `step`, `sleep`, `sql` and `context` are the job's own helpers.
 
 export class ForkbaseError extends Error {
@@ -183,16 +185,100 @@ class Jobs {
   }
 }
 
+class Chat {
+  constructor(c) {
+    this._c = c;
+  }
+  // as a person (`token`: their access token, with the client's anon key) or for one (`userId`, with the service key)
+  async _call(method, path, body, who = {}, accept) {
+    const { token, userId } = who;
+    const headers = { apikey: this._c.key, authorization: `Bearer ${token || this._c.key}`, ...this._c._headers };
+    if (accept) headers.accept = accept;
+    let p = path;
+    if (userId && method === "GET") p += `${p.includes("?") ? "&" : "?"}user_id=${enc(userId)}`;
+    if (userId && method === "DELETE") p += `${p.includes("?") ? "&" : "?"}user_id=${enc(userId)}`;
+    if (userId && body && typeof body === "object") body = { ...body, user_id: userId };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const res = await this._c._fetch(this._c.url + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (accept && res.ok) return res;
+    const text = await res.text();
+    let data = text;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {}
+    if (!res.ok) throw fail(method, p, { status: res.status, data });
+    return data;
+  }
+  /** Starts a thread with a declared agent whose file says `chat:`. */
+  createThread(agent, { title, ...who } = {}) {
+    return this._call("POST", "/chat/v1/threads", { agent, title }, who);
+  }
+  threads({ agent, ...who } = {}) {
+    return this._call("GET", `/chat/v1/threads${agent ? `?agent=${enc(agent)}` : ""}`, undefined, who);
+  }
+  /** A thread with its messages. */
+  thread(id, who = {}) {
+    return this._call("GET", `/chat/v1/threads/${enc(id)}`, undefined, who);
+  }
+  deleteThread(id, who = {}) {
+    return this._call("DELETE", `/chat/v1/threads/${enc(id)}`, undefined, who);
+  }
+  /**
+   * Sends a message. Without `onEvent`: `{ message, reply }` at once (the reply is `working`; read it from the thread).
+   * With `onEvent(name, data)`: the turn streams (`message`, `text`, `tool`, `done`) and this resolves with the reply
+   * as `done` gave it (`done`, `held`, `failed`, ...).
+   */
+  async send(threadId, content, { onEvent, ...who } = {}) {
+    const path = `/chat/v1/threads/${enc(threadId)}/messages`;
+    if (!onEvent) return this._call("POST", path, { content }, who);
+    const res = await this._call("POST", path, { content }, who, "text/event-stream");
+    return readEvents(res, onEvent);
+  }
+}
+
+/** Reads an SSE body, calling `onEvent(name, data)`; resolves with the `done` event's data. */
+async function readEvents(res, onEvent) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  let last = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      let name = "message";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) name = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trimStart();
+      }
+      if (!data) continue;
+      let v = data;
+      try {
+        v = JSON.parse(data);
+      } catch {}
+      onEvent(name, v);
+      if (name === "done") last = v;
+      if (name === "error") throw new ForkbaseError(500, "stream", v && v.message ? v.message : String(v), v);
+    }
+    if (done) return last;
+  }
+}
+
 export class ForkbaseClient {
   constructor(url, key, { fetch: fetchImpl, headers } = {}) {
     if (!url) throw new Error("createClient: the server's URL");
-    if (!key) throw new Error("createClient: a key (service_role, or an agent's fba_ token)");
+    if (!key) throw new Error("createClient: a key (service_role, an agent's fba_ token, or anon for chat)");
     this.url = String(url).replace(/\/+$/, "");
     this.key = key;
     this._fetch = fetchImpl || globalThis.fetch.bind(globalThis);
     this._headers = headers || {};
     this.agents = new Agents(this);
     this.jobs = new Jobs(this);
+    this.chat = new Chat(this);
   }
   _raw(method, path, body, token) {
     return request(this.url, token || this.key, method, path, body, this._fetch, this._headers);

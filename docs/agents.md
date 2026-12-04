@@ -43,6 +43,7 @@ agent's token stops working.
 | `agent` | with the service key: whose run it is |
 | `policy` | with the service key: a policy for this run instead of the agent's |
 | `act_as` | `{"user_token": "<a signed-in person's access token>"}`: the run's changes merge only if that person could make them under row-level security. See [Acting as a person](#acting-as-a-person) for what this does and doesn't cover |
+| `tenant` | with the service key: `{"column": "user_id", "value": "..."}`. In its world the run reads and changes only rows whose `column` holds `value`, in every table that has that column (tables without it read whole). [Chat](chat.md) holds each turn to its person this way |
 
 Answers 201 with the run: `id`, `status`, `agent`, `intent`, `world`, `token` (`fbr_`, shown once) and
 `database_url`.
@@ -92,7 +93,8 @@ What is **not** enforced:
 
 - **Reads inside the world.** In its world the run reads as its own engine agent, not as the person: every row is
   visible (`current_user` is the run's id and the person's settings are unset there). Don't use `act_as` to keep
-  data from an agent; give the agent only the tables it may read, or a policy with `tables`.
+  data from an agent; give the agent only the tables it may read, a policy with `tables`, or a `tenant` (which does
+  filter the world's rows).
 - **Writes inside the world.** The run can change any row in its own world; only the merge is judged. Its
   `/changes` show those rows, so a review can show a change that will be refused when merged.
 
@@ -156,6 +158,7 @@ triggers:
 limits: { max_steps: 8, max_cost_usd: 0.50, timeout_s: 300, max_tokens: 4096 }
 temperature: 0.2
 output: { schema: ./triage.schema.json }
+# chat: { owner_column: user_id }  # people may chat with it (see Chat); not with output
 ---
 You triage new insurance claims. ...
 ```
@@ -193,6 +196,9 @@ without a tool call.
 
 Its SQL runs as a database role of its own, `fbagent_<name>_<hash>`, granted SELECT on its `read` tables and INSERT,
 UPDATE, DELETE on its `write` tables (write tables are readable too), so any other table is "permission denied".
+Row-level security is for people, not for this role: in chronos mode Forkbase adds a policy for the role alone on
+each of its tables (`fbagent_<hash>_r` or `_w`), so it reads them whole as in postgres mode. To hold it to one
+person's rows, use [chat](chat.md) (a run's `tenant`).
 Each call is one statement that starts with a word its tool allows; a second statement, `SET`, `RESET`, `NOTIFY`,
 `COPY` and the like are refused before they run. A tool's error goes back to the model to work around; three in a
 row stop the run.
@@ -210,6 +216,9 @@ fails the run). These end the job without another attempt.
 `additionalProperties`, `items`, `minimum`/`maximum`, lengths, `anyOf`), the answer is read as JSON (a ```` ```json
 ```` fence is fine), checked, and asked for once more if it doesn't fit; it is the job's result. Without one, the
 result is the answer's text.
+
+**Chat.** With `chat:`, your app's people can talk to it in threads, each turn run as the person and held to their
+rows: see [Chat](chat.md).
 
 ## Policies as code
 

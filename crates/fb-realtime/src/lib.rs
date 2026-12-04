@@ -267,6 +267,12 @@ impl Realtime {
         self.inner.shouts.subscribe()
     }
 
+    /// Sends a broadcast from the server to every client joined to `topic` (as `supabase.channel(topic)` names it):
+    /// `{"type": "broadcast", "event": event, "payload": payload}`. Only to this server's clients.
+    pub fn broadcast(&self, topic: &str, event: &str, payload: Value) {
+        self.shout(Shout { from: 0, topic: format!("realtime:{topic}"), payload: json!({ "type": "broadcast", "event": event, "payload": payload }) });
+    }
+
     pub(crate) fn shout(&self, s: Shout) {
         self.note(json!({ "at": now_ms(), "kind": "broadcast", "topic": s.topic, "event": s.payload["event"],
                           "bytes": s.payload.to_string().len() }));

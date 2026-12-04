@@ -28,6 +28,7 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Live table changes, broadcast | [references/realtime.md](references/realtime.md) |
 | Buckets, files, signed URLs, storage policies, S3 | [references/storage.md](references/storage.md) |
 | Agents, runs, propose outcomes, policy rules, approvals, webhooks, events, undo | [references/agents.md](references/agents.md) |
+| Chat with a declared agent: threads, SSE turns, per-person rows | [references/chat.md](references/chat.md) |
 | Functions, jobs, retries, steps, sleep, schedules, triggers, agent functions | [references/jobs.md](references/jobs.md) |
 | MCP server, its tools, OAuth 2.1, connecting clients | [references/mcp.md](references/mcp.md) |
 | `forkbase` SDK (TS, Python), supabase-js | [references/sdks.md](references/sdks.md) |

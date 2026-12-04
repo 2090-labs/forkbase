@@ -88,11 +88,53 @@ export interface Jobs {
   schedule(fn: string, cron: string, payload?: unknown): Promise<any>;
 }
 
+/** Whom a chat call is for: a person's access token (with the anon key), or their id (with the service key). */
+export interface ChatWho {
+  token?: string;
+  userId?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  thread_id: string;
+  seq: number;
+  role: "user" | "assistant";
+  content: string;
+  /** An assistant message's: working, done, held (its changes wait for review), rejected, failed, expired. */
+  status: string;
+  job_id: string | null;
+  run_id: string | null;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ChatThread {
+  id: string;
+  agent: string;
+  user_id: string;
+  title: string | null;
+  created_at: number;
+  updated_at: number;
+  messages?: ChatMessage[];
+}
+
+export interface Chat {
+  createThread(agent: string, opts?: ChatWho & { title?: string }): Promise<ChatThread>;
+  threads(opts?: ChatWho & { agent?: string }): Promise<{ threads: ChatThread[] }>;
+  thread(id: string, who?: ChatWho): Promise<ChatThread>;
+  deleteThread(id: string, who?: ChatWho): Promise<null>;
+  /** Without `onEvent`, `{message, reply}` at once; with it, the turn streams and this resolves with the reply. */
+  send(threadId: string, content: string, opts?: ChatWho): Promise<{ message: ChatMessage; reply: ChatMessage }>;
+  send(threadId: string, content: string, opts: ChatWho & { onEvent: (name: "message" | "text" | "tool" | "done" | "error", data: any) => void }): Promise<ChatMessage>;
+}
+
 export class ForkbaseClient {
   url: string;
   key: string;
   agents: Agents;
   jobs: Jobs;
+  chat: Chat;
   constructor(url: string, key: string, options?: ClientOptions);
   request(method: string, path: string, body?: unknown): Promise<any>;
   /** A supabase-js client for tables, auth, storage and realtime (needs `@supabase/supabase-js`). */
