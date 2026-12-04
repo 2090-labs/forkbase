@@ -93,8 +93,8 @@ export function RowsView({ changes }: { changes: Change[] }) {
       </label>
       {byTable.map(([t, cs]) => {
         const all = [...new Set(cs.flatMap((c) => Object.keys(c.after ?? c.before ?? {})))];
-        // inserts and deletes change every column; updates only theirs. The first column (usually the key) stays.
-        const touched = new Set(all.slice(0, 1));
+        // inserts and deletes change every column; updates only theirs. The row's key has its own column.
+        const touched = new Set<string>();
         for (const c of cs) {
           if (opOf(c) !== "chg") all.forEach((k) => touched.add(k));
           else for (const k of all) if (cell(c.before?.[k]) !== cell(c.after?.[k])) touched.add(k);
@@ -114,6 +114,7 @@ export function RowsView({ changes }: { changes: Change[] }) {
                 <thead>
                   <tr>
                     <th className="op"><span className="sr">Change</span></th>
+                    <th className="dv-key">Row</th>
                     {cols.map((c) => <th key={c}>{c}</th>)}
                   </tr>
                 </thead>
@@ -125,14 +126,15 @@ export function RowsView({ changes }: { changes: Change[] }) {
                     return (
                       <tr key={c.key} className={op === "del" ? "del" : op === "chg" ? "chg" : "add"}>
                         <td className={`op d-${op}`} title={word}>{sign}<span className="sr">{word}</span></td>
+                        <td className="dv-key mono">{c.key.slice(c.key.indexOf("/") + 1)}</td>
                         {cols.map((k) => {
                           const b = c.before?.[k];
                           const a = c.after?.[k];
                           const changed = op === "chg" && cell(b) !== cell(a);
                           if (changed)
                             return (
-                              <td key={k} className="hl">
-                                <span className="was">{cell(b)}</span> <span className="now">{cell(a)}</span>
+                              <td key={k} className="dv-chg" title={`${cell(b)} → ${cell(a)}`}>
+                                <span className="was">{cell(b)}</span><span className="now">{cell(a)}</span>
                               </td>
                             );
                           const v = op === "del" ? b : a;

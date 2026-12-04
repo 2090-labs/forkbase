@@ -6,13 +6,13 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
-import { agentColor, AgentName, AgentsOff, Delta, reasons, ruleOf, RunPanel, RunSheet, sumOf, Summary, useAgents } from "@/components/run";
-import { Btn, Empty, Failed, Icon, LoadingRows, Pill, SearchField, StatusPill, Tabs, Num, useConfirm, useToast } from "@/components/ui";
+import { AgentName, AgentsOff, Delta, reasons, ruleOf, RunPanel, RunSheet, sumOf, Summary, useAgents } from "@/components/run";
+import { Btn, Empty, Failed, Icon, Pill, SearchField, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
+import { ConsoleHead, Fact, pct } from "@/components/console";
+import { Age, median, span } from "@/components/agents-core-kit";
 import { downloadCsv, eachOf, Left, SelBar, SelBox, useSelection } from "@/components/agents-adv";
-import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, pct, Spark } from "@/components/console";
-import { Age, countBy, Find, median, perDay, span, useSlashFind, waitBuckets } from "@/components/agents-core-kit";
 import { api, Run } from "@/lib/api";
-import { useApi, useQuery } from "@/lib/hooks";
+import { useApi, useKey, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
 type Tab = "held" | "merged" | "rejected" | "undone";
@@ -24,7 +24,7 @@ function ruleKey(r: Run) {
 }
 
 /** Wide enough to review a run beside the list, not in a sheet over it. */
-function useWide(px = 1180) {
+function useWide(px = 1100) {
   const [wide, setWide] = useState(false);
   useEffect(() => {
     const m = window.matchMedia(`(min-width: ${px}px)`);
@@ -36,75 +36,92 @@ function useWide(px = 1180) {
   return wide;
 }
 
+/**
+ * An inbox: held runs on the left, oldest first; the one picked opens on the right with its rows, SQL and ledger, and
+ * Approve or Reject pinned under it. Deciding moves on to the next held run.
+ */
 export default function Approvals() {
   const { project, reload: reloadProject } = useProject();
   const agents = useAgents();
   // held runs on their own (the server filters), so newer runs can never push one out of the inbox
   const heldRuns = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?status=held&limit=500" : null, 10000);
   const recent = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?limit=500" : null, 15000);
-  const runs = {
-    data: heldRuns.data && recent.data ? true : undefined,
-    error: heldRuns.error ?? recent.error,
-    reload: () => Promise.all([heldRuns.reload(), recent.reload()]),
+  const loaded = !!(heldRuns.data && recent.data);
+  const reload = () => {
+    void heldRuns.reload();
+    void recent.reload();
+    void reloadProject();
   };
   const [q, setQ] = useQuery();
-  const [tab, setTab] = useState<Tab>("held");
-  const [find, setFind] = useState("");
-  const [sums, setSums] = useState<Record<string, Summary>>({});
+  const tab = ((q.get("tab") as Tab) || "held") as Tab;
   const ruleQ = q.get("rule");
   const agentQ = q.get("agent");
+  const [find, setFind] = useState("");
+  const [sums, setSums] = useState<Record<string, Summary>>({});
+  const [why, setWhy] = useState("");
+  const [closed, setClosed] = useState(false);
   const confirm = useConfirm();
   const toast = useToast();
-  const [why, setWhy] = useState("");
-  useSlashFind();
-  const all = useMemo(
-    () => [...(heldRuns.data?.runs ?? []), ...(recent.data?.runs ?? []).filter((r) => r.status !== "held")],
-    [heldRuns.data, recent.data],
-  );
+  const wide = useWide();
+  useKey("/", (e) => {
+    const el = document.querySelector<HTMLInputElement>(".apv-find input");
+    if (el) {
+      e.preventDefault();
+      el.focus();
+    }
+  });
+
+  const all = useMemo(() => [...(heldRuns.data?.runs ?? []), ...(recent.data?.runs ?? []).filter((r) => r.status !== "held")], [heldRuns.data, recent.data]);
+  const agentOf = (r: Run) => agents.get(r.agent_id ?? "")?.name ?? "service";
   const count = (s: string) => all.filter((r) => r.status === s).length;
+  const held = useMemo(() => all.filter((r) => r.status === "held"), [all]);
   const list = useMemo(() => {
     const f = find.trim().toLowerCase();
     return all
       .filter((r) => r.status === tab)
       .filter((r) => !ruleQ || ruleKey(r) === ruleQ)
-      .filter((r) => !agentQ || (agents.get(r.agent_id ?? "")?.name ?? "service") === agentQ)
-      .filter((r) => !f || r.id.includes(f) || (r.intent ?? "").toLowerCase().includes(f) || (agents.get(r.agent_id ?? "")?.name ?? "").includes(f))
+      .filter((r) => !agentQ || agentOf(r) === agentQ)
+      .filter((r) => !f || r.id.includes(f) || (r.intent ?? "").toLowerCase().includes(f) || agentOf(r).includes(f))
       .sort((a, b) => (tab === "held" ? a.updated_at - b.updated_at : b.updated_at - a.updated_at));
-  }, [all, tab, find, agents, ruleQ, agentQ]);
-  // counts of what each held run changes, for the list
+  }, [all, tab, find, agents, ruleQ, agentQ]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // what each held run changes, for its row
   useEffect(() => {
-    for (const r of all.filter((x) => x.status === "held" && !sums[x.id]).slice(0, 25)) {
+    for (const r of held.filter((x) => !sums[x.id]).slice(0, 40)) {
       api<Summary>(`/agents/v1/runs/${r.id}/changes?view=summary`).then((s) => setSums((m) => ({ ...m, [r.id]: s })), () => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [all]);
-  const wide = useWide();
-  // wide: the oldest held run opens beside the list, until the reviewer closes it
-  const [closed, setClosed] = useState(false);
-  const ids = useMemo(() => (tab === "held" ? list.map((r) => r.id) : []), [list, tab]);
-  const pick = useSelection(ids);
-  // while rows are picked for a bulk decision, the single-run review steps aside
-  const open = pick.sel.size ? null : q.get("id") ?? (wide && !closed && tab === "held" && list.length ? list[0].id : null);
+  }, [held]);
+
+  const pick = useSelection(useMemo(() => (tab === "held" ? list.map((r) => r.id) : []), [list, tab]));
+  // the run under review: the one asked for, else (wide, held tab) the oldest held; none while rows are picked in bulk
+  const asked = q.get("id");
+  const open = pick.sel.size ? null : asked && all.some((r) => r.id === asked) ? asked : wide && tab === "held" && !closed ? list[0]?.id ?? null : asked;
   const idx = list.findIndex((r) => r.id === open);
-  const held = useMemo(() => all.filter((r) => r.status === "held"), [all]);
+  const go = (id: string | undefined) => id && setQ({ id }, false);
+
   const oldest = held.reduce((m, r) => Math.min(m, r.updated_at), Infinity);
+  const medWait = median(held.map((r) => Date.now() - r.updated_at));
   const merged = all.filter((r) => r.status === "merged" || r.status === "undone");
   const byPolicy = merged.filter((r) => (r.outcome?.by ?? r.decided_by) === "policy").length;
-  const decided = all.filter((r) => r.status === "merged" || r.status === "undone" || r.status === "rejected");
-  const byPerson = decided.filter((r) => {
-    const by = r.outcome?.by ?? r.decided_by;
-    return by && by !== "policy" && by !== "forkbase";
-  });
-  const medWait = median(held.map((r) => Date.now() - r.updated_at));
-  const mergeDays = useMemo(() => perDay(merged.map((r) => r.updated_at)), [all]); // eslint-disable-line react-hooks/exhaustive-deps
-  const rules = useMemo(() => countBy(held, ruleKey), [held]);
+  const rules = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of held) m.set(ruleKey(r), (m.get(ruleKey(r)) ?? 0) + 1);
+    return [...m].sort((a, b) => b[1] - a[1]);
+  }, [held]);
+  const heldBy = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of held) m.set(agentOf(r), (m.get(agentOf(r)) ?? 0) + 1);
+    return [...m].sort((a, b) => b[1] - a[1]);
+  }, [held, agents]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const bulk = async (verb: "approve" | "reject") => {
     const n0 = pick.sel.size;
     const what = `${num(n0)} held ${n0 === 1 ? "run" : "runs"}`;
     const ok = await confirm(
       verb === "approve"
-        ? { title: `Merge ${what} into main?`, body: <>Each merges on its own, in the order listed. A run whose rows changed on main since it started fails and stays held.</>, ok: "Merge" }
-        : { title: `Reject ${what}?`, body: <>Nothing they changed reaches main.{why.trim() ? <> The reason sent: {why.trim()}</> : null}</>, ok: "Reject", danger: true },
+        ? { title: `Merge ${what} into main?`, body: <>Each merges on its own, oldest first. A run whose rows changed on main since it started fails and stays held.</>, ok: "Merge" }
+        : { title: `Reject ${what}?`, body: <>Nothing they changed reaches main.{why.trim() ? <> Reason sent: {why.trim()}</> : null}</>, ok: "Reject", danger: true },
     );
     if (!ok) return;
     const order = list.filter((r) => pick.has(r.id)).map((r) => r.id);
@@ -114,16 +131,14 @@ export default function Approvals() {
     else toast.ok(`${num(n)} ${n === 1 ? "run" : "runs"} ${done}`);
     pick.clear();
     setWhy("");
-    void runs.reload();
-    void reloadProject();
+    reload();
   };
   const csv = () =>
     downloadCsv(
       `approvals-${tab}-${new Date().toISOString().slice(0, 10)}.csv`,
       ["id", "agent", "status", "rule", "intent", "changes", "decided_by", "updated"],
-      list.map((r) => [r.id, agents.get(r.agent_id ?? "")?.name ?? "service", r.status, ruleKey(r), r.intent ?? "", typeof r.outcome?.changes === "string" ? r.outcome.changes : "", r.outcome?.by ?? r.decided_by ?? "", new Date(r.updated_at).toISOString()]),
+      list.map((r) => [r.id, agentOf(r), r.status, ruleKey(r), r.intent ?? "", typeof r.outcome?.changes === "string" ? r.outcome.changes : "", r.outcome?.by ?? r.decided_by ?? "", new Date(r.updated_at).toISOString()]),
     );
-  const heldBy = useMemo(() => countBy(held, (r) => agents.get(r.agent_id ?? "")?.name ?? "service"), [held, agents]);
 
   if (!project.agents)
     return (
@@ -132,189 +147,193 @@ export default function Approvals() {
         <div className="card"><AgentsOff /></div>
       </Frame>
     );
-  return (
-    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
-      <ConsoleHead
-        title="Approvals"
-        info={<>Nothing held has touched <code>main</code> yet.</>}
-        facts={
-          runs.data ? (
-            <>
-              <Fact label="Waiting" tone={held.length ? "warn" : "ok"}>{num(held.length)}</Fact>
-              {held.length > 0 && <Fact label="Oldest" tone={Date.now() - oldest > 86_400_000 ? "warn" : undefined}>{ago(oldest).replace(" ago", "")}</Fact>}
-            </>
-          ) : undefined
-        }
-      >
-        <Link className="btn" href="/agents/policies/">
-          <Icon name="shield" />
-          Policies
-        </Link>
-        <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void runs.reload()} />
-      </ConsoleHead>
 
-      <Failed error={runs.error} what="runs" />
-      <Kpis label="Review queue">
-        <Kpi label="Waiting" tone={held.length ? "warn" : undefined} value={runs.data ? <Num n={held.length} /> : "—"} sub={held.length ? `oldest ${ago(oldest)}` : "all caught up"} />
-        <Kpi label="Median wait" value={held.length ? span(medWait) : "—"} sub={held.length ? `across ${num(held.length)} held` : "none waiting"} />
-        <Kpi label="Merged" value={runs.data ? <Num n={count("merged")} /> : "—"} sub={merged.length ? `${pct((byPolicy / merged.length) * 100)} by policy, no person` : "none yet"} spark={<Spark values={mergeDays} color="var(--success)" />} />
-        <Kpi label="Decided by a person" value={runs.data ? <Num n={byPerson.length} /> : "—"} sub={decided.length ? `of ${num(decided.length)} decided` : "none decided"} />
-        <Kpi label="Rejected" value={runs.data ? <Num n={count("rejected")} /> : "—"} sub="main unchanged" />
-        <Kpi label="Undone" value={runs.data ? <Num n={count("undone")} /> : "—"} sub="rows restored on main" />
-      </Kpis>
+  const filters = (tab === "held" && (rules.length > 1 || heldBy.length > 1 || ruleQ || agentQ)) ? (
+    <div className="apv-chips" role="group" aria-label="Filter held runs">
+      {rules.map(([k, n]) => (
+        <button key={`r${k}`} type="button" className={`apv-chip ${ruleQ === k ? "on" : ""}`} aria-pressed={ruleQ === k} onClick={() => setQ({ rule: ruleQ === k ? null : k, id: null })}>
+          <span className="mono">{k}</span><b className="num">{num(n)}</b>
+        </button>
+      ))}
+      {heldBy.map(([k, n]) => (
+        <button key={`a${k}`} type="button" className={`apv-chip ${agentQ === k ? "on" : ""}`} aria-pressed={agentQ === k} onClick={() => setQ({ agent: agentQ === k ? null : k, id: null })}>
+          <AgentName name={k === "service" ? null : k} /><b className="num">{num(n)}</b>
+        </button>
+      ))}
+    </div>
+  ) : null;
 
-      {held.length > 0 && (
-        <div className="ov-grid3">
-          <Card title="Wait time" count={num(held.length)} flush>
-            <BarList labelWidth="10ch" rows={waitBuckets(held.map((r) => r.updated_at))} />
-          </Card>
-          <Card title="Held by rule" count={num(rules.length)} flush>
-            <BarList labelWidth="14ch" rows={rules.slice(0, 5).map(([k, n]) => ({ key: k, label: <span className="mono">{k}</span>, n, color: "var(--warning)", href: `/agents/approvals/?rule=${encodeURIComponent(k)}` }))} />
-          </Card>
-          <Card title="Held by agent" count={num(heldBy.length)} flush>
-            <BarList labelWidth="14ch" rows={heldBy.slice(0, 5).map(([k, n]) => ({ key: k, label: <AgentName name={k === "service" ? null : k} />, n, color: k === "service" ? "var(--fg-muted)" : agentColor(k), href: `/agents/approvals/?agent=${encodeURIComponent(k)}` }))} />
-          </Card>
+  const queue = (
+    <section className="apv-q" aria-label="Runs">
+      <div className="apv-qhead">
+        <Tabs
+          small
+          label="Run status"
+          value={tab}
+          onChange={(t) => {
+            pick.clear();
+            setQ({ tab: t === "held" ? null : t, id: null, rule: null, agent: null });
+          }}
+          tabs={[
+            { id: "held", label: "Held", n: loaded ? count("held") : null },
+            { id: "merged", label: "Merged", n: loaded ? count("merged") : null },
+            { id: "rejected", label: "Rejected", n: loaded ? count("rejected") : null },
+            { id: "undone", label: "Undone", n: loaded ? count("undone") : null },
+          ]}
+        />
+        <div className="apv-tools">
+          {tab === "held" && list.length > 0 && <SelBox checked={pick.all} mixed={pick.some} onChange={pick.toggleAll} label="Select every held run listed" />}
+          <span className="apv-find"><SearchField value={find} onChange={setFind} placeholder="Search intent, run, agent" label="Search runs" /></span>
+          <Btn kind="ghost" iconOnly icon="download" aria-label="Export these runs as CSV" disabled={!list.length} onClick={csv} />
+        </div>
+        {filters}
+      </div>
+      {pick.sel.size > 0 && (
+        <div className="apv-bulk">
+          <div className="apv-bulk-top">
+            <b className="num">{num(pick.sel.size)}</b> selected
+            <span className="sp" />
+            <button type="button" className="av-x" onClick={pick.clear}>Clear</button>
+          </div>
+          <input className="in" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Reason, sent with a reject" aria-label="Reason for rejecting" />
+          <div className="apv-bulk-acts">
+            <Btn kind="danger" onClick={() => void bulk("reject")}>Reject {num(pick.sel.size)}</Btn>
+            <Btn kind="primary" icon="check" onClick={() => void bulk("approve")}>Merge {num(pick.sel.size)}</Btn>
+          </div>
         </div>
       )}
-
-      <div className={wide && open ? "split-review" : undefined}>
-        <Card
-          title={tab === "held" ? "Queue" : "Decided"}
-          count={runs.data ? num(list.length) : undefined}
-          flush
-          actions={
-            <>
-              <Find>
-                <SearchField value={find} onChange={setFind} placeholder="Search run, intent, agent" label="Search runs" />
-              </Find>
-              {!(wide && open) && <Btn icon="download" disabled={!list.length} onClick={csv}>CSV</Btn>}
-            </>
-          }
-        >
-          <div className="ag-tabs">
-            <Tabs
-              small
-              label="Run status"
-              value={tab}
-              onChange={(t) => {
-                setTab(t);
-                pick.clear();
-              }}
-              tabs={[
-                { id: "held", label: "Held", n: count("held") },
-                { id: "merged", label: "Merged", n: count("merged") },
-                { id: "rejected", label: "Rejected", n: count("rejected") },
-                { id: "undone", label: "Undone", n: count("undone") },
-              ]}
-            />
-            {(ruleQ || agentQ) && (
-              <span className="av-chips">
-                {ruleQ && (
-                  <span className="hl ag-chip">
-                    <span>Rule</span>
-                    <span className="mono">{ruleQ}</span>
-                    <button type="button" className="ag-chip-x" aria-label="Show every rule" onClick={() => setQ({ rule: null })}>×</button>
-                  </span>
-                )}
-                {agentQ && (
-                  <span className="hl ag-chip">
-                    <span>Agent</span>
-                    <AgentName name={agentQ === "service" ? null : agentQ} />
-                    <button type="button" className="ag-chip-x" aria-label="Show every agent" onClick={() => setQ({ agent: null })}>×</button>
-                  </span>
-                )}
-              </span>
-            )}
-          </div>
-          <SelBar n={pick.sel.size} noun="held run" onClear={pick.clear}>
-            <input className="in av-why" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Reason, sent with a reject" aria-label="Reason for rejecting" />
-            <Btn kind="danger" onClick={() => void bulk("reject")}>Reject</Btn>
-            <Btn kind="primary" onClick={() => void bulk("approve")}>Merge</Btn>
-          </SelBar>
-          {runs.data && !list.length ? (
-            tab === "held" ? (
-              <Empty icon="check" title="No held runs">
-                When a policy holds an agent&apos;s merge it lands here, and in the <code className="mono">run.held</code> webhook.
-              </Empty>
-            ) : (
-              <Empty icon="bot" title={`No ${tab} runs`} />
-            )
+      <div className="apv-list" role="listbox" aria-label={`${tab} runs`} tabIndex={-1}>
+        {!loaded ? (
+          <div className="ag-pad stack"><div className="skel" /><div className="skel" /><div className="skel" /></div>
+        ) : !list.length ? (
+          tab === "held" ? (
+            <Empty icon="check" title={ruleQ || agentQ || find ? "No held runs match" : "All caught up"}>
+              {ruleQ || agentQ || find ? "Clear the filter or the search." : "Runs a policy holds land here."}
+            </Empty>
           ) : (
-            <div className="scroll" tabIndex={0} role="region" aria-label={`${tab} runs`}>
-              <table className="ag-table">
-                <thead>
-                  <tr>
-                    {tab === "held" && <th className="av-cbcell"><SelBox checked={pick.all} mixed={pick.some} onChange={pick.toggleAll} label="Select every held run listed" /></th>}
-                    <th>Run</th>
-                    <th>Agent</th>
-                    {tab === "held" && <th>Changes</th>}
-                    <th>{tab === "held" ? "Held by" : "Status"}</th>
-                    <th className="right">{tab === "held" ? "Waiting" : "When"}</th>
-                  </tr>
-                </thead>
-                {!runs.data ? (
-                  <LoadingRows cols={tab === "held" ? 6 : 5} />
-                ) : (
-                  <tbody className="runs">
-                    {list.map((r) => {
-                      const why = reasons(r);
-                      return (
-                        <tr key={r.id} tabIndex={0} aria-selected={open === r.id} onClick={() => setQ({ id: r.id })} onKeyDown={(e) => e.key === "Enter" && setQ({ id: r.id })}>
-                          {tab === "held" && <td className="av-cbcell"><SelBox checked={pick.has(r.id)} onChange={() => pick.toggle(r.id)} label={`Select run ${r.id}`} /></td>}
-                          <td>
-                            <div className="t ellipsis ag-intent">{r.intent || <span className="muted">No intent given</span>}</div>
-                            <div className="sub">
-                              <span className="mono">{r.id}</span>, acting as {r.act_as ?? "the agent"}
-                            </div>
-                          </td>
-                          <td><AgentName name={agents.get(r.agent_id ?? "")?.name} /></td>
-                          {tab === "held" && <td><Delta s={sumOf(sums[r.id])} /></td>}
-                          <td>{tab === "held" ? <Pill tone="held">{why.length ? ruleOf(why[0]) : r.policy ?? "policy"}</Pill> : <StatusPill status={r.status} />}</td>
-                          <td className="right muted" title={when(r.updated_at)}>
-                            {tab === "held" ? <Age t={r.updated_at} bare /> : <span className="num">{ago(r.updated_at).replace(" ago", "")}</span>}
-                            {tab === "held" && r.expires_at ? <div className="sub"><Left t={r.expires_at} /> left</div> : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                )}
-              </table>
-            </div>
-          )}
-          <div className="tfoot">
-            <span>{list.length} {list.length === 1 ? "run" : "runs"}{tab === "held" ? ", oldest first" : ""}</span>
-            <span className="sp" />
-            <span className="hide-sm"><kbd>/</kbd> search, <kbd>J</kbd> <kbd>K</kbd> next and previous</span>
-          </div>
-        </Card>
-        {wide && open && (
-          <RunPanel
-            id={open}
-            agents={agents}
-            onClose={() => {
-              setClosed(true);
-              setQ({ id: null });
-            }}
-            onChanged={() => {
-              void runs.reload();
-              void reloadProject();
-            }}
-            prev={idx > 0 ? () => setQ({ id: list[idx - 1].id }, false) : undefined}
-            next={idx >= 0 && idx < list.length - 1 ? () => setQ({ id: list[idx + 1].id }, false) : undefined}
-          />
+            <Empty icon="bot" title={`No ${tab} runs`} />
+          )
+        ) : (
+          list.map((r) => {
+            const s = sumOf(sums[r.id]);
+            const on = open === r.id;
+            return (
+              <div
+                key={r.id}
+                role="option"
+                aria-selected={on}
+                tabIndex={0}
+                className={`apv-item ${on ? "on" : ""} ${pick.has(r.id) ? "picked" : ""}`}
+                onClick={() => {
+                  setClosed(false);
+                  setQ({ id: r.id }, false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    setClosed(false);
+                    setQ({ id: r.id }, false);
+                  }
+                  if (e.key === " " && tab === "held") {
+                    e.preventDefault();
+                    pick.toggle(r.id);
+                  }
+                }}
+              >
+                {tab === "held" && <SelBox checked={pick.has(r.id)} onChange={() => pick.toggle(r.id)} label={`Select ${r.intent || r.id}`} />}
+                <div className="apv-main">
+                  <div className="apv-intent">{r.intent || <span className="muted">No intent given</span>}</div>
+                  <div className="apv-meta">
+                    <AgentName name={agents.get(r.agent_id ?? "")?.name} />
+                    {tab === "held" ? <Pill tone="held">{ruleKey(r)}</Pill> : <StatusPill status={r.status} />}
+                    {tab === "held" && s && <Delta s={s} />}
+                  </div>
+                </div>
+                <div className="apv-when" title={when(r.updated_at)}>
+                  {tab === "held" ? <Age t={r.updated_at} bare /> : <span className="num muted">{ago(r.updated_at).replace(" ago", "")}</span>}
+                  {tab === "held" && r.expires_at ? <span className="apv-left"><Left t={r.expires_at} /> left</span> : null}
+                </div>
+              </div>
+            );
+          })
         )}
+      </div>
+      <div className="apv-foot">
+        <span>{num(list.length)} {list.length === 1 ? "run" : "runs"}{tab === "held" ? ", oldest first" : ""}</span>
+        <span className="sp" />
+        <span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>Space</kbd> select, <kbd>/</kbd> search</span>
+      </div>
+    </section>
+  );
+
+  const idle = (
+    <section className="apv-idle">
+      {pick.sel.size > 0 ? (
+        <Empty icon="check" title={`${num(pick.sel.size)} ${pick.sel.size === 1 ? "run" : "runs"} selected`}>Merge or reject them together from the list, or clear the selection to review one at a time.</Empty>
+      ) : held.length === 0 && tab === "held" ? (
+        <Empty icon="check" title="Nothing waits for you">
+          {merged.length ? <>{pct((byPolicy / merged.length) * 100)} of merges went through on policy alone.</> : "When a policy holds a run, it opens here."}{" "}
+          <Link href="/agents/policies/" className="ul">Policies</Link>
+        </Empty>
+      ) : (
+        <Empty icon="bot" title="Pick a run">Its rows, SQL and ledger open here.</Empty>
+      )}
+    </section>
+  );
+
+  return (
+    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />} full>
+      <div className="apv-page">
+        <div className="apv-top">
+          <ConsoleHead
+            title="Approvals"
+            info={<>A run a merge policy holds waits here. Nothing it changed has touched <code>main</code> until someone approves it.</>}
+            facts={
+              loaded ? (
+                <>
+                  <Fact label="Waiting" tone={held.length ? "warn" : "ok"}>{num(held.length)}</Fact>
+                  {held.length > 0 && <Fact label="Oldest" tone={Date.now() - oldest > 86_400_000 ? "warn" : undefined}>{ago(oldest).replace(" ago", "")}</Fact>}
+                  {held.length > 1 && <Fact label="Median wait">{span(medWait)}</Fact>}
+                  {merged.length > 0 && <Fact label="Merged on policy alone">{pct((byPolicy / merged.length) * 100)}</Fact>}
+                </>
+              ) : undefined
+            }
+          >
+            <Link className="btn" href="/agents/policies/"><Icon name="shield" />Policies</Link>
+            <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={reload} />
+          </ConsoleHead>
+          <Failed error={heldRuns.error ?? recent.error} what="runs" />
+        </div>
+        <div className={`apv ${wide ? "" : "narrow"}`}>
+          {queue}
+          {wide &&
+            (open ? (
+              <RunPanel
+                id={open}
+                agents={agents}
+                onClose={() => {
+                  setClosed(true);
+                  setQ({ id: null }, false);
+                }}
+                onChanged={() => {
+                  // decided: drop the pick so the next oldest held run opens
+                  if (tab === "held") setQ({ id: null }, false);
+                  reload();
+                }}
+                prev={idx > 0 ? () => go(list[idx - 1].id) : undefined}
+                next={idx >= 0 && idx < list.length - 1 ? () => go(list[idx + 1].id) : undefined}
+              />
+            ) : (
+              idle
+            ))}
+        </div>
       </div>
       <RunSheet
         id={wide ? null : open}
         agents={agents}
         onClose={() => setQ({ id: null })}
-        onChanged={() => {
-          void runs.reload();
-          void reloadProject();
-        }}
-        prev={idx > 0 ? () => setQ({ id: list[idx - 1].id }, false) : undefined}
-        next={idx >= 0 && idx < list.length - 1 ? () => setQ({ id: list[idx + 1].id }, false) : undefined}
+        onChanged={reload}
+        prev={idx > 0 ? () => go(list[idx - 1].id) : undefined}
+        next={idx >= 0 && idx < list.length - 1 ? () => go(list[idx + 1].id) : undefined}
       />
     </Frame>
   );
