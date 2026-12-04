@@ -1,12 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { Branded } from "@/components/logos";
+import "../../admin.css";
+import Link from "next/link";
+import React, { useState } from "react";
 import { Frame, useCan } from "@/components/shell";
 import { SettingsMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, Select, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, Kv, Num, Pill, SearchField, Select, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
+import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis } from "@/components/console";
 import { api } from "@/lib/api";
-import { useApi } from "@/lib/hooks";
-import { ago } from "@/lib/format";
+import { useApi, useQuery } from "@/lib/hooks";
+import { ago, num, when } from "@/lib/format";
 
 type Conn = {
   id: string;
@@ -71,18 +76,39 @@ const KINDS: Record<string, { label: string; fields: Field[] }> = {
   },
 };
 
+/** The address-like fact of a connection, from its non-secret settings. */
+function where(c: Conn): string | null {
+  for (const k of ["base_url", "url", "host", "approvals_channel", "default_channel"]) if (typeof c.meta[k] === "string" && c.meta[k]) return c.meta[k] as string;
+  return null;
+}
+
+const DAY = 86_400_000;
+type Tested = { ok: boolean; detail: string; at: number };
+
 export default function Connections() {
   const { admin } = useCan();
-  const conns = useApi<{ connections: Conn[] }>(admin ? "/gateway/v1/connections" : null);
+  const conns = useApi<{ connections: Conn[] }>(admin ? "/gateway/v1/connections" : null, 30000);
   const [editing, setEditing] = useState<Conn | "new" | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
+  const [tested, setTested] = useState<Record<string, Tested>>({});
+  const [kind, setKind] = useState("all");
+  const [find, setFind] = useState("");
   const toast = useToast();
   const confirm = useConfirm();
   const list = conns.data?.connections ?? [];
+  const now = Date.now();
+  const inUse = list.filter((c) => c.used_by.length).length;
+  const never = list.filter((c) => !c.last_used_at).length;
+  const day = list.filter((c) => c.last_used_at && now - c.last_used_at < DAY).length;
+  const failing = Object.values(tested).filter((t) => !t.ok).length;
+  const kinds = [...new Set(list.map((c) => c.kind))];
+  const f = find.trim().toLowerCase();
+  const shown = list.filter((c) => (kind === "all" || c.kind === kind) && (!f || c.name.includes(f) || (where(c) ?? "").toLowerCase().includes(f) || c.used_by.some((u) => u.toLowerCase().includes(f))));
   const test = async (c: Conn) => {
     setTesting(c.name);
     try {
       const r = await api<{ ok: boolean; detail: string }>(`/gateway/v1/connections/${c.name}/test`, { method: "POST" });
+      setTested((t) => ({ ...t, [c.name]: { ok: r.ok, detail: r.detail, at: Date.now() } }));
       if (r.ok) toast.ok(`${c.name}: ${r.detail}`);
       else toast.bad(`${c.name}: ${r.detail}`);
       void conns.reload();
@@ -109,51 +135,164 @@ export default function Connections() {
       toast.bad(e.message);
     }
   };
-  return (
-    <Frame section="settings" menuTitle="Settings" menu={<SettingsMenu />}>
-      <PageHead title="Connections" sub="Credentials agents use through Forkbase: Slack, email, HTTP APIs, model providers and MCP servers. Secrets are sealed and never shown again.">
+  const [q, setQ] = useQuery();
+  const open = q.get("name");
+  const wide = useWide();
+  const go = (n: string) => setQ({ name: n }, false);
+  const steps = useSteps(shown.map((c) => c.name), open, go);
+
+  const head = (
+    <>
+      <ConsoleHead
+        title="Connections"
+        info="Credentials agents use through Forkbase: Slack, email, HTTP APIs, model providers and MCP servers. Secrets are sealed and never shown again. Test results last for this page visit; the server keeps none."
+        facts={
+          admin && conns.data ? (
+            <>
+              <Fact label="Connections">{num(list.length)}</Fact>
+              <Fact label="In use">{num(inUse)}</Fact>
+              {failing > 0 && <Fact label="Failed a test" tone="bad">{num(failing)}</Fact>}
+            </>
+          ) : undefined
+        }
+      >
         {admin && <Btn kind="primary" icon="plus" onClick={() => setEditing("new")}>New connection</Btn>}
-      </PageHead>
-      {!admin ? (
+      </ConsoleHead>
+      <Failed error={conns.error} what="connections" />
+    </>
+  );
+
+  if (!admin)
+    return (
+      <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />}>
+        {head}
         <Callout tone="info" title="Connections are for admins">Ask an admin to add or change one.</Callout>
-      ) : (
+      </Frame>
+    );
+
+  const queue = (
+    <Queue
+      label="Connections"
+      head={
         <>
-          <Failed error={conns.error} what="connections" />
-          <div className="card">
-            <div className="scroll" tabIndex={0} role="region" aria-label="Connections">
-              <table>
-                <thead><tr><th>Name</th><th>Secret</th><th>Used by</th><th>Last used</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
-                {!conns.data ? (
-                  <LoadingRows cols={5} rows={2} />
-                ) : (
-                  <tbody>
-                    {list.map((c) => (
-                      <tr key={c.id}>
-                        <td>
-                          <div className="t mono">{c.name}</div>
-                          <div className="sub">{KINDS[c.kind]?.label ?? c.kind}{typeof c.meta.base_url === "string" ? <> · <span className="mono">{c.meta.base_url}</span></> : null}</div>
-                        </td>
-                        <td className="mono muted">{Object.entries(c.secret_hint).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}</td>
-                        <td>{c.used_by.length ? c.used_by.map((u) => <Pill key={u}>{u}</Pill>) : <span className="muted">nothing yet</span>}</td>
-                        <td className="muted num">{c.last_used_at ? ago(c.last_used_at) : "never"}</td>
-                        <td className="right">
-                          <Btn small disabled={testing === c.name} onClick={() => void test(c)}>{testing === c.name ? "Testing…" : "Test"}</Btn>{" "}
-                          <Btn small onClick={() => setEditing(c)}>Edit</Btn>{" "}
-                          <Btn kind="danger" small onClick={() => void remove(c)}>Delete</Btn>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                )}
-              </table>
-              {conns.data && !list.length && (
-                <Empty icon="plug" title="No connections yet">Add Slack, SMTP or an HTTP API, then queue an action from a world: <code className="inline">NOTIFY ON MERGE &quot;slack.post&quot;, &apos;{"{"}&quot;channel&quot;: &quot;#claims&quot;, &quot;text&quot;: &quot;…&quot;{"}"}&apos;</code></Empty>
-              )}
+          {kinds.length > 1 && (
+            <div className="rn-tabs">
+              <Tabs small label="Kind" value={kind} onChange={setKind} tabs={[{ id: "all", label: "All", n: list.length }, ...kinds.map((k) => ({ id: k, label: KINDS[k]?.label ?? k, n: list.filter((c) => c.kind === k).length }))]} />
             </div>
-          </div>
-          <Edit conn={editing} onClose={() => setEditing(null)} onDone={() => void conns.reload()} />
+          )}
+          <QueueTools>
+            <span className="apv-find"><SearchField value={find} onChange={setFind} placeholder="Search by name, address or user" label="Search connections" /></span>
+            <Btn kind="ghost" iconOnly icon="refresh" aria-label="Refresh" onClick={() => void conns.reload()} />
+          </QueueTools>
+        </>
+      }
+      loading={!conns.data && !conns.error}
+      empty={
+        conns.data && !list.length ? (
+          <Empty icon="plug" title="No connections yet">Add Slack, SMTP or an HTTP API, then queue an action from a world.</Empty>
+        ) : conns.data && !shown.length ? (
+          <Empty icon="search" title="No connection matches">Try another kind or search.</Empty>
+        ) : null
+      }
+      foot={<><span>{num(shown.length)} {shown.length === 1 ? "connection" : "connections"}</span><span className="sp" /><span><kbd>J</kbd> <kbd>K</kbd> move</span></>}
+    >
+      {shown.map((c) => {
+        const t = tested[c.name];
+        const w = where(c);
+        return (
+          <Item
+            key={c.id}
+            on={open === c.name}
+            onOpen={() => go(c.name)}
+            title={<span className="gap2"><span className="mono">{c.name}</span>{t && <Pill tone={t.ok ? "ok-p" : "bad-p"}>{t.ok ? "passed" : "failed"}</Pill>}</span>}
+            meta={
+              <>
+                <Branded name={KINDS[c.kind]?.label ?? c.kind} size={13} />
+                {w && <span className="mono muted ellipsis">{w}</span>}
+                {c.used_by.length > 0 && <span className="muted">{num(c.used_by.length)} {c.used_by.length === 1 ? "user" : "users"}</span>}
+              </>
+            }
+            aside={<span className="muted num" title={c.last_used_at ? when(c.last_used_at) : undefined}>{c.last_used_at ? ago(c.last_used_at) : "never"}</span>}
+          />
+        );
+      })}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
+      <Kpis label="Connections">
+        <Kpi label="Connections" value={conns.data ? <Num n={list.length} /> : "—"} sub={conns.data ? `${num(kinds.length)} ${kinds.length === 1 ? "kind" : "kinds"}` : "…"} />
+        <Kpi label="In use" value={conns.data ? <Num n={inUse} /> : "—"} sub="something names it" />
+        <Kpi label="Used in 24h" value={conns.data ? <Num n={day} /> : "—"} sub="by their last use" />
+        <Kpi label="Never used" tone={never ? "warn" : undefined} value={conns.data ? <Num n={never} /> : "—"} sub="no call through them yet" />
+      </Kpis>
+      <div className="apv-sum-grid">
+        <Card title="By kind" count={conns.data ? num(kinds.length) : undefined} flush>
+          {conns.data && !list.length ? (
+            <div className="ad-empty">None yet.</div>
+          ) : (
+            <BarList labelWidth="16ch" rows={Object.keys(KINDS).filter((k) => kinds.includes(k)).concat(kinds.filter((k) => !KINDS[k])).map((k) => ({ key: k, label: <Branded name={KINDS[k]?.label ?? k} size={13} />, n: list.filter((c) => c.kind === k).length }))} />
+          )}
+        </Card>
+        <Card title="Most used by" flush>
+          {conns.data && !inUse ? (
+            <div className="ad-empty">Nothing names a connection yet.</div>
+          ) : (
+            <BarList labelWidth="14ch" rows={[...list].filter((c) => c.used_by.length).sort((x, y) => y.used_by.length - x.used_by.length).slice(0, 6).map((c) => ({ key: c.id, label: <span className="mono">{c.name}</span>, n: c.used_by.length }))} />
+          )}
+        </Card>
+      </div>
+    </Summary>
+  );
+
+  const sel = list.find((c) => c.name === open) ?? null;
+  const t = sel ? tested[sel.name] : undefined;
+  const pane = (w: boolean) => (
+    <Pane
+      open={!!sel}
+      wide={w}
+      onClose={() => setQ({ name: null }, false)}
+      title={sel?.name ?? ""}
+      head={sel && <Branded name={KINDS[sel.kind]?.label ?? sel.kind} size={13} />}
+      foot={
+        sel && (
+          <>
+            <Btn kind="danger" onClick={() => void remove(sel)}>Delete</Btn>
+            <span className="sp" />
+            <Btn onClick={() => setEditing(sel)}>Edit</Btn>
+            <Btn kind="primary" disabled={testing === sel.name} onClick={() => void test(sel)}>{testing === sel.name ? "Testing…" : "Test"}</Btn>
+          </>
+        )
+      }
+      {...steps}
+    >
+      {sel && (
+        <>
+          {t && <Callout tone={t.ok ? "ok" : "bad"} title={t.ok ? "Test passed" : "Test failed"}>{t.detail}</Callout>}
+          <Kv
+            rows={[
+              ...Object.entries(sel.meta).filter(([, v]) => v !== null && v !== "" && v !== undefined).map(([k, v]) => [KINDS[sel.kind]?.fields.find((f) => f.name === k)?.label ?? k, <span key={k} className="mono">{String(v)}</span>] as [string, React.ReactNode]),
+              ["Secret", Object.keys(sel.secret_hint).length ? <span className="mono">{Object.entries(sel.secret_hint).map(([k, v]) => `${k} ${v}`).join(", ")}</span> : <span className="muted">none</span>],
+              ["Used by", sel.used_by.length ? <span className="gap2">{sel.used_by.map((u) => <Pill key={u}>{u}</Pill>)}</span> : <span className="muted">nothing yet</span>],
+              ["Last used", sel.last_used_at ? <span title={when(sel.last_used_at)}>{ago(sel.last_used_at)}</span> : "never"],
+              ["Created", <span key="c" title={when(sel.created_at)}>{ago(sel.created_at)}</span>],
+            ]}
+          />
+          {sel.kind === "slack" && <Link className="btn" href="/settings/slack/">Slack approvals</Link>}
+          {sel.kind === "mcp" && <Link className="btn" href="/agents/tools/">Its tools</Link>}
         </>
       )}
+    </Pane>
+  );
+
+  return (
+    <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {sel ? pane(true) : summary}
+      </Inbox>
+      {!wide && pane(false)}
+      <Edit conn={editing} onClose={() => setEditing(null)} onDone={() => void conns.reload()} />
     </Frame>
   );
 }
@@ -240,7 +379,7 @@ function Edit({ conn, onClose, onDone }: { conn: Conn | "new" | null; onClose: (
             </label>
             <label className="fl">
               <span>Kind</span>
-              <Select value={kind} onChange={(v) => { setKind(v); setVals({}); }} options={Object.entries(KINDS).map(([id, x]) => ({ value: id, label: x.label }))} label="Kind" />
+              <Select value={kind} onChange={(v) => { setKind(v); setVals({}); }} options={Object.entries(KINDS).map(([id, x]) => ({ value: id, label: <Branded name={x.label} size={13} /> }))} label="Kind" />
             </label>
           </>
         )}

@@ -1,13 +1,13 @@
 "use client";
 
-import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AlertDialog as AD, Checkbox as CB, Dialog as D, DropdownMenu as DM, Select as SL, Switch as SW, Tabs as TB, Tooltip as TT } from "@animate-ui/react/primitives/radix-ui";
 import { AnimateUIProvider } from "@animate-ui/react/provider";
 import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number";
 import { ApiError } from "@/lib/api";
 
-// ---- icons (1.6 stroke, 24 grid, as Studio's lucide set) ----
+// ---- icons (1.75 stroke, 24 grid, lucide-style) ----
 const P: Record<string, ReactNode> = {
   home: <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
   table: (<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 10v10" /></>),
@@ -26,13 +26,18 @@ const P: Record<string, ReactNode> = {
   shield: <path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z" />,
   refresh: <path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  minus: <path d="M5 12h14" />,
+  expand: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
+  collapse: <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />,
   x: <path d="M18 6 6 18M6 6l12 12" />,
   up: <path d="m18 15-6-6-6 6" />,
   down: <path d="m6 9 6 6 6-6" />,
   more: (<><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>),
   right: <path d="m9 6 6 6-6 6" />,
+  left: <path d="m15 6-6 6 6 6" />,
   copy: (<><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a1 1 0 0 1 1-1h10" /></>),
   check: <path d="M20 6 9 17l-5-5" />,
+  filter: <path d="M4 5h16l-6 7.5V19l-4 1.5v-8z" />,
   checkc: (<><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></>),
   warn: <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01" />,
   info: (<><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>),
@@ -158,6 +163,17 @@ export function Tabs<V extends string>({ tabs, value, onChange, label, small }: 
 }
 
 // ---- page parts ----
+/** An (i) button; its tooltip carries the longer note about a page or card. Opens on hover and on keyboard focus. */
+export function Info({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <Tip label={<span className="tip-note">{children}</span>} side="bottom">
+      <button type="button" className="info-btn" aria-label={label}>
+        <Icon name="info" size={16} />
+      </button>
+    </Tip>
+  );
+}
+
 export function PageHead({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
   useEffect(() => {
     document.title = `${title} · Forkbase`;
@@ -165,8 +181,10 @@ export function PageHead({ title, sub, children }: { title: string; sub?: ReactN
   return (
     <div className="head">
       <div>
-        <h1>{title}</h1>
-        {sub && <p>{sub}</p>}
+        <div className="ov-h1">
+          <h1>{title}</h1>
+          {sub && <Info label={`About ${title}`}>{sub}</Info>}
+        </div>
       </div>
       <span className="sp" />
       {children}
@@ -200,6 +218,13 @@ export function Callout({ tone = "warn", title, children, icon }: { tone?: "warn
 
 export function Failed({ error, what }: { error: ApiError | Error | null; what: string }) {
   if (!error) return null;
+  // A 404 from a route this dashboard knows means the server is an older release without that feature.
+  if ((error as ApiError).status === 404)
+    return (
+      <Callout tone="info" title={`This server has no ${what}`}>
+        Its Forkbase release is older than this dashboard. Update the server to use them.
+      </Callout>
+    );
   return (
     <Callout tone="bad" title={`Couldn't load ${what}`}>
       {error.message}
@@ -395,13 +420,117 @@ export function Menu({ trigger, items, align = "end", label }: { trigger: React.
 export function Tip({ label, side = "right", children }: { label: ReactNode; side?: "top" | "right" | "bottom" | "left"; children: React.ReactElement }) {
   return (
     <TT.Root>
-      <TT.Trigger asChild>{children}</TT.Trigger>
+      <TT.Trigger asChild data-radix-tip="">{children}</TT.Trigger>
       <TT.Portal>
         <TT.Content className="tip" side={side} sideOffset={8}>
           {label}
         </TT.Content>
       </TT.Portal>
     </TT.Root>
+  );
+}
+
+/** One tooltip for the whole app. Anything with a `title` or `data-tip`, an icon-only control named by `aria-label`,
+ *  and text cut off with an ellipsis shows its words on hover or keyboard focus. Native `title` popups are slow and
+ *  unstyled, so the title moves to `data-tip` the first time the pointer reaches it. Radix `Tip` triggers keep theirs. */
+function tipOf(start: EventTarget | null): { el: HTMLElement; text: string } | null {
+  let el = start instanceof Element ? (start as HTMLElement) : null;
+  for (let i = 0; el && i < 6; i++, el = el.parentElement) {
+    if (el.closest("[data-no-tip]")) return null;
+    if (el.hasAttribute("title")) {
+      const v = el.getAttribute("title") || "";
+      el.removeAttribute("title");
+      if (v) el.setAttribute("data-tip", v);
+    }
+    const tip = el.getAttribute("data-tip");
+    if (tip) return { el, text: tip };
+    const interactive = el.matches("button,a,[role=button],[role=tab],[role=menuitem],summary");
+    if (interactive) {
+      if (el.hasAttribute("data-radix-tip")) return null;
+      const label = el.getAttribute("aria-label");
+      const visible = (el.innerText || "").trim();
+      if (label && (!visible || visible.length <= 2)) return { el, text: label };
+    }
+    if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow === "ellipsis") {
+      const full = (el.innerText || "").trim();
+      if (full) return { el, text: full };
+    }
+    if (interactive) return null;
+  }
+  return null;
+}
+
+function TipLayer() {
+  const [tip, setTip] = useState<{ text: string; x: number; y: number; below: boolean } | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const cur = useRef<HTMLElement | null>(null);
+  const box = useRef<HTMLDivElement | null>(null);
+  const [left, setLeft] = useState<number | null>(null);
+  // keep the tip inside the window: centre it on the control, then slide it in from either edge
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !tip) return setLeft(null);
+    const w = el.offsetWidth;
+    setLeft(Math.min(Math.max(tip.x - w / 2, 8), window.innerWidth - w - 8));
+  }, [tip]);
+  useEffect(() => {
+    const hide = () => {
+      window.clearTimeout(timer.current);
+      cur.current = null;
+      setTip(null);
+    };
+    const show = (e: Event, delay: number) => {
+      const hit = tipOf(e.target);
+      if (!hit) return void (cur.current && !cur.current.contains(e.target as Node) && hide());
+      if (hit.el === cur.current) return;
+      hide();
+      cur.current = hit.el;
+      timer.current = window.setTimeout(() => {
+        if (cur.current !== hit.el || !hit.el.isConnected) return;
+        const r = hit.el.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        const below = r.top < 48;
+        setTip({ text: hit.text, x: r.left + r.width / 2, y: below ? r.bottom + 8 : r.top - 8, below });
+      }, delay);
+    };
+    const over = (e: PointerEvent) => e.pointerType !== "touch" && show(e, 350);
+    const focus = (e: FocusEvent) => (e.target as HTMLElement)?.matches?.(":focus-visible") && show(e, 0);
+    document.addEventListener("pointerover", over);
+    document.addEventListener("focusin", focus);
+    document.addEventListener("focusout", hide);
+    document.addEventListener("pointerdown", hide, true);
+    document.addEventListener("keydown", hide, true);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("blur", hide);
+    return () => {
+      document.removeEventListener("pointerover", over);
+      document.removeEventListener("focusin", focus);
+      document.removeEventListener("focusout", hide);
+      document.removeEventListener("pointerdown", hide, true);
+      document.removeEventListener("keydown", hide, true);
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("blur", hide);
+      window.clearTimeout(timer.current);
+    };
+  }, []);
+  return (
+    <AnimatePresence>
+      {tip && (
+        <motion.div
+          key={tip.text + tip.x + tip.y}
+          className="tip tip-float"
+          ref={box}
+          role="tooltip"
+          style={{ left: left ?? 0, visibility: left === null ? "hidden" : undefined, ...(tip.below ? { top: tip.y } : { bottom: window.innerHeight - tip.y }) }}
+          initial={{ opacity: 0, y: tip.below ? -3 : 3 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, transition: { duration: 0.08 } }}
+          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+        >
+          {tip.text}
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -440,10 +569,10 @@ export function Sheet({ open, onClose, title, head, children, foot, wide }: { op
           onOpenAutoFocus={(e) => {
             const el = e.currentTarget as HTMLElement;
             const first = el.querySelector<HTMLElement>("[data-autofocus], .sh-body input, .sh-body textarea, .sh-body select");
-            if (first) {
-              e.preventDefault();
-              first.focus();
-            }
+            // With no field to fill, focus the sheet itself: Radix would otherwise put focus (and its ring) on the
+            // first tab or button in the header.
+            e.preventDefault();
+            (first ?? el).focus();
           }}
         >
           <div className="sh-head">
@@ -587,6 +716,7 @@ export function Providers({ children }: { children: ReactNode }) {
         )}
         </AnimatePresence>
         </div>
+        <TipLayer />
       </ConfirmCtx.Provider>
     </ToastCtx.Provider>
     </TT.Provider>

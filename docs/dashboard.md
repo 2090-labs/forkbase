@@ -1,8 +1,9 @@
 # Dashboard
 
 `/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with your email and
-password: the installer asks for them, or make them with `forkbase owner --email you@company.com` (the password is
-read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
+password: the installer and `forkbase init` ask for them; on Docker or a server set `FORKBASE_OWNER_EMAIL` and
+`FORKBASE_OWNER_PASSWORD` (or `FORKBASE_OWNER_PASSWORD_FILE`) and the start makes that admin; or make them later with
+`forkbase owner --email you@company.com` (the password is read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
 someone has a password the page asks for a key instead: the `service_role` key (`forkbase keys`), or a team member's
 own key (below). A key stays in that browser tab unless you tick **Remember**.
 
@@ -71,6 +72,7 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `POST /platform/v1/sql` | `{"query": "..."}`: runs as the database owner, up to 1,000 rows a statement, 60 s, on its own connection; errors keep Postgres's code and position |
 | `GET /platform/v1/logs?after=&limit=` | the last 5,000 requests, from memory: method, path, status, time, size, user agent (no query strings, no bodies) |
 | `GET /platform/v1/stats?range=1h\|24h\|7d` | requests, 4xx, 5xx and latency (median, p95) by time, counted a minute at a time for a week in memory; agent runs by outcome; database and storage size |
+| `GET /platform/v1/settings` | every setting the server runs with, each with its source (`file`, `env`, `default`) and the variables that set it; secrets only say whether they are set |
 | `GET /platform/v1/database?schema=` | a schema's indexes, views, functions, triggers and enums, and the database's roles (each with its definition) |
 | `GET /platform/v1/connection` | mode, the HTTP URLs, the database URL with its password left out, host, port, pooler |
 | `GET /platform/v1/backups` | chronos: checkpoints and the backups in `<data>/backups`; postgres: whether `pg_dump` is here |

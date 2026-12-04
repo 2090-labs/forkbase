@@ -31,6 +31,7 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/webhooks"), post(create_webhook).get(list_webhooks))
         .route(&format!("{p}/webhooks/{{id}}"), delete(delete_webhook))
         .route(&format!("{p}/events"), get(events))
+        .route(&format!("{p}/spend"), get(spend))
         .route(&format!("{p}/policies"), get(policies))
         .route(&format!("{p}/policies/check"), post(check_policy))
         .route(&format!("{p}/policies/{{name}}"), put(save_policy).delete(drop_policy))
@@ -434,6 +435,13 @@ async fn events(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<S
         })
         .collect();
     ok(json!({ "events": list }))
+}
+
+/// `GET /spend?days=7`: each agent's model spend a day at a time, beside its policy's budgets.
+async fn spend(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
+    service(&a.who(&h).await?)?;
+    let days = q.get("days").and_then(|d| d.parse().ok()).unwrap_or(7);
+    ok(a.spend_by_agent(days).await?)
 }
 
 async fn policies(State(a): State<Agents>, h: HeaderMap) -> Out {

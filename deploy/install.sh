@@ -419,13 +419,13 @@ owner_setup() {
         note "an email and a password, kept only in this project's database"
         while :; do
             owner_email=$(prompt "Email" "")
-            [ -z "$owner_email" ] && break
             good_email "$owner_email" && break
-            warn "that doesn't look like an email address (or press Enter to skip)"
+            warn "the dashboard signs in with an email address: type one"
         done
     fi
     if [ -z "$owner_email" ]; then
-        step_skip "Sign-in" "none made; later: forkbase owner --email you@company.com"
+        # no terminal to ask in: FORKBASE_OWNER_EMAIL and FORKBASE_OWNER_PASSWORD (or --email) make the sign-in
+        step_skip "Sign-in" "none made (no terminal; set FORKBASE_OWNER_EMAIL and FORKBASE_OWNER_PASSWORD); later: forkbase owner --email you@company.com"
         return 0
     fi
     good_email "$owner_email" || fail "--email: '$owner_email' is not an email address"

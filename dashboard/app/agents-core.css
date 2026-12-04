@@ -1,0 +1,67 @@
+/* ---- agents core: runs, approvals, worlds, actions, agents, declared, webhooks, connected apps ---- */
+
+/* the right-hand column of a two-column page, and stacked cards */
+.ag-side{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
+
+/* search in a card header */
+.ag-find{display:inline-flex}
+.ag-find .field{width:260px;height:var(--control-sm);font-size:var(--text-sm)}
+
+/* status tabs under a card header */
+.ag-tabs{padding:0 var(--space-5);border-bottom:1px solid var(--border)}
+.ag-tabs .sh-tabs{border-bottom:0}
+
+/* dense tables */
+.ag-table th,.ag-table td{padding:0 var(--space-4)}
+.ag-table th:first-child,.ag-table td:first-child{padding-left:var(--space-5)}
+.ag-table th:last-child,.ag-table td:last-child{padding-right:var(--space-5)}
+.ag-table td{height:48px;font-size:var(--text-sm)}
+.ag-table td .t{font-size:var(--text-sm)}
+.ag-table td .sub{font-size:var(--text-2xs);margin-top:2px}
+.ag-table td .sub .mono{color:var(--fg-muted)}
+.ag-table tbody tr:last-child td{border-bottom:0}
+.ag-intent{max-width:44ch}
+.ag-world{max-width:18ch}
+.ag-sub-intent{max-width:36ch;min-width:0}
+.ag-chan{color:var(--fg-light);margin-right:var(--space-1)}
+.ag-acts{display:inline-flex;align-items:center;gap:var(--space-2);justify-content:flex-end}
+
+/* a header that changes the sort */
+.ag-sort{font:inherit;color:inherit;cursor:pointer;padding:0;border-radius:var(--radius-sm)}
+.ag-sort:hover{color:var(--fg)}
+.ag-sort::after{content:"";display:inline-block;margin-left:5px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
+
+/* a run's mode when it isn't live (trial) */
+.ag-tag{font:500 var(--text-2xs)/1 var(--font-sans);color:var(--fg-light);border:1px solid var(--border-control);border-radius:var(--radius-sm);padding:2px 5px}
+
+/* ages toned by how long they've waited */
+.ag-age.warn{color:var(--warning)}
+.ag-age.bad{color:var(--destructive)}
+
+/* the agent filter chip in the head strip */
+.ag-chip{gap:var(--space-2)}
+.ag-chip .agent{color:var(--fg)}
+.ag-chip-x{width:18px;height:18px;display:inline-grid;place-items:center;border-radius:var(--radius-full);color:var(--fg-lighter);cursor:pointer;font-size:var(--text-base);line-height:1}
+.ag-chip-x:hover{background:var(--bg-hover);color:var(--fg)}
+
+/* padding for plain content inside flush cards */
+.ag-pad{padding:var(--space-4) var(--space-5)}
+.ag-pad-x{padding:0 var(--space-5) var(--space-4)}
+
+/* a short list of name + meta rows */
+.ag-mini{list-style:none;margin:0;padding:var(--space-2) 0}
+.ag-mini li{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);height:40px;padding:0 var(--space-5);font-size:var(--text-sm)}
+.ag-mini li .ellipsis{min-width:0}
+
+/* code inside a flush card */
+.ag-code{border:0;border-radius:0;margin:0;background:transparent}
+
+@media (max-width:720px){
+  .ag-find .field{width:100%}
+  .ag-find{flex:1}
+}
+/* two runs compared (GET /agents/v1/compare) */
+.cmp-t{width:100%;border-collapse:collapse;font-size:var(--text-sm)}
+.cmp-t th{text-align:left;font-weight:500;color:var(--fg-muted);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border)}
+.cmp-t td{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border);vertical-align:top;overflow-wrap:anywhere}
+.cmp-t tr:last-child td{border-bottom:0}

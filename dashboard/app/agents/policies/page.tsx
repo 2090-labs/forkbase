@@ -1,13 +1,20 @@
 "use client";
 
+import "../../agents-platform.css";
+import "../../agents-adv.css";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentsOff, useAgents } from "@/components/run";
-import { Btn, Callout, Cli, Empty, Failed, Icon, LoadingRows, Menu, PageHead, Pill, Select, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, PageHead, Pill, SearchField, Select, useConfirm, useToast } from "@/components/ui";
+import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
+import { Card, ConsoleHead, Fact, Kpi, Kpis } from "@/components/console";
+import { Bars, CopyBtn, useSlashFocus } from "@/components/agents-platform-kit";
 import { api, Run } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
-import { cell } from "@/lib/format";
+import { ago, cell, num } from "@/lib/format";
+import { byStatus, mergeRate, RUN_LIMIT } from "@/components/agents-core-kit";
+import { pct } from "@/components/console";
 
 type Policies = { policies: Record<string, any>[]; default: string; files: Record<string, string>; folder: string };
 
@@ -48,10 +55,13 @@ function rulesOf(p: Record<string, any>) {
 export default function Policies() {
   const { project } = useProject();
   const p = useApi<Policies>(project.agents ? "/agents/v1/policies" : null);
+  const runs = useApi<{ runs: Run[] }>(project.agents ? `/agents/v1/runs?limit=${RUN_LIMIT}` : null, 15000);
   const agents = useAgents();
   const toast = useToast();
   const confirm = useConfirm();
   const [q, setQ] = useQuery();
+  const [find, setFind] = useState("");
+  useSlashFocus(".ap-find-pol");
   const editing = q.get("edit");
   const rows = p.data?.policies ?? [];
   const users = useMemo(() => {
@@ -62,6 +72,21 @@ export default function Policies() {
     }
     return m;
   }, [agents, p.data]);
+  const live = (runs.data?.runs ?? []).filter((r) => r.status === "held" || r.status === "open");
+  const held = live.filter((r) => r.status === "held");
+  // each policy's runs: how many, how many held now, how many merged of those decided
+  const perPolicy = useMemo(() => {
+    const m = new Map<string, Run[]>();
+    for (const r of runs.data?.runs ?? []) {
+      const k = r.policy ?? p.data?.default ?? "default";
+      m.set(k, [...(m.get(k) ?? []), r]);
+    }
+    return new Map([...m].map(([k, rs]) => [k, byStatus(rs)] as const));
+  }, [runs.data, p.data]);
+  const withFile = rows.filter((r) => p.data?.files[String(r.name)] !== undefined).length;
+  const onDefault = p.data ? [...agents.values()].filter((a) => !a.policy || a.policy === p.data!.default).length : 0;
+  const f = find.trim().toLowerCase();
+  const shown = rows.filter((r) => !f || String(r.name).toLowerCase().includes(f) || rulesOf(r).some(([k, v]) => k.toLowerCase().includes(f) || cell(v).toLowerCase().includes(f)));
 
   const drop = async (name: string) => {
     const ok = await confirm({ title: `Delete the policy ${name}?`, body: <>Its file <code className="inline">{name}.toml</code> is removed and the engine drops it. Runs already held by it stay held.</>, ok: "Delete policy", danger: true });
@@ -75,103 +100,217 @@ export default function Policies() {
     }
   };
 
-  return (
-    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
-      <PageHead title="Merge policies" sub="What an agent's run may merge on its own. A merge a policy doesn't allow is held for a person, never applied.">
-        {project.agents && (
-          <Btn kind="primary" icon="plus" onClick={() => setQ({ edit: "new" })}>
-            New policy
-          </Btn>
-        )}
-      </PageHead>
-      {!project.agents ? (
+  const wide = useWide();
+  const go = (n: string) => setQ({ edit: n, try: null }, false);
+  const steps = useSteps(useMemo(() => shown.map((r) => String(r.name)), [shown]), editing === "new" ? null : editing, go);
+
+  if (!project.agents)
+    return (
+      <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
+        <PageHead title="Merge policies" sub="What an agent's run may merge on its own. A merge a policy doesn't allow is held for a person, never applied." />
         <div className="card"><AgentsOff /></div>
-      ) : (
-        <>
-          <Failed error={p.error} what="policies" />
-          {p.data && (
-            <Callout tone="info" title={<>Runs without a policy use <code>{p.data.default}</code></>}>
-              Policies are files in <code>{p.data.folder}</code>, one <code>&lt;name&gt;.toml</code> each. Saving here writes the file and applies it at once; review the folder like code.
-            </Callout>
-          )}
-          {!p.data ? (
-            <div className="card"><table><LoadingRows cols={3} rows={2} /></table></div>
-          ) : !rows.length ? (
-            <div className="card"><Empty icon="shield" title="No policies yet">Make one, or add a file to the policies folder.</Empty></div>
-          ) : (
-            <div className="stack">
-              {rows.map((r) => {
-                const name = String(r.name);
-                const file = p.data!.files[name];
-                const set = rulesOf(r);
-                const who = users.get(name) ?? [];
-                return (
-                  <div className="card" key={name}>
-                    <div className="card-head">
-                      <Icon name="shield" size={14} />
-                      <span className="mono" style={{ color: "var(--fg)" }}>{name}</span>
-                      {name === p.data!.default && <Pill tone="brand">default</Pill>}
-                      {!file && <Pill>no file</Pill>}
-                      <span className="muted hide-sm">{who.length ? `${who.length} ${who.length === 1 ? "agent" : "agents"}: ${who.slice(0, 4).join(", ")}${who.length > 4 ? "…" : ""}` : "no agent keeps to it"}</span>
-                      <span className="sp" />
-                      <Btn small onClick={() => setQ({ edit: name })}>{file ? "Edit" : "Edit as a file"}</Btn>
-                      <Menu
-                        label={`${name} actions`}
-                        trigger={<Btn kind="ghost" small iconOnly icon="more" aria-label={`More for ${name}`} />}
-                        items={[
-                          { label: "Try against a run", icon: "play", onSelect: () => setQ({ edit: name, try: "1" }) },
-                          ...(file && name !== p.data!.default ? ["sep" as const, { label: "Delete policy", icon: "trash", danger: true, onSelect: () => void drop(name) }] : []),
-                        ]}
-                      />
-                    </div>
-                    <div className="card-body">
-                      {set.length ? (
-                        <dl className="kv">
-                          {set.map(([k, v]) => (
-                            <div key={k} style={{ display: "contents" }}>
-                              <dt className="mono">{k}</dt>
-                              <dd className="mono">{cell(v)}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      ) : (
-                        <span className="muted">No rules: every merge goes through on its own.</span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <div className="stack">
-            <h2 className="sec">The rules</h2>
-            <dl className="kv">
-              {RULES.map(([k, v]) => (
-                <div key={k} style={{ display: "contents" }}>
-                  <dt className="mono">{k}</dt>
-                  <dd>{v}</dd>
-                </div>
-              ))}
-            </dl>
-            <p className="muted">Any other merge-policy rule the engine has works too; one it doesn&apos;t know is refused on save.</p>
-          </div>
-        </>
-      )}
-      <PolicySheet
-        name={editing}
-        data={p.data}
-        tryNow={q.get("try") === "1"}
-        onClose={() => setQ({ edit: null, try: null })}
-        onSaved={() => {
-          setQ({ edit: null, try: null });
-          void p.reload();
-        }}
-      />
+      </Frame>
+    );
+
+  const head = (
+    <>
+      <ConsoleHead
+        title="Merge policies"
+        info={p.data ? <>One <code>&lt;name&gt;.toml</code> per policy in <code>{p.data.folder}</code>. Saving writes the file and applies it at once, so review the folder like code.</> : undefined}
+        facts={
+          p.data ? (
+            <>
+              <Fact label="Policies">{num(rows.length)}</Fact>
+              <Fact label="Default"><span className="mono">{p.data.default}</span></Fact>
+              {held.length > 0 && <Fact label="Held runs" tone="warn">{num(held.length)}</Fact>}
+              <span className="av-folder" title="The policies folder">
+                <span className="mono ellipsis">{p.data.folder}</span>
+                <CopyBtn text={p.data.folder} what="the policies folder" />
+              </span>
+            </>
+          ) : null
+        }
+      >
+        <Btn kind="primary" icon="plus" onClick={() => setQ({ edit: "new" })}>New policy</Btn>
+      </ConsoleHead>
+      <Failed error={p.error} what="policies" />
+    </>
+  );
+
+  const queue = (
+    <Queue
+      label="Policies"
+      head={
+        <QueueTools>
+          <span className="apv-find ap-find-pol"><SearchField value={find} onChange={setFind} placeholder="Search policies and rules" label="Search policies and rules" /></span>
+          <Btn kind="ghost" iconOnly icon="refresh" aria-label="Refresh" onClick={() => { void p.reload(); void runs.reload(); }} />
+        </QueueTools>
+      }
+      loading={!p.data && !p.error}
+      empty={
+        p.data && !rows.length ? (
+          <Empty icon="shield" title="No policies yet">Make one, or add a file to the policies folder.</Empty>
+        ) : p.data && !shown.length ? (
+          <Empty icon="search" title="No policies match">Try another search.</Empty>
+        ) : null
+      }
+      foot={<><span>{num(shown.length)} {shown.length === 1 ? "policy" : "policies"}</span><span className="sp" /><span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>/</kbd> search</span></>}
+    >
+      {shown.map((r) => {
+        const name = String(r.name);
+        const file = p.data!.files[name];
+        const set = rulesOf(r);
+        const who = users.get(name) ?? [];
+        const c: Record<string, number> = perPolicy.get(name) ?? {};
+        const rate = mergeRate(c);
+        return (
+          <Item
+            key={name}
+            on={editing === name}
+            onOpen={() => go(name)}
+            title={
+              <span className="gap2">
+                <span className="mono">{name}</span>
+                {name === p.data!.default && <Pill tone="brand">default</Pill>}
+                {!file && <Pill>no file</Pill>}
+              </span>
+            }
+            meta={
+              <>
+                {set.length ? (
+                  <span className="ap-chips">
+                    {set.slice(0, 4).map(([k, v]) => <span key={k} className="ap-chip" title={`${k} = ${cell(v)}`}>{k} <b>{cell(v)}</b></span>)}
+                    {set.length > 4 && <span className="muted">+{set.length - 4}</span>}
+                  </span>
+                ) : (
+                  <span className="muted">no rules: every merge goes through</span>
+                )}
+              </>
+            }
+            aside={
+              <>
+                <span className="num muted" title={who.join(", ")}>{who.length ? `${num(who.length)} ${who.length === 1 ? "agent" : "agents"}` : "no agents"}</span>
+                {runs.data && (c.held ? <span className="apv-left av-warn">{num(c.held)} held</span> : rate != null ? <span className="apv-left num">{pct(rate)} merged</span> : null)}
+              </>
+            }
+          />
+        );
+      })}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
+      <Kpis label="Policies and the runs they hold">
+        <Kpi label="Policies" value={p.data ? num(rows.length) : "—"} sub={p.data ? `${num(withFile)} with a file` : "…"} />
+        <Kpi label="Agents" value={p.data ? num(agents.size) : "—"} sub={p.data ? `${num(onDefault)} on ${p.data.default}` : "…"} href="/agents/agents/" />
+        <Kpi label="Held for a person" tone={held.length ? "warn" : undefined} value={runs.data ? num(held.length) : "—"} sub={runs.data ? `of the latest ${num(runs.data.runs.length)} runs` : "…"} href="/agents/approvals/" />
+        <Kpi label="Open runs" value={runs.data ? num(live.length - held.length) : "—"} sub="not proposed yet" href="/agents/runs/" />
+      </Kpis>
+      <CheckCard data={p.data} live={live} />
+      <div className="apv-sum-grid">
+        <Card title="Agents by policy" flush>
+          <Bars
+            labelWidth="13ch"
+            empty="No agents yet."
+            rows={[...users.entries()].sort((x, y) => y[1].length - x[1].length).map(([k, v]) => ({ key: k, label: <span className="mono">{k}</span>, title: v.join(", "), n: v.length, color: k === p.data?.default ? "var(--brand-fill)" : "var(--violet)", onClick: rows.some((r) => r.name === k) ? () => go(k) : undefined }))}
+          />
+        </Card>
+        <Card title="The rules" info="Any other merge-policy rule the engine has works too. One it doesn't know is refused on save.">
+          <dl className="ap-rules" style={{ padding: 0 }}>
+            {RULES.map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd>{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
+      </div>
+    </Summary>
+  );
+
+  const sheet = (w: boolean) => (
+    <PolicySheet
+      inline={w}
+      name={editing}
+      data={p.data}
+      tryNow={q.get("try") === "1"}
+      onClose={() => setQ({ edit: null, try: null }, false)}
+      onSaved={() => void p.reload()}
+      onDelete={editing && editing !== "new" && p.data?.files[editing] !== undefined && editing !== p.data?.default ? () => void drop(editing).then(() => setQ({ edit: null }, false)) : undefined}
+      {...steps}
+    />
+  );
+
+  return (
+    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {editing ? sheet(true) : summary}
+      </Inbox>
+      {!wide && sheet(false)}
     </Frame>
   );
 }
 
-function PolicySheet({ name, data, tryNow, onClose, onSaved }: { name: string | null; data: Policies | undefined; tryNow: boolean; onClose: () => void; onSaved: () => void }) {
+/** Checks a saved policy against an open or held run, without saving or merging anything. */
+function CheckCard({ data, live }: { data: Policies | undefined; live: Run[] }) {
+  const [policy, setPolicy] = useState("");
+  const [run, setRun] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [out, setOut] = useState<{ merges: boolean; broken: string[]; key: string } | null>(null);
+  const names = (data?.policies ?? []).map((r) => String(r.name));
+  const pol = policy || data?.default || names[0] || "";
+  const runId = run || live.find((r) => r.status === "held")?.id || live[0]?.id || "";
+  const key = `${pol}|${runId}`;
+  const check = async () => {
+    if (!data || !pol || !runId) return;
+    const row = data.policies.find((r) => r.name === pol);
+    const toml = data.files[pol] ?? (row ? asToml(row) : "");
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await api<{ merges: boolean; broken: string[] }>("/agents/v1/policies/check", { method: "POST", body: { run: runId, toml } });
+      setOut({ ...r, key });
+    } catch (e: any) {
+      setOut(null);
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Check a run">
+      {!data ? (
+        <div className="ov-skel" style={{ height: 90 }} />
+      ) : !live.length ? (
+        <span className="muted">No open or held run to check. Runs that merged or were rejected no longer have their world.</span>
+      ) : (
+        <div className="ap-check">
+          <Select label="Policy" value={pol} onChange={(v) => { setPolicy(v); setOut(null); }} width="100%" mono options={names.map((n) => ({ value: n, label: n }))} />
+          <div className="gap2">
+            <Select label="Run" value={runId} onChange={(v) => { setRun(v); setOut(null); }} width="100%" options={live.map((r) => ({ value: r.id, label: `${r.status === "held" ? "Held" : "Open"} · ${r.intent || r.id}` }))} />
+            <Btn icon="play" disabled={busy || !pol || !runId} onClick={() => void check()}>{busy ? "Checking…" : "Check"}</Btn>
+          </div>
+          {err && <Callout tone="bad" title="Refused">{err}</Callout>}
+          {out && out.key === key && (
+            out.merges ? (
+              <div className="ap-verdict ok" role="status"><b>It would merge on its own</b><span className="muted">Nothing in this run asks for a person under {pol}. Nothing was merged.</span></div>
+            ) : (
+              <div className="ap-verdict warn" role="status">
+                <b>It would wait for a person</b>
+                <ul>{out.broken.map((b) => <li key={b}>It {b}</li>)}</ul>
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function PolicySheet({ name, data, tryNow, onClose, onSaved, onDelete, inline = false, prev, next }: { name: string | null; data: Policies | undefined; tryNow: boolean; onClose: () => void; onSaved: () => void; onDelete?: () => void; inline?: boolean; prev?: () => void; next?: () => void }) {
   const toast = useToast();
   const isNew = name === "new";
   const [newName, setNewName] = useState("");
@@ -241,6 +380,7 @@ function PolicySheet({ name, data, tryNow, onClose, onSaved }: { name: string | 
       await api(`/agents/v1/policies/${encodeURIComponent(finalName)}`, { method: "PUT", body: { toml: text } });
       toast.ok(isNew ? `Made the policy ${finalName}` : `Saved ${finalName}`);
       onSaved();
+      if (isNew) onClose();
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -249,16 +389,22 @@ function PolicySheet({ name, data, tryNow, onClose, onSaved }: { name: string | 
   };
 
   return (
-    <Sheet
+    <Pane
       open={!!name}
+      wide={inline}
+      sheetWide
+      prev={isNew ? undefined : prev}
+      next={isNew ? undefined : next}
       onClose={onClose}
-      wide
-      title={isNew ? "New merge policy" : `Policy ${name ?? ""}`}
+      title={isNew ? "New merge policy" : name ?? ""}
+      head={!isNew && name && data && <>{name === data.default && <Pill tone="brand">default</Pill>}{data.files[name] === undefined && <Pill>no file</Pill>}</>}
       foot={
         <>
           <Cli cmd={`PUT /agents/v1/policies/${finalName || "<name>"}`} />
           <span className="sp" />
-          <Btn onClick={onClose}>Cancel</Btn>
+          {onDelete && <Btn kind="danger" onClick={onDelete}>Delete</Btn>}
+          {changed && !isNew && <Btn onClick={() => { setText(original); setCheck(null); }}>Discard edits</Btn>}
+          {isNew && <Btn onClick={onClose}>Cancel</Btn>}
           <Btn kind="primary" disabled={busy || !nameOk || exists || !changed || !text.trim()} onClick={() => void save()}>
             {busy ? "Saving…" : isNew ? "Make policy" : "Save and apply"}
           </Btn>
@@ -313,6 +459,6 @@ function PolicySheet({ name, data, tryNow, onClose, onSaved }: { name: string | 
           </>
         )}
       </div>
-    </Sheet>
+    </Pane>
   );
 }

@@ -9,6 +9,8 @@
 //! - `POST /sql`: the SQL editor, run as the database's own user on a connection of its own (so `begin` or
 //!   `set role` never reaches a pooled connection), at most `SQL_ROWS` rows a statement;
 //! - `GET /logs`: the last requests this server answered (method, path, status, time, size, user agent), from memory;
+//! - `GET /settings`: every setting the server runs with (`forkbase.toml`, `FORKBASE_*` variables, defaults), each
+//!   with its source; secrets only say whether they are set;
 //! - `GET /stats?range=1h|24h|7d`: requests, errors and latency by time (kept a minute at a time for a week, in
 //!   memory), the database's and storage's size, and agent runs by outcome, for the overview's charts.
 
@@ -51,6 +53,7 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/sql"), post(sql))
         .route(&format!("{PREFIX}/logs"), get(logs))
         .route(&format!("{PREFIX}/stats"), get(stats))
+        .route(&format!("{PREFIX}/settings"), get(settings))
         .route(PAGES, get(|| async { Redirect::permanent("/dashboard/") }))
         .route(&format!("{PAGES}/"), get(page))
         .route(&format!("{PAGES}/{{*path}}"), get(page))
@@ -127,6 +130,24 @@ async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
             "held": held,
             "functions": app.jobs.function_count().await,
         },
+    })))
+}
+
+async fn settings(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let mut items = serde_json::to_value(&app.settings.items).unwrap_or_default();
+    // an unset external URL is filled in once the server listens: show the address it uses
+    if let Value::Array(a) = &mut items {
+        for it in a.iter_mut() {
+            if it["section"] == "auth" && it["key"] == "external_url" && it["value"].is_null() {
+                it["value"] = json!(app.external);
+            }
+        }
+    }
+    Ok(Json(json!({
+        "file": app.settings.file.as_ref().map(|p| p.display().to_string()),
+        "mode": app.mode.as_str(),
+        "settings": items,
     })))
 }
 

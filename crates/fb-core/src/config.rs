@@ -557,6 +557,174 @@ pub struct Config {
     pub observe: Observe,
     /// `[gateway]`.
     pub gateway: Gateway,
+    /// Every setting's effective value and where it came from, for the dashboard (secrets redacted).
+    pub settings: Settings,
+    /// The dashboard's first sign-in, made at start when no member has that email (`FORKBASE_OWNER_EMAIL` and
+    /// `FORKBASE_OWNER_PASSWORD` or `FORKBASE_OWNER_PASSWORD_FILE`). Variables only: a password never sits in the file.
+    pub owner: Option<Owner>,
+}
+
+/// An email and a password for the dashboard's first admin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Owner {
+    pub email: String,
+    pub password: Secret,
+}
+
+/// Where a setting's value came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// `forkbase.toml`.
+    File,
+    /// A `FORKBASE_*` (or `OTEL_*`) variable, which wins over the file.
+    Env,
+    /// Neither: Forkbase's default.
+    Default,
+}
+
+/// One setting as the server runs with it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Setting {
+    /// `server`, `auth.email`, ...; empty for the top-level `data`.
+    pub section: String,
+    pub key: String,
+    /// The value; a secret is `{"secret": true, "set": bool}` instead.
+    pub value: serde_json::Value,
+    pub source: Source,
+    /// The variable that set it (source `env`).
+    pub var: Option<String>,
+    /// The variables that can set it.
+    pub vars: Vec<&'static str>,
+}
+
+/// The effective settings and the file they were read from.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct Settings {
+    /// The configuration file, when there was one.
+    pub file: Option<PathBuf>,
+    pub items: Vec<Setting>,
+}
+
+/// The variables over each setting (`section.key`), as `from_parts` reads them.
+const VARS: &[(&str, &[&str])] = &[
+    ("data", &["FORKBASE_DATA"]),
+    ("server.listen", &["FORKBASE_LISTEN"]),
+    ("database.mode", &["FORKBASE_DB", "FORKBASE_DB_MODE"]),
+    ("database.url", &["FORKBASE_DATABASE_URL", "FORKBASE_DATABASE_URL_FILE"]),
+    ("database.pool_size", &["FORKBASE_POOL_SIZE"]),
+    ("chronos.bin", &["FORKBASE_CHRONOS_BIN"]),
+    ("chronos.pg_listen", &["FORKBASE_CHRONOS_PG_LISTEN"]),
+    ("auth.external_url", &["FORKBASE_EXTERNAL_URL"]),
+    ("auth.site_url", &["FORKBASE_SITE_URL"]),
+    ("auth.redirect_urls", &["FORKBASE_REDIRECT_URLS"]),
+    ("auth.origins", &["FORKBASE_ORIGINS"]),
+    ("auth.signups", &["FORKBASE_SIGNUPS"]),
+    ("auth.passwords", &["FORKBASE_PASSWORDS"]),
+    ("auth.magic_links", &["FORKBASE_MAGIC_LINKS"]),
+    ("auth.require_verified", &["FORKBASE_REQUIRE_VERIFIED"]),
+    ("auth.access_ttl_s", &["FORKBASE_ACCESS_TTL_S"]),
+    ("auth.email.mode", &["FORKBASE_MAIL"]),
+    ("auth.email.from", &["FORKBASE_MAIL_FROM"]),
+    ("auth.email.file", &["FORKBASE_MAIL_FILE"]),
+    ("auth.email.smtp_host", &["FORKBASE_SMTP_HOST"]),
+    ("auth.email.smtp_port", &["FORKBASE_SMTP_PORT"]),
+    ("auth.email.smtp_user", &["FORKBASE_SMTP_USER"]),
+    ("auth.email.smtp_password", &["FORKBASE_SMTP_PASSWORD"]),
+    ("auth.email.smtp_tls", &["FORKBASE_SMTP_TLS"]),
+    ("auth.google.client_id", &["FORKBASE_GOOGLE_CLIENT_ID"]),
+    ("auth.google.client_secret", &["FORKBASE_GOOGLE_CLIENT_SECRET"]),
+    ("auth.github.client_id", &["FORKBASE_GITHUB_CLIENT_ID"]),
+    ("auth.github.client_secret", &["FORKBASE_GITHUB_CLIENT_SECRET"]),
+    ("rest.schemas", &["FORKBASE_REST_SCHEMAS"]),
+    ("rest.max_rows", &["FORKBASE_MAX_ROWS"]),
+    ("realtime.tables", &["FORKBASE_REALTIME_TABLES"]),
+    ("storage.backend", &["FORKBASE_STORAGE_BACKEND"]),
+    ("storage.path", &["FORKBASE_STORAGE_PATH"]),
+    ("storage.file_size_limit", &["FORKBASE_FILE_SIZE_LIMIT"]),
+    ("storage.s3_bucket", &["FORKBASE_S3_BUCKET"]),
+    ("storage.s3_region", &["FORKBASE_S3_REGION"]),
+    ("storage.s3_endpoint", &["FORKBASE_S3_ENDPOINT"]),
+    ("storage.s3_access_key_id", &["FORKBASE_S3_ACCESS_KEY_ID"]),
+    ("storage.s3_secret_access_key", &["FORKBASE_S3_SECRET_ACCESS_KEY"]),
+    ("agents.policies", &["FORKBASE_POLICIES"]),
+    ("agents.default_policy", &["FORKBASE_DEFAULT_POLICY"]),
+    ("agents.run_ttl_s", &["FORKBASE_RUN_TTL_S"]),
+    ("agents.hold_ttl_s", &["FORKBASE_HOLD_TTL_S"]),
+    ("agents.refresh_every_s", &["FORKBASE_REFRESH_EVERY_S"]),
+    ("agents.undo_window", &["FORKBASE_UNDO_WINDOW"]),
+    ("agents.slack_webhook_url", &["FORKBASE_SLACK_WEBHOOK_URL"]),
+    ("agents.approver_emails", &["FORKBASE_APPROVER_EMAILS"]),
+    ("agents.snapshot_days", &["FORKBASE_SNAPSHOT_DAYS"]),
+    ("jobs.enabled", &["FORKBASE_JOBS"]),
+    ("jobs.workers", &["FORKBASE_JOB_WORKERS"]),
+    ("jobs.trial_workers", &["FORKBASE_TRIAL_WORKERS"]),
+    ("jobs.node_bin", &["FORKBASE_NODE_BIN"]),
+    ("jobs.python_bin", &["FORKBASE_PYTHON_BIN"]),
+    ("gateway.actions", &["FORKBASE_GATEWAY_ACTIONS"]),
+    ("gateway.allow_private_urls", &["FORKBASE_ALLOW_PRIVATE_URLS"]),
+    ("observe.retention_days", &["FORKBASE_LEDGER_DAYS"]),
+    ("observe.otlp_endpoint", &["FORKBASE_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"]),
+    ("observe.otlp_headers", &["OTEL_EXPORTER_OTLP_HEADERS"]),
+    ("observe.service_name", &["OTEL_SERVICE_NAME"]),
+];
+
+/// Settings whose values are never shown: only whether they are set. (`database.url` carries a password.)
+const SECRETS: &[&str] = &[
+    "database.url",
+    "auth.email.smtp_password",
+    "auth.google.client_secret",
+    "auth.github.client_secret",
+    "storage.s3_secret_access_key",
+    "agents.slack_webhook_url",
+    "observe.otlp_headers",
+];
+
+/// Each setting of `eff` (the file with the variables over it, serialized), with its source: `seen` are the
+/// variables that were set, `raw` the file as written.
+fn explain(eff: &serde_json::Value, raw: Option<&toml::Value>, seen: &std::collections::HashSet<String>) -> Vec<Setting> {
+    fn walk(
+        v: &serde_json::Value,
+        path: &str,
+        raw: Option<&toml::Value>,
+        seen: &std::collections::HashSet<String>,
+        out: &mut Vec<Setting>,
+    ) {
+        let serde_json::Value::Object(m) = v else { return };
+        for (k, v) in m {
+            let full = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+            let in_file = raw.and_then(|r| r.get(k));
+            // a nested table (auth.email, auth.google): its own section
+            if v.is_object() {
+                walk(v, &full, in_file, seen, out);
+                continue;
+            }
+            let vars: Vec<&'static str> = VARS.iter().find(|(p, _)| *p == full).map(|(_, v)| v.to_vec()).unwrap_or_default();
+            let var = vars.iter().find(|x| seen.contains(**x)).map(|x| x.to_string());
+            let source = if var.is_some() {
+                Source::Env
+            } else if in_file.is_some() {
+                Source::File
+            } else {
+                Source::Default
+            };
+            let value = if SECRETS.contains(&full.as_str()) {
+                let set = match v {
+                    serde_json::Value::String(s) => !s.trim().is_empty(),
+                    serde_json::Value::Array(a) => !a.is_empty(),
+                    serde_json::Value::Null => false,
+                    _ => true,
+                };
+                serde_json::json!({ "secret": true, "set": set })
+            } else {
+                v.clone()
+            };
+            out.push(Setting { section: path.to_string(), key: k.clone(), value, source, var, vars });
+        }
+    }
+    let mut out = Vec::new();
+    walk(eff, "", raw, seen, &mut out);
+    out
 }
 
 impl Config {
@@ -585,9 +753,16 @@ impl Config {
             Some(t) => toml::from_str(t).map_err(|e| ConfigError::Parse(path.to_path_buf(), e.to_string()))?,
             None => File::default(),
         };
+        let raw: Option<toml::Value> = text.and_then(|t| toml::from_str(t).ok());
+        let file = text.map(|_| path.to_path_buf());
+        let mut seen = std::collections::HashSet::new();
         let mut url_file = None;
+        let (mut owner_email, mut owner_pw, mut owner_pw_file): (Option<String>, Option<String>, Option<PathBuf>) = (None, None, None);
         let mut otlp_endpoint: Option<String> = None;
         for (k, v) in env {
+            if k.starts_with("FORKBASE_") || k.starts_with("OTEL_") {
+                seen.insert(k.clone());
+            }
             match k.as_str() {
                 "FORKBASE_DATA" => f.data = PathBuf::from(v),
                 "FORKBASE_LISTEN" => f.server.listen = v,
@@ -686,19 +861,43 @@ impl Config {
                     f.observe.otlp_headers = list(&v).into_iter().map(Secret).collect();
                 }
                 "OTEL_SERVICE_NAME" => f.observe.service_name = v,
+                "FORKBASE_OWNER_EMAIL" => owner_email = Some(v.trim().to_lowercase()).filter(|e| !e.is_empty()),
+                "FORKBASE_OWNER_PASSWORD" => owner_pw = Some(v).filter(|p| !p.is_empty()),
+                "FORKBASE_OWNER_PASSWORD_FILE" => owner_pw_file = Some(PathBuf::from(v)),
                 _ => {}
             }
         }
         if let Some(e) = otlp_endpoint {
             f.observe.otlp_endpoint = Some(e);
         }
-        let mut observe = f.observe;
-        observe.otlp_endpoint =
-            observe.otlp_endpoint.take().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
+        if let Some(file) = owner_pw_file {
+            let p = std::fs::read_to_string(&file).map_err(|e| ConfigError::Read(file.clone(), e))?;
+            owner_pw = Some(p.trim_end_matches(['\n', '\r']).to_string()).filter(|p| !p.is_empty());
+        }
+        let owner = match (owner_email, owner_pw) {
+            (None, None) => None,
+            (Some(email), Some(p)) => {
+                let plain = email.split_once('@').is_some_and(|(a, d)| !a.is_empty() && d.contains('.') && !d.starts_with('.'));
+                if !plain || email.contains(char::is_whitespace) {
+                    return Err(ConfigError::Invalid(format!("FORKBASE_OWNER_EMAIL {email:?}: an email address")));
+                }
+                if p.chars().count() < 8 {
+                    return Err(ConfigError::Invalid("FORKBASE_OWNER_PASSWORD: at least 8 characters".into()));
+                }
+                Some(Owner { email, password: Secret(p) })
+            }
+            (Some(_), None) => return Err(ConfigError::Invalid("FORKBASE_OWNER_EMAIL needs FORKBASE_OWNER_PASSWORD (or FORKBASE_OWNER_PASSWORD_FILE)".into())),
+            (None, Some(_)) => return Err(ConfigError::Invalid("FORKBASE_OWNER_PASSWORD needs FORKBASE_OWNER_EMAIL".into())),
+        };
         if let Some(file) = url_file {
             let url = std::fs::read_to_string(&file).map_err(|e| ConfigError::Read(file.clone(), e))?;
             f.database.url = Some(url.trim().to_string());
         }
+        let eff = serde_json::to_value(&f).unwrap_or_default();
+        let mut items = explain(&eff, raw.as_ref(), &seen);
+        let mut observe = f.observe;
+        observe.otlp_endpoint =
+            observe.otlp_endpoint.take().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
         let data = if f.data.is_absolute() { f.data } else { base.join(f.data) };
         let addr = |what: &str, s: &str| -> Result<SocketAddr, ConfigError> {
             s.parse().map_err(|_| ConfigError::Invalid(format!("{what} {s:?}: give an address and port, as 127.0.0.1:8000")))
@@ -726,7 +925,22 @@ impl Config {
         if !matches!(f.gateway.actions.as_str(), "auto" | "on" | "off") {
             return Err(ConfigError::Invalid(format!("gateway.actions {:?}: auto, on or off", f.gateway.actions)));
         }
+        // the folders as the server uses them (absolute)
+        for it in items.iter_mut() {
+            let resolved = match (it.section.as_str(), it.key.as_str()) {
+                ("", "data") => Some(&data),
+                ("storage", "path") => storage.path.as_ref(),
+                ("agents", "policies") => Some(&agents.policies),
+                _ => None,
+            };
+            if let Some(p) = resolved {
+                it.value = serde_json::Value::String(p.display().to_string());
+            }
+        }
+        let settings = Settings { file, items };
         let cfg = Config {
+            owner,
+            settings,
             agents,
             gateway: f.gateway,
             jobs: f.jobs,
@@ -933,6 +1147,52 @@ mod tests {
             .unwrap();
         assert_eq!(c.listen.port(), 7000);
         assert_eq!(c.database_url.as_deref(), Some("postgres://x@y/z"));
+    }
+
+    #[test]
+    fn settings_name_their_source_and_hide_secrets() {
+        let text = "[server]\nlisten = \"0.0.0.0:9000\"\n[database]\nmode = \"postgres\"\nurl = \"postgres://a:pw@b/c\"\n\
+                    [auth.email]\nsmtp_password = \"hunter2\"\n";
+        let c = parse(Some(text), &[("FORKBASE_MAX_ROWS", "50"), ("FORKBASE_GOOGLE_CLIENT_SECRET", "s3cret")]).unwrap();
+        let get = |sec: &str, key: &str| c.settings.items.iter().find(|i| i.section == sec && i.key == key).unwrap().clone();
+        let listen = get("server", "listen");
+        assert_eq!((listen.source, listen.value.as_str()), (Source::File, Some("0.0.0.0:9000")));
+        let rows = get("rest", "max_rows");
+        assert_eq!((rows.source, rows.var.as_deref(), rows.value.as_u64()), (Source::Env, Some("FORKBASE_MAX_ROWS"), Some(50)));
+        let pool = get("database", "pool_size");
+        assert_eq!((pool.source, pool.vars.clone()), (Source::Default, vec!["FORKBASE_POOL_SIZE"]));
+        for (sec, key, src) in [
+            ("database", "url", Source::File),
+            ("auth.email", "smtp_password", Source::File),
+            ("auth.google", "client_secret", Source::Env),
+        ] {
+            let s = get(sec, key);
+            assert_eq!((s.source, s.value.clone()), (src, serde_json::json!({ "secret": true, "set": true })), "{sec}.{key}");
+        }
+        assert_eq!(get("auth.github", "client_secret").value, serde_json::json!({ "secret": true, "set": false }));
+        let all = serde_json::to_string(&c.settings).unwrap();
+        assert!(!all.contains("hunter2") && !all.contains("s3cret") && !all.contains(":pw@"));
+        // folders are shown as the server uses them
+        assert!(Path::new(get("", "data").value.as_str().unwrap()).is_absolute());
+        assert_eq!(c.settings.file.as_deref(), Some(Path::new("forkbase.toml")));
+    }
+
+    #[test]
+    fn the_owner_comes_from_variables_only() {
+        let c = parse(Some("[database]\nmode = \"chronos\"\n"), &[]).unwrap();
+        assert_eq!(c.owner, None);
+        let c = parse(Some("[database]\nmode = \"chronos\"\n"), &[("FORKBASE_OWNER_EMAIL", " Ada@Example.test "), ("FORKBASE_OWNER_PASSWORD", "correct horse")]).unwrap();
+        assert_eq!(c.owner.as_ref().map(|o| (o.email.as_str(), o.password.as_str())), Some(("ada@example.test", "correct horse")));
+        assert!(!format!("{c:?}").contains("correct horse"), "the password is never printed");
+        for e in [
+            vec![("FORKBASE_OWNER_EMAIL", "ada@example.test")],
+            vec![("FORKBASE_OWNER_PASSWORD", "correct horse")],
+            vec![("FORKBASE_OWNER_EMAIL", "ada@example.test"), ("FORKBASE_OWNER_PASSWORD", "short")],
+            vec![("FORKBASE_OWNER_EMAIL", "nope"), ("FORKBASE_OWNER_PASSWORD", "correct horse")],
+            vec![("FORKBASE_OWNER_EMAIL", "ada@localhost"), ("FORKBASE_OWNER_PASSWORD", "correct horse")],
+        ] {
+            assert!(parse(Some("[database]\nmode = \"chronos\"\n"), &e).is_err(), "{e:?}");
+        }
     }
 
     #[test]

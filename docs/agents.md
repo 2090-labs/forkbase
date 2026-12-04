@@ -123,6 +123,7 @@ those settings, under the same rules.
 
 | `GET /runs/{id}/snapshot` | service, agent, run | what the run changed, kept when it was proposed: rows with before and after, effects, and for a trial the policy's verdict and its checks |
 | `GET /compare?a=&b=&ignore=` | service, agent | two runs' snapshots, row by row |
+| `GET /spend?days=7` | service | each agent's model spend a UTC day at a time (at most 90 days), beside its policy's `max_cost_usd`, `max_tokens`, `agent_daily_cost_usd` and `over_budget`; calls billed to no agent are `unattributed` |
 
 A run started with `"mode": "dry"` (or `eval`, `replay`) is a **trial**: it can't merge, sends nothing and records no
 events; proposing it keeps its snapshot, asks its policy what it would decide and discards it. It may have `setup`

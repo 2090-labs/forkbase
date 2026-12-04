@@ -20,6 +20,15 @@
   `thread:<id>`. `client.chat` in both SDKs; the **Agents, Chat** page.
 - Declared agents in chronos mode read their tables whole when row-level security is on (a policy for their role
   alone, matching its grants), as in postgres mode; before, such a table read as empty.
+- **Settings, Server**: every setting the server runs with and where it came from (`forkbase.toml`, a `FORKBASE_*`
+  variable, or the default), searchable; secrets only say whether they are set. `GET /platform/v1/settings`.
+- Model spend per agent: `GET /agents/v1/spend` gives each agent's spend a day at a time beside its policy's budgets.
+  The **Agents** page shows spend by agent, and each agent's spend today against its daily cap.
+- Runs: a decided run shows the rows it changed (its snapshot) and can be replayed from the run pane; pick two runs to
+  compare what they changed, row by row.
+- The dashboard's first sign-in is an email and a password, asked for during setup: the installer no longer lets it
+  be skipped in a terminal, `forkbase init` asks for it, and `FORKBASE_OWNER_EMAIL` with `FORKBASE_OWNER_PASSWORD` (or
+  `_FILE`) makes it at start for containers. The service key stays for scripts and recovery.
 
 ## 0.4.0 (2026-12-04)
 

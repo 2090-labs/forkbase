@@ -1,0 +1,104 @@
+/* Forkbase dashboard tokens, design system v3 "Ember" (see design-system/MASTER.md).
+   Near-black ground, soft lit cards with 14.5px corners, one ember-orange accent and three supporting hues (violet,
+   green, yellow) used for status and data. Inter for words, JetBrains Mono for code only. Dark is the default;
+   light keeps the same hues darkened until text reads at 4.5:1. Components use these names, never raw colours. */
+:root{
+  --space-1:4px;--space-2:7px;--space-3:10.5px;--space-4:15px;--space-5:18px;--space-6:21px;--space-8:28px;--space-10:36px;--space-12:43px;--space-16:57px;
+  --radius-sm:5px;--radius:7px;--radius-md:7px;--radius-lg:10.5px;--radius-xl:12.5px;--radius-full:999px;
+  --text-2xs:11.5px;--text-xs:12.5px;--text-sm:13px;--text-base:13.5px;--text-lg:16px;--text-xl:18px;--text-2xl:21px;--text-title:28px;--text-stat:39px;
+  --font-sans:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
+  --font-heading:var(--font-sans);
+  --font-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --ease:cubic-bezier(0.22,1,0.36,1);
+  --dur-fast:120ms;--dur:180ms;--dur-slow:280ms;
+  --topbar:56px;--sidebar:210px;--sidebar-collapsed:68px;--menu:220px;--sheet:680px;
+  --control-sm:30px;--control:36px;--control-lg:44px;--row:46px;--row-head:40px;
+  --icon:16px;--icon-nav:18px;--tile:36px;
+  --gap:18px;--page-pad:28px;--page-max:1260px;
+}
+.dark{
+  color-scheme:dark;
+  --bg:#090909;
+  --bg-surface-100:#161616;
+  --bg-surface-200:#202020;
+  --bg-surface-300:#2a2a2a;
+  --bg-overlay:#1a1a1a;
+  --bg-field:#111111;
+  --bg-hover:rgba(255,255,255,.05);
+  --bg-active:rgba(255,255,255,.08);
+  --bg-button:#1f1f1f;
+  --card:linear-gradient(180deg,#1d1d1d 0%,#161616 107px,#151515 100%);
+  --card-edge:inset 0 1px 0 rgba(255,255,255,.06);
+  --btn-edge:inset 0 1px 0 rgba(255,255,255,.08);
+  --fg:#f5f5f4;
+  --fg-light:#cfcfcd;
+  --fg-lighter:#9a9a98;
+  --fg-muted:#6a6a68;
+  --border:rgba(255,255,255,.07);
+  --border-control:rgba(255,255,255,.11);
+  --border-strong:rgba(255,255,255,.20);
+  --brand:#ff6b48;
+  --brand-fill:#fe4a23;
+  --brand-fill-hover:#ff6b48;
+  --brand-ink:#1a0500;
+  --brand-border:rgba(254,74,35,.45);
+  --brand-soft:rgba(254,74,35,.14);
+  --success:#2cd88a;--success-fill:#2cd88a;--success-ink:#04170d;--success-soft:rgba(44,216,138,.12);--success-border:rgba(44,216,138,.35);
+  --warning:#fee142;--warning-fill:#fee142;--warning-ink:#1c1700;--warning-soft:rgba(254,225,66,.12);--warning-border:rgba(254,225,66,.35);
+  --destructive:#ff6b81;--destructive-fill:#e11d48;--destructive-soft:rgba(244,63,94,.13);--destructive-border:rgba(244,63,94,.42);
+  --info:#a594ff;--info-fill:#9780fe;--info-soft:rgba(151,128,254,.14);--info-border:rgba(151,128,254,.42);
+  --violet:#9780fe;--violet-light:#bbaeff;
+  --scrim:rgba(0,0,0,.62);
+  --shadow-card:var(--card-edge);
+  --shadow-sheet:-32px 0 56.5px rgba(0,0,0,.55);
+  --shadow-pop:0 0 0 1px rgba(255,255,255,.08),0 14.5px 28.5px rgba(0,0,0,.45),0 35.5px 71.5px rgba(0,0,0,.4);
+  --dots:radial-gradient(rgba(255,255,255,.09) 1px,transparent 1.2px);
+  --stripes:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 2px,transparent 2px 8.5px);
+  --mark-main:#f5f5f4;--mark-world:#fe4a23;
+  --sql-kw:#bbaeff;--sql-str:#2cd88a;--sql-num:#fee142;--sql-cm:#6a6a68;
+  --chart-1:#9780fe;--chart-2:#2cd88a;--chart-3:#fe6438;--chart-4:#fee142;--chart-5:#bbaeff;
+}
+.light{
+  color-scheme:light;
+  --bg:#efefed;
+  --bg-surface-100:#ffffff;
+  --bg-surface-200:#f4f4f2;
+  --bg-surface-300:#e9e9e6;
+  --bg-overlay:#ffffff;
+  --bg-field:#fafaf9;
+  --bg-hover:rgba(0,0,0,.04);
+  --bg-active:rgba(0,0,0,.07);
+  --bg-button:#ffffff;
+  --card:#ffffff;
+  --card-edge:0 1px 2px rgba(0,0,0,.04),0 0 0 1px rgba(0,0,0,.03);
+  --btn-edge:0 1px 1px rgba(0,0,0,.04);
+  --fg:#141413;
+  --fg-light:#3a3a38;
+  --fg-lighter:#5f5f5c;
+  --fg-muted:#9a9a96;
+  --border:rgba(0,0,0,.08);
+  --border-control:rgba(0,0,0,.13);
+  --border-strong:rgba(0,0,0,.24);
+  --brand:#c2360f;
+  --brand-fill:#fe4a23;
+  --brand-fill-hover:#ff6b48;
+  --brand-ink:#1a0500;
+  --brand-border:rgba(194,54,15,.40);
+  --brand-soft:rgba(254,74,35,.10);
+  --success:#0f7a4b;--success-fill:#2cd88a;--success-ink:#04170d;--success-soft:rgba(44,216,138,.14);--success-border:rgba(15,122,75,.35);
+  --warning:#866b00;--warning-fill:#fee142;--warning-ink:#1c1700;--warning-soft:rgba(254,225,66,.26);--warning-border:rgba(134,107,0,.35);
+  --destructive:#c0213f;--destructive-fill:#e11d48;--destructive-soft:rgba(225,29,72,.08);--destructive-border:rgba(192,33,63,.35);
+  --info:#5b3fe0;--info-fill:#9780fe;--info-soft:rgba(151,128,254,.14);--info-border:rgba(91,63,224,.32);
+  --violet:#7b61f5;--violet-light:#bbaeff;
+  --scrim:rgba(20,20,19,.32);
+  --shadow-card:var(--card-edge);
+  --shadow-sheet:-32px 0 56.5px rgba(0,0,0,.12);
+  --shadow-pop:0 0 0 1px rgba(0,0,0,.06),0 10.5px 21px rgba(0,0,0,.08),0 28.5px 56.5px rgba(0,0,0,.10);
+  --dots:radial-gradient(rgba(0,0,0,.10) 1px,transparent 1.2px);
+  --stripes:repeating-linear-gradient(135deg,rgba(0,0,0,.05) 0 2px,transparent 2px 8.5px);
+  --mark-main:#141413;--mark-world:#fe4a23;
+  --sql-kw:#5b3fe0;--sql-str:#0f7a4b;--sql-num:#866b00;--sql-cm:#8a8a86;
+  --chart-1:#7b61f5;--chart-2:#16b873;--chart-3:#fe4a23;--chart-4:#e8c21a;--chart-5:#bbaeff;
+}
+@media (max-width:1100px){:root{--page-pad:18px;--gap:14.5px}}
+@media (prefers-reduced-motion:reduce){:root{--dur-fast:0ms;--dur:0ms;--dur-slow:0ms}}

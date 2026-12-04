@@ -70,6 +70,25 @@ async fn flow(mode: DbMode) {
     assert_eq!(p["agents"], true, "{p}");
     assert_eq!(p["counts"]["tables"], 0, "{p}");
 
+    // the settings the server runs with, each with its source; secrets only say whether they are set
+    assert_eq!(t.call(M::GET, "/platform/v1/settings", Some(&anon), None).await.0, 403);
+    let (s, st) = t.svc(M::GET, "/platform/v1/settings", None).await;
+    assert_eq!(s, 200, "{st}");
+    assert_eq!(st["mode"], mode.as_str(), "{st}");
+    let item = |sec: &str, key: &str| -> Value {
+        st["settings"].as_array().unwrap().iter().find(|i| i["section"] == sec && i["key"] == key).cloned().unwrap_or(Value::Null)
+    };
+    let pool = item("database", "pool_size");
+    assert_eq!((&pool["source"], &pool["var"], &pool["value"]), (&json!("env"), &json!("FORKBASE_POOL_SIZE"), &json!(4)), "{st}");
+    assert_eq!(item("rest", "max_rows")["source"], "default", "{st}");
+    assert_eq!(item("agents", "undo_window")["vars"], json!(["FORKBASE_UNDO_WINDOW"]), "{st}");
+    let url = item("database", "url");
+    assert_eq!(url["value"], json!({"secret": true, "set": mode == DbMode::Postgres}), "{st}");
+    if let Some(pg) = &pg {
+        assert!(!st.to_string().contains(&pg.url), "the database URL is never shown");
+    }
+    assert!(item("auth", "external_url")["value"].as_str().is_some_and(|u| u.starts_with("http://")), "{st}");
+
     // SQL as the owner: a statement each, in order; the REST schema reloads after
     let (s, q) = t
         .sql(

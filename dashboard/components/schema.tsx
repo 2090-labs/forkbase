@@ -133,7 +133,7 @@ function DefaultPick({ c, set }: { c: ColDraft; set: (p: Partial<ColDraft>) => v
               key={s}
               type="button"
               className="chip"
-              style={{ height: 22, fontSize: 11, padding: "0 6px" }}
+              style={{ height: 28, fontSize: 13, padding: "0 8px" }}
               onClick={() => (s === "identity" ? set({ identity: !c.identity, def: "" }) : set({ def: s, identity: false }))}
             >
               {s === "identity" && c.identity ? "no identity" : s}
@@ -150,8 +150,8 @@ function FkPick({ c, set, tables }: { c: ColDraft; set: (p: Partial<ColDraft>) =
   if (!c.fk)
     return (
       <div className="col-fk">
-        <button type="button" className="chip" style={{ height: 24, fontSize: 11 }} onClick={() => set({ fk: { table: "", column: "", onDelete: "no action" } })}>
-          <Icon name="plus" size={12} />Foreign key
+        <button type="button" className="chip" style={{ height: 32, fontSize: 13 }} onClick={() => set({ fk: { table: "", column: "", onDelete: "no action" } })}>
+          <Icon name="plus" size={14} />Foreign key
         </button>
       </div>
     );

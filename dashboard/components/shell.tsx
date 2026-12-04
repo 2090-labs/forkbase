@@ -5,7 +5,9 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, apiBase, getKey, Project, setApiBase, setKey, Table } from "@/lib/api";
 import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
-import { Btn, Callout, Check, Icon, Lockup, Menu, Pill, Secret, Sheet, Tip, useReturnFocus } from "./ui";
+import { RotatingText, RotatingTextContainer } from "@animate-ui/react/primitives/texts/rotating";
+import { ConnectAgent, ConnectProject } from "./connect";
+import { Btn, Callout, Check, Icon, Lockup, Menu, Pill, Secret, Sheet, Tabs, Tip, useReturnFocus } from "./ui";
 
 // ---- the project, once signed in ----
 type Ctx = { project: Project; reload: () => Promise<void>; signOut: () => void };
@@ -127,7 +129,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
   return (
     <main className="signin split">
       <section className="si-main">
-      <Lockup size={26} />
+      <Lockup size={23} />
       <form
         className="box"
         aria-busy={mode === "checking"}
@@ -209,7 +211,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           type="submit"
           kind="primary"
           disabled={busy || mode === "checking" || (mode === "password" ? !email.trim() || !password : !k.trim())}
-          style={{ height: 32, justifyContent: "center" }}
+          style={{ justifyContent: "center" }}
         >
           {busy ? "Checking…" : "Sign in"}
         </Btn>
@@ -231,53 +233,13 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
       </section>
       <aside className="si-aside" aria-hidden="true">
         <h2>
-          Every agent run works in <em>a fork</em> of your data. <span>Policy merges the rest, or holds it for you.</span>
+          Every{" "}
+          <RotatingTextContainer text={["agent run", "dry run", "eval case", "replay"]} duration={2600} align="start" className="si-rot">
+            <RotatingText />
+          </RotatingTextContainer>{" "}
+          works in a fork of your data.
         </h2>
-        <div className="si-demo">
-          <div className="si-bar">
-            <span className="ok" />
-            <span>
-              main · runs · <b>1 held</b>
-            </span>
-            <span className="sp" />
-            <span>today</span>
-          </div>
-          <div className="si-run">
-            <i className="sq" />
-            <div>
-              <b>claude/</b>pricing-fix<small>14 rows in prices</small>
-            </div>
-            <em>Merged by policy</em>
-          </div>
-          <div className="si-run">
-            <i className="sq" />
-            <div>
-              <b>scout/</b>add-index<small>index on orders (customer_id)</small>
-            </div>
-            <em>Merged by policy</em>
-          </div>
-          <div className="si-held">
-            <div className="si-run">
-              <i className="sq w" />
-              <div>
-                <b>cursor/</b>cleanup
-              </div>
-            </div>
-            <p>Held for you: deletes 657 rows (policy allows 0)</p>
-            <div className="si-meter">
-              <span>rows</span>
-              <i style={{ ["--n" as string]: 0.66 }} />
-              <span>657 / 1,000</span>
-              <span>deletes</span>
-              <i className="bad" style={{ ["--n" as string]: 1 }} />
-              <span>657 / 0</span>
-            </div>
-            <div className="gap2">
-              <span className="btn btn-primary">Merge</span>
-              <span className="btn">Discard</span>
-            </div>
-          </div>
-        </div>
+        <p>Merge policies decide what reaches main. Anything they hold waits for you.</p>
       </aside>
     </main>
   );
@@ -285,28 +247,56 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 
 // ---- frame ----
 type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "api" | "settings";
-const RAIL: { s: Section; href: string; icon: string; label: string; split?: boolean }[] = [
-  { s: "home", href: "/", icon: "home", label: "Project overview" },
-  { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
-  { s: "sql", href: "/sql/", icon: "sql", label: "SQL editor" },
-  { s: "database", href: "/database/", icon: "db", label: "Database", split: true },
-  { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
-  { s: "storage", href: "/storage/", icon: "folder", label: "Storage" },
-  { s: "realtime", href: "/realtime/", icon: "radio", label: "Realtime" },
-  { s: "agents", href: "/agents/approvals/", icon: "bot", label: "Agents" },
-  { s: "jobs", href: "/jobs/", icon: "zap", label: "Jobs" },
-  { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
-  { s: "api", href: "/api/", icon: "code", label: "API docs" },
+type NavItem = { s: Section; href: string; icon: string; label: string };
+const NAV: { label?: string; items: NavItem[] }[] = [
+  { items: [{ s: "home", href: "/", icon: "home", label: "Overview" }] },
+  {
+    label: "Data",
+    items: [
+      { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
+      { s: "sql", href: "/sql/", icon: "sql", label: "SQL editor" },
+      { s: "database", href: "/database/", icon: "db", label: "Database" },
+      { s: "storage", href: "/storage/", icon: "folder", label: "Storage" },
+      { s: "realtime", href: "/realtime/", icon: "radio", label: "Realtime" },
+    ],
+  },
+  {
+    label: "Agents",
+    items: [
+      { s: "agents", href: "/agents/approvals/", icon: "bot", label: "Agents" },
+      { s: "jobs", href: "/jobs/", icon: "zap", label: "Jobs" },
+    ],
+  },
+  {
+    label: "Platform",
+    items: [
+      { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
+      { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
+      { s: "api", href: "/api/", icon: "code", label: "API docs" },
+    ],
+  },
 ];
 
 export function Frame({ section, menu, menuTitle, children, full, wide }: { section: Section; menu?: ReactNode; menuTitle?: ReactNode; children: ReactNode; full?: boolean; wide?: boolean }) {
   const { project } = useProject();
-  const [connect, setConnect] = useState(false);
+  const [connect, setConnect] = useState<ConnectTab | null>(null);
   const [palette, setPalette] = useState(false);
   const [nav, setNav] = useState(false);
+  // The sidebar folds to a rail on its own and opens over the page while the pointer (or focus) is on it. Pinning keeps
+  // it open beside the page. Stored as "pinned" in fb.side; anything else is the folding rail.
+  const [pinned, setPinned] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const peekSoon = (on: boolean) => {
+    clearTimeout(peekTimer.current);
+    peekTimer.current = setTimeout(() => setPeek(on), on ? 120 : 220);
+  };
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  const collapsed = !pinned && !peek;
   const path = usePathname();
   const search = useSearchParams();
   useEffect(() => setNav(false), [path, search]);
+  useEffect(() => setPinned(localStorage.getItem("fb.side") === "pinned"), []);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -318,51 +308,81 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
     document.addEventListener("keydown", k);
     return () => document.removeEventListener("keydown", k);
   }, []);
+  const pin = () => {
+    const next = !pinned;
+    setPinned(next);
+    setPeek(false);
+    localStorage.setItem("fb.side", next ? "pinned" : "auto");
+  };
   const held = project.counts.held ?? 0;
   return (
-    <div className="app">
-      <TopBar onConnect={() => setConnect(true)} onSearch={() => setPalette(true)} nav={nav} onNav={() => setNav(!nav)} />
-      <div className={`body ${menu ? "" : "nomenu"} ${nav ? "nav-open" : ""}`}>
-        {nav && <div className="scrim nav-scrim" onClick={() => setNav(false)} aria-hidden="true" />}
-        <nav className="rail" id="fb-nav" aria-label="Products">
-          {RAIL.map((r) => (
-            <RailLink key={r.s} r={r} on={r.s === section} badge={r.s === "agents" && held > 0 ? held : 0} />
-          ))}
-          <span className="sp" />
-          <RailLink r={{ href: "/settings/", icon: "settings", label: "Project settings" }} on={section === "settings"} badge={0} />
-        </nav>
-        {menu && (
-          <aside className="menu" aria-label={`${typeof menuTitle === "string" ? menuTitle : section} menu`}>
-            <div className="menu-head">{menuTitle}</div>
-            {menu}
-            <ModeCard />
-          </aside>
-        )}
-        <main className="page">
-          <div className={`wrap ${full ? "full" : ""} ${wide ? "wide" : ""}`}>{children}</div>
-        </main>
+    <div className={`app ${pinned ? "" : "rail"} ${collapsed ? "collapsed" : ""} ${peek && !pinned ? "peek" : ""} ${nav ? "nav-open" : ""}`}>
+      <nav
+        className="side"
+        id="fb-nav"
+        aria-label="Products"
+        onMouseEnter={() => !pinned && peekSoon(true)}
+        onMouseLeave={() => !pinned && peekSoon(false)}
+        onFocus={(e) => !pinned && e.target.matches(":focus-visible") && peekSoon(true)}
+        onBlur={(e) => !pinned && !e.currentTarget.contains(e.relatedTarget as Node | null) && peekSoon(false)}
+      >
+        <div className="side-brand">
+          <Link href="/" aria-label="Forkbase home">
+            <Lockup size={23} />
+          </Link>
+          {!collapsed && (
+            <Tip label={pinned ? "Fold sidebar on its own" : "Keep sidebar open"}>
+              <Btn kind="ghost" small iconOnly icon={pinned ? "left" : "right"} className="side-collapse" aria-label={pinned ? "Fold sidebar on its own" : "Keep sidebar open"} aria-pressed={pinned} onClick={pin} />
+            </Tip>
+          )}
+        </div>
+        {NAV.map((g, i) => (
+          <div className="side-group" key={i}>
+            {g.label && <h6>{g.label}</h6>}
+            {g.items.map((r) => (
+              <SideLink key={r.s} r={r} on={r.s === section} count={r.s === "agents" ? held : 0} collapsed={collapsed} />
+            ))}
+          </div>
+        ))}
+        <span className="sp" />
+        <div className="side-foot">
+          <SideLink r={{ s: "settings", href: "/settings/", icon: "settings", label: "Settings" }} on={section === "settings"} count={0} collapsed={collapsed} />
+          <ModeCard />
+        </div>
+      </nav>
+      {nav && <div className="scrim nav-scrim" onClick={() => setNav(false)} aria-hidden="true" />}
+      <div className="main">
+        <TopBar onConnect={setConnect} onSearch={() => setPalette(true)} nav={nav} onNav={() => setNav(!nav)} />
+        <div className={`body ${menu ? "" : "nomenu"} ${nav ? "nav-open" : ""}`}>
+          {menu && (
+            <aside className="menu" aria-label={`${typeof menuTitle === "string" ? menuTitle : section} menu`}>
+              <div className="menu-head">{menuTitle}</div>
+              {menu}
+            </aside>
+          )}
+          <main className="page">
+            <div className={`wrap ${full ? "full" : ""} ${wide ? "wide" : ""}`}>{children}</div>
+          </main>
+        </div>
       </div>
-      <ConnectSheet open={connect} onClose={() => setConnect(false)} />
+      <ConnectSheet tab={connect} onTab={setConnect} onClose={() => setConnect(null)} />
       <Palette open={palette} onClose={() => setPalette(false)} />
     </div>
   );
 }
 
-function RailLink({ r, on, badge }: { r: { href: string; icon: string; label: string; split?: boolean }; on: boolean; badge: number }) {
-  return (
-    <>
-      <Tip label={r.label}>
-        <Link href={r.href} aria-label={badge ? `${r.label}, ${badge} waiting` : r.label} aria-current={on ? "page" : undefined}>
-          <Icon name={r.icon} />
-          {badge > 0 && <span className="badge" />}
-        </Link>
-      </Tip>
-      {r.split && <hr />}
-    </>
+function SideLink({ r, on, count, collapsed }: { r: NavItem; on: boolean; count: number; collapsed: boolean }) {
+  const link = (
+    <Link className="nav" href={r.href} aria-label={count ? `${r.label}, ${count} waiting` : r.label} aria-current={on ? "page" : undefined}>
+      <Icon name={r.icon} />
+      <span className="tx">{r.label}</span>
+      {count > 0 && <span className="count">{count}</span>}
+    </Link>
   );
+  return collapsed ? <Tip label={r.label}>{link}</Tip> : link;
 }
 
-function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; onSearch: () => void; nav: boolean; onNav: () => void }) {
+function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab) => void; onSearch: () => void; nav: boolean; onNav: () => void }) {
   const router = useRouter();
   const { project, signOut } = useProject();
   const [dark, setDark] = useState(true);
@@ -382,32 +402,43 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
   return (
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
-      <Link href="/" className="brand" aria-label="Forkbase home">
-        <Lockup size={22} />
-      </Link>
       <nav className="crumb" aria-label="Project">
-        <span className="slash hide-sm" aria-hidden="true">/</span>
-        <Link href="/settings/" className="hide-sm" style={{ display: "flex", alignItems: "center", gap: 8, height: 26, padding: "0 8px", borderRadius: 6 }}>
-          <span className="world" style={{ fontFamily: "var(--font-sans)", fontSize: 13 }}>{host}</span>
+        <Link href="/settings/" className="hide-sm">
+          <span className="host">{host}</span>
           <Pill>{project.mode}</Pill>
         </Link>
-        <span className="slash" aria-hidden="true">/</span>
-        <Link href="/agents/worlds/" style={{ display: "flex", alignItems: "center", gap: 8, height: 26, padding: "0 8px", borderRadius: 6, minWidth: 0 }} aria-label="World: main">
-          <Icon name="branch" size={14} style={{ color: "var(--fg-lighter)" }} />
+        <span className="slash hide-sm" aria-hidden="true">/</span>
+        <Link href="/agents/worlds/" aria-label="World: main">
+          <Icon name="branch" style={{ color: "var(--fg-lighter)" }} />
           <span className="world">main</span>
-          <span className="pill brand hide-sm">Production</span>
         </Link>
       </nav>
-      <Btn kind="ghost" icon="plug" className="hide-sm" style={{ marginLeft: 8 }} onClick={onConnect}>
-        Connect
-      </Btn>
       <span className="sp" />
       {me.kind === "member" && me.role !== "admin" && <span className="pill hide-sm" title="What your role lets you do: Project settings, Team">{me.role}</span>}
       <button className="search" aria-label="Search (Command K)" onClick={onSearch}>
         <Icon name="search" size={14} />
-        <span>Search…</span>
+        <span>Search pages and tables…</span>
         <kbd>⌘K</kbd>
       </button>
+      <span className="hide-sm">
+        <Menu
+          label="Connect"
+          trigger={
+            <button type="button" className="btn">
+              <Icon name="plug" />
+              Connect
+              <Icon name="down" size={14} style={{ color: "var(--fg-lighter)" }} />
+            </button>
+          }
+          items={[
+            { label: "Connect project", icon: "plug", onSelect: () => onConnect("project") },
+            { label: "Connect agent", icon: "bot", onSelect: () => onConnect("agent") },
+          ]}
+        />
+      </span>
+      <Tip label={dark ? "Light theme" : "Dark theme"}>
+        <Btn iconOnly icon={dark ? "sun" : "moon"} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"} onClick={flip} />
+      </Tip>
       <Menu
         label="Account"
         trigger={
@@ -418,7 +449,8 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
         items={[
           { group: who },
           { label: dark ? "Light theme" : "Dark theme", icon: dark ? "sun" : "moon", onSelect: flip },
-          { label: "Connect to your project", icon: "plug", onSelect: onConnect },
+          { label: "Connect project", icon: "plug", onSelect: () => onConnect("project") },
+          { label: "Connect agent", icon: "bot", onSelect: () => onConnect("agent") },
           { label: "API keys", icon: "key2", onSelect: () => router.push("/settings/?tab=keys") },
           { label: "Search", icon: "search", hint: <kbd>⌘K</kbd>, onSelect: onSearch },
           "sep",
@@ -476,44 +508,32 @@ export function MenuLink({ href, on, children, n, mono }: { href: string; on?: b
 }
 
 // ---- connect ----
-function ConnectSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { project } = useProject();
-  const url = typeof window === "undefined" ? "" : apiBase();
-  const js = `import { createClient } from '@supabase/supabase-js'
+type ConnectTab = "project" | "agent";
 
-const forkbase = createClient(
-  '${url}',
-  process.env.FORKBASE_ANON_KEY,
-  { auth: { flowType: 'pkce' } },
-)`;
-  const env = `FORKBASE_URL=${url}\nFORKBASE_ANON_KEY=${project.keys.anon}\nFORKBASE_SERVICE_ROLE_KEY=<service key: servers only>`;
-  const agent = `curl -X POST ${url}/agents/v1/runs \\
-  -H "apikey: $FORKBASE_SERVICE_ROLE_KEY" \\
-  -H "authorization: Bearer $AGENT_TOKEN" \\
-  -d '{"intent": "close duplicate claims"}'
-# answers database_url: any Postgres driver works on the run's own world`;
+/** The header's Connect sheet: wire an app to this project, or connect an AI client as an agent. */
+function ConnectSheet({ tab, onTab, onClose }: { tab: ConnectTab | null; onTab: (t: ConnectTab) => void; onClose: () => void }) {
+  const { project } = useProject();
+  const t = tab ?? "project";
   return (
-    <Sheet open={open} onClose={onClose} title="Connect to your project">
-      <p className="muted">Forkbase speaks the Supabase APIs, so supabase-js and the other Supabase clients work as they are.</p>
-      <div className="stack">
-        <span className="label">Project URL</span>
-        <Secret value={url} label="the project URL" />
-        <span className="label">Anon key · browsers and phones</span>
-        <Secret value={project.keys.anon} label="the anon key" />
-        <span className="label">Service role key · servers only</span>
-        {project.keys.service_role ? <Secret value={project.keys.service_role} label="the service_role key" /> : <span className="muted">Admins only.</span>}
-      </div>
-      <Callout tone="warn" title="Keep the service key on servers">
-        It bypasses row level security. Browsers and apps use the anon key.
-      </Callout>
-      <div className="stack">
-        <span className="label">supabase-js</span>
-        <pre className="code" tabIndex={0}>{js}</pre>
-        <span className="label">.env</span>
-        <pre className="code" tabIndex={0}>{env}</pre>
-        <span className="label">An agent run</span>
-        <pre className="code" tabIndex={0}>{agent}</pre>
-      </div>
+    <Sheet
+      open={tab !== null}
+      onClose={onClose}
+      wide
+      title="Connect"
+      head={
+        <Tabs
+          small
+          label="Connect"
+          value={t}
+          onChange={onTab}
+          tabs={[
+            { id: "project", label: "Project" },
+            { id: "agent", label: "Agent" },
+          ]}
+        />
+      }
+    >
+      {t === "project" ? <ConnectProject project={project} onClose={onClose} /> : <ConnectAgent project={project} onClose={onClose} />}
     </Sheet>
   );
 }
@@ -528,7 +548,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Row level security policies", href: "/auth/policies/", g: "Auth" },
   { label: "Sign-in methods", href: "/auth/settings/", g: "Auth" },
   { label: "Redirect URLs", href: "/auth/settings/?tab=urls", g: "Auth" },
-  { label: "Google and GitHub sign-in", href: "/auth/settings/?tab=providers", g: "Auth" },
+  { label: "Third-party sign-in (Google, GitHub)", href: "/auth/settings/?tab=providers", g: "Auth" },
   { label: "Email and SMTP", href: "/auth/settings/?tab=email", g: "Auth" },
   { label: "Email templates", href: "/auth/settings/?tab=templates", g: "Auth" },
   { label: "API docs", href: "/api/", g: "Page" },
@@ -551,7 +571,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Triggers", href: "/jobs/triggers/", g: "Jobs" },
   { label: "API logs", href: "/logs/", g: "Logs" },
   { label: "Agent events", href: "/logs/?src=agents", g: "Logs" },
-  { label: "Schema diagram", href: "/database/?tab=diagram", g: "Database" },
+  { label: "Visualiser", href: "/database/?tab=diagram", g: "Database" },
   { label: "Indexes", href: "/database/?tab=indexes", g: "Database" },
   { label: "Views", href: "/database/?tab=views", g: "Database" },
   { label: "Functions (SQL)", href: "/database/?tab=functions", g: "Database" },

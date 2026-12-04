@@ -750,3 +750,56 @@ mod tests {
         assert_eq!(member_key(&h), None);
     }
 }
+
+/// What `forkbase init` leaves for the first start when it asked for the dashboard's sign-in: `{email, hash}`, the
+/// password already an Argon2 hash. The start makes the member and deletes the file.
+pub const PENDING_OWNER: &str = "owner.pending.json";
+
+/// The dashboard's first admin, at start: from `forkbase init`'s file, then from `FORKBASE_OWNER_EMAIL` and
+/// `FORKBASE_OWNER_PASSWORD`. Only made when no member has that email, so a restart never resets a password changed
+/// since.
+pub async fn first_owner(app: &App, owner: Option<&fb_core::Owner>) -> Result<(), String> {
+    let file = app.data.join(PENDING_OWNER);
+    if let Ok(text) = std::fs::read_to_string(&file) {
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let (Some(email), Some(hash)) = (v["email"].as_str(), v["hash"].as_str()) else {
+            return Err(format!("{}: needs email and hash", file.display()));
+        };
+        make_owner(app, email, None, Some(hash)).await?;
+        std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    if let Some(o) = owner {
+        make_owner(app, &o.email, Some(o.password.as_str()), None).await?;
+    }
+    Ok(())
+}
+
+async fn make_owner(app: &App, email: &str, password: Option<&str>, hash: Option<&str>) -> Result<(), String> {
+    let email = email.trim().to_lowercase();
+    if !plain_email(&email) {
+        return Err(format!("the dashboard sign-in {email:?} is not an email address"));
+    }
+    let c = app.db.conn().await.map_err(|e| e.to_string())?;
+    if !c.query("select id from forkbase.members where email = $1", &[&email]).await.map_err(|e| e.to_string())?.is_empty() {
+        tracing::debug!(%email, "the dashboard sign-in exists already");
+        return Ok(());
+    }
+    let id = fb_core::id("mem_");
+    c.execute(
+        "insert into forkbase.members (id, email, name, role, key_hash, created_by, created_at) values ($1, $2, $3, $4, $5, $6, $7)",
+        &[&id, &email, &None::<String>, &Role::Admin.as_str(), &fb_core::sha256_hex(&fb_core::token(KEY_PREFIX)), &"forkbase start", &now_ms()],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    match (password, hash) {
+        (Some(p), _) => store_password(&c, &id, p.to_string()).await.map_err(|e| e.message)?,
+        (None, Some(h)) => {
+            c.execute("insert into forkbase.member_passwords (member_id, hash, updated_at) values ($1, $2, $3)", &[&id, &h, &now_ms()])
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        (None, None) => {}
+    }
+    tracing::info!(%email, "the dashboard can be signed in to with this email and its password (an admin)");
+    Ok(())
+}

@@ -62,6 +62,8 @@ pub struct App {
     /// This server's own address and service key: eval runs call its API as `forkbase eval` would.
     pub(crate) self_url: String,
     pub(crate) service_key: String,
+    /// Every setting the server runs with and where it came from (`GET /platform/v1/settings`).
+    pub settings: std::sync::Arc<fb_core::Settings>,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -280,7 +282,9 @@ async fn bring_up(
         observe,
         self_url: format!("http://{}", host_port(addr)),
         service_key: keys.service_role.clone(),
+        settings: std::sync::Arc::new(cfg.settings.clone()),
     };
+    team::first_owner(&app, cfg.owner.as_ref()).await.map_err(|e| format!("the dashboard sign-in: {e}"))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
     let server = tokio::spawn(async move {
