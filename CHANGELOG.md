@@ -8,6 +8,11 @@
   tools are called at once; write tools take the caller's run (`forkbase_run`) and are called only after it merges.
   Over `/mcp` and in declared agents (`tools: - mcp: [...]`); `search_tools` and `call_tool` past 20 tools; the
   **Agents, Tools** page.
+- Evals on the server: suites saved by name (`forkbase eval --push`, or the dashboard) and run on the server against
+  the deployed code or a version, one case at a time, each case's result kept (what failed, its trials, its cost);
+  a suite's `max_cost_usd` skips the rest once spent (also in `forkbase eval`), and a run can be stopped. Compare two
+  runs case by case: cases now failing or passing, whether the outcome (rows, effects, verdict) changed, and the cost
+  and time. The **Agents, Evals** pages; `/evals/v1`.
 
 ## 0.4.0 (2026-12-04)
 

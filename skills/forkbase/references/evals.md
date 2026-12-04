@@ -104,6 +104,7 @@ function, and its expectations are checked against the job and the snapshot.
 function = "triage"
 ignore_columns = ["updated_at"]     # left out when a case's repeats are compared
 decision_columns = ["status"]       # optional: repeats must agree on these columns only
+max_cost_usd = 0.50                 # optional: no more cases start once its model calls cost this
 
 [[case]]
 name = "approves a small claim"
@@ -159,6 +160,41 @@ FAIL  triage / holds a big claim  (0/1 runs, 1.3s)
 
 It exits 1 when a case fails. `--junit` writes JUnit XML, which CI systems show as test results; `--timeout` (300)
 bounds one run of a case.
+
+### On the server
+
+A suite can also be kept on the server and run there, so the team sees every run in the dashboard (**Agents,
+Evals**) and compares one version of an agent with another.
+
+```bash
+forkbase eval --push evals/                   # saves each suite (named by its file) on the server
+```
+
+Or paste it into **New suite**. A suite is checked when it is saved. From its page, an operator or admin runs it
+against the deployed code or a version (`Run suite`); its cases run one at a time on the server, the same way `forkbase
+eval` runs them, and the page shows each case as it ends: what failed, the trials it made (open in **Runs**), what its
+model calls cost. **Stop** ends a run after the case in progress; once the suite's `max_cost_usd` is spent, the rest
+are skipped. A run whose server stopped is shown `interrupted`.
+
+**Compare** puts two runs side by side, case by case: which cases now fail or now pass, whether the first trial of
+each changed the same rows, queued the same effects and got the same verdict (leaving out the suite's
+`ignore_columns`), and the change in cost and time. Run the suite before and after a change of prompt, model or code,
+then compare.
+
+| Route (service key; members by role) | |
+|---|---|
+| `GET /evals/v1/suites` | every suite with its last 12 runs |
+| `GET /evals/v1/suites/{name}` | one suite: its file, its cases, its runs |
+| `PUT /evals/v1/suites/{name}` | `{"body": "<toml>"}` saves it (admins) |
+| `DELETE /evals/v1/suites/{name}` | the suite and its runs (admins) |
+| `POST /evals/v1/suites/{name}/runs` | `{"version"?: n}` starts a run, answered at once (`202`, status `running`); operators and admins |
+| `GET /evals/v1/runs?suite=&limit=` | runs, newest first |
+| `GET /evals/v1/runs/{id}` | a run and each case's result: `status` (`pending`, `running`, `passed`, `failed`, `skipped`), `failures`, `runs` (its trials), `cost_usd`, `seconds` |
+| `POST /evals/v1/runs/{id}/stop` | no more cases start; operators and admins |
+| `GET /evals/v1/compare?a=&b=&ignore=` | two runs case by case: `summary` (`fixed`, `broken`, `changed_outcomes`), and per case `a`, `b`, `same_status`, `same_outcome`, `outcome` (as `/agents/v1/compare`), `cost_delta_usd`, `seconds_delta` |
+
+A run's status: `running`, `passed`, `failed`, `stopped` (stopped, or its budget spent: see `error`), `error`, or
+`interrupted`.
 
 ## Replay
 

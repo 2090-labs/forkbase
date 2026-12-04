@@ -5,6 +5,7 @@
 //! ```toml
 //! function = "triage"                  # the agent function every case runs
 //! ignore_columns = ["updated_at"]      # left out when a case's repeats are compared
+//! max_cost_usd = 0.50                  # optional: no more cases start once the suite's model calls cost this
 //! decision_columns = ["status"]        # optional: repeats must agree on these columns only
 //!
 //! [[case]]
@@ -112,6 +113,8 @@ pub struct Suite {
     pub function: String,
     pub ignore_columns: Vec<String>,
     pub decision_columns: Vec<String>,
+    /// No more cases start once the suite's runs cost this much.
+    pub max_cost_usd: Option<f64>,
     pub cases: Vec<Case>,
 }
 
@@ -157,7 +160,12 @@ impl Suite {
             }
             cases.push(Case { name, payload: c["payload"].clone(), setup: c["setup"].clone(), repeat, expect });
         }
+        let max_cost_usd = match &v["max_cost_usd"] {
+            Value::Null => None,
+            m => Some(m.as_f64().filter(|m| *m >= 0.0).ok_or_else(|| at("max_cost_usd: a number of dollars".into()))?),
+        };
         Ok(Suite {
+            max_cost_usd,
             file: file.to_path_buf(),
             function,
             ignore_columns: strings(&v["ignore_columns"], "ignore_columns").map_err(at)?,
@@ -203,12 +211,39 @@ pub struct Outcome {
     pub failures: Vec<String>,
     pub seconds: f64,
     pub jobs: Vec<String>,
+    /// The agent runs (trials) its repeats made, in order.
+    pub run_ids: Vec<String>,
+    /// What its runs' model calls cost.
+    pub cost_usd: f64,
+    /// Not run: the suite's `max_cost_usd` was spent.
+    pub skipped: bool,
 }
 
 impl Outcome {
     pub fn ok(&self) -> bool {
-        self.failures.is_empty() && self.passed == self.runs
+        self.skipped || self.failures.is_empty() && self.passed == self.runs
     }
+
+    /// A case not run because the suite's budget was spent.
+    pub fn skip(suite: &Suite, case: &Case) -> Outcome {
+        Outcome {
+            suite: suite_name(suite),
+            case: case.name.clone(),
+            passed: 0,
+            runs: case.repeat,
+            failures: vec![],
+            seconds: 0.0,
+            jobs: vec![],
+            run_ids: vec![],
+            cost_usd: 0.0,
+            skipped: true,
+        }
+    }
+}
+
+/// A suite's name: its file's name without `.toml`.
+pub fn suite_name(suite: &Suite) -> String {
+    suite.file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
 /// Whether `got` holds every key of `want` with an equal value (numbers and strings compared loosely: 1 and "1").
@@ -355,19 +390,25 @@ fn checks_of(case: &Case) -> Value {
     )
 }
 
-/// Runs one case (all its repeats).
-pub async fn run_case(server: &Server, suite: &Suite, case: &Case, timeout: Duration) -> Outcome {
+/// Runs one case (all its repeats), at the function's deployed code or at `version`.
+pub async fn run_case(server: &Server, suite: &Suite, case: &Case, timeout: Duration, version: Option<i64>) -> Outcome {
     let t = Instant::now();
     let mut out = Outcome {
-        suite: suite.file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+        suite: suite_name(suite),
         case: case.name.clone(),
         passed: 0,
         runs: case.repeat,
         failures: vec![],
         seconds: 0.0,
         jobs: vec![],
+        run_ids: vec![],
+        cost_usd: 0.0,
+        skipped: false,
     };
-    let body = json!({ "mode": "eval", "payload": case.payload, "setup": case.setup, "checks": checks_of(case) });
+    let mut body = json!({ "mode": "eval", "payload": case.payload, "setup": case.setup, "checks": checks_of(case) });
+    if let Some(v) = version {
+        body["version"] = json!(v);
+    }
     let mut snaps: Vec<Value> = vec![];
     for n in 1..=case.repeat {
         let tag = if case.repeat > 1 { format!("run {n}: ") } else { String::new() };
@@ -379,11 +420,15 @@ pub async fn run_case(server: &Server, suite: &Suite, case: &Case, timeout: Dura
             }
         };
         out.jobs.push(job["id"].as_str().unwrap_or_default().to_string());
+        if let Some(r) = job["run"].as_str().or(job["merge"]["run"].as_str()) {
+            out.run_ids.push(r.to_string());
+        }
         let snap = match server.snapshot(&job).await {
             Ok(s) => s,
             // a job that failed before its run was proposed has no snapshot: only its status can be judged
             Err(_) => json!({ "changes": [], "effects": [], "checks": [], "would": {} }),
         };
+        out.cost_usd += snap["usage"]["cost_usd"].as_f64().unwrap_or(0.0);
         let bad = check(case, &job, &snap);
         if bad.is_empty() {
             out.passed += 1;
@@ -421,12 +466,20 @@ pub async fn run_case(server: &Server, suite: &Suite, case: &Case, timeout: Dura
     out
 }
 
-/// Runs every case of every suite, one at a time.
+/// Runs every case of every suite, one at a time; once a suite's `max_cost_usd` is spent, its other cases are skipped.
 pub async fn run(server: &Server, suites: &[Suite], timeout: Duration, mut each: impl FnMut(&Outcome)) -> Vec<Outcome> {
     let mut all = vec![];
     for s in suites {
+        let mut spent = 0.0;
         for c in &s.cases {
-            let o = run_case(server, s, c, timeout).await;
+            if s.max_cost_usd.is_some_and(|m| spent >= m) {
+                let o = Outcome::skip(s, c);
+                each(&o);
+                all.push(o);
+                continue;
+            }
+            let o = run_case(server, s, c, timeout, None).await;
+            spent += o.cost_usd;
             each(&o);
             all.push(o);
         }
@@ -458,7 +511,9 @@ pub fn junit(outcomes: &[Outcome]) -> String {
         ));
         for c in cases {
             x.push_str(&format!("    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"", xml(suite), xml(&c.case), c.seconds));
-            if c.ok() {
+            if c.skipped {
+                x.push_str(">\n      <skipped message=\"the suite's max_cost_usd was spent\"/>\n    </testcase>\n");
+            } else if c.ok() {
                 x.push_str("/>\n");
             } else {
                 let msg = format!("{}/{} runs passed", c.passed, c.runs);
@@ -529,6 +584,8 @@ setup.sql = "insert into claims values (1)"
         assert_eq!(bad.len(), 4, "{bad:?}");
         assert!(Suite::parse(Path::new("x.toml"), "function = \"f\"\n[[case]]\n[[case.expect]]\nsql = \"select 1\"\n").is_err());
         assert!(Suite::parse(Path::new("x.toml"), "[[case]]\n").is_err());
+        assert!(Suite::parse(Path::new("x.toml"), "function = \"f\"\nmax_cost_usd = \"lots\"\n[[case]]\n").is_err());
+        assert_eq!(Suite::parse(Path::new("x.toml"), "function = \"f\"\nmax_cost_usd = 0.5\n[[case]]\n").unwrap().max_cost_usd, Some(0.5));
     }
 
     #[test]
@@ -541,7 +598,18 @@ setup.sql = "insert into claims values (1)"
 
     #[test]
     fn junit_is_written() {
-        let o = Outcome { suite: "triage".into(), case: "a <b>".into(), passed: 1, runs: 2, failures: vec!["run 2: x & y".into()], seconds: 1.5, jobs: vec![] };
+        let o = Outcome {
+            suite: "triage".into(),
+            case: "a <b>".into(),
+            passed: 1,
+            runs: 2,
+            failures: vec!["run 2: x & y".into()],
+            seconds: 1.5,
+            jobs: vec![],
+            run_ids: vec![],
+            cost_usd: 0.0,
+            skipped: false,
+        };
         let ok = Outcome { case: "fine".into(), passed: 1, runs: 1, failures: vec![], ..o.clone() };
         let x = junit(&[o, ok]);
         assert!(x.contains("tests=\"2\" failures=\"1\""));

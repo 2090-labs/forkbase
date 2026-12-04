@@ -9,6 +9,7 @@
 //!
 //! `Running::stop` takes it down in the other order.
 
+pub mod eval_runs;
 pub mod evals;
 pub mod http;
 pub mod mcp;
@@ -58,6 +59,9 @@ pub struct App {
     pub connection: serde_json::Value,
     /// The run ledger and its export.
     pub observe: fb_observe::Observe,
+    /// This server's own address and service key: eval runs call its API as `forkbase eval` would.
+    pub(crate) self_url: String,
+    pub(crate) service_key: String,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -274,6 +278,8 @@ async fn bring_up(
         database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
         connection: ops::connection(cfg, url, addr),
         observe,
+        self_url: format!("http://{}", host_port(addr)),
+        service_key: keys.service_role.clone(),
     };
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());

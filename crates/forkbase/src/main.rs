@@ -130,6 +130,9 @@ enum Command {
         /// The longest one run of a case may take, in seconds.
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// Save the suites on the server (the dashboard's Evals pages run them there) instead of running them here.
+        #[arg(long)]
+        push: bool,
         #[command(flatten)]
         to: Target,
     },
@@ -295,12 +298,21 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             print_trial(&job, &snap);
             Ok(if job["status"] == "succeeded" { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Command::Eval { paths, junit, timeout, to } => {
+        Command::Eval { paths, junit, timeout, push, to } => {
             let suites = forkbase::evals::Suite::load(&paths)?;
             let (url, key) = target(&cli.config, to)?;
             let server = forkbase::evals::Server::new(&url, &key);
+            if push {
+                for s in &suites {
+                    let name = forkbase::evals::suite_name(s);
+                    let body = std::fs::read_to_string(&s.file).map_err(|e| format!("{}: {e}", s.file.display()))?;
+                    server.call(reqwest::Method::PUT, &format!("/evals/v1/suites/{name}"), Some(serde_json::json!({ "body": body }))).await?;
+                    println!("saved  {name}  ({} case(s), {})", s.cases.len(), s.file.display());
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let outcomes = forkbase::evals::run(&server, &suites, std::time::Duration::from_secs(timeout), |o| {
-                let mark = if o.ok() { "pass" } else { "FAIL" };
+                let mark = if o.skipped { "skip" } else if o.ok() { "pass" } else { "FAIL" };
                 println!("{mark}  {} / {}  ({}/{} runs, {:.1}s)", o.suite, o.case, o.passed, o.runs, o.seconds);
                 for f in &o.failures {
                     println!("        {f}");
