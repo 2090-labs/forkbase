@@ -40,7 +40,10 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 |---|---|
 | [Configuration](configuration.md) | Every `forkbase.toml` setting and `FORKBASE_*` variable, with defaults |
 | [CLI](cli.md) | `init`, `start`, `migrate`, `keys`, `status`, `deploy`, `invoke` |
-| [Self-hosting](self-hosting.md) | Docker, a TLS proxy, production checklist, backups, upgrades |
+| [Requirements](requirements.md) | Platforms, minimum and recommended memory, processor and disk, ports, software |
+| [Install](install.md) | The install script and every option, server installs, installing by hand, upgrade, uninstall |
+| [Docker](docker.md) | The image, `docker run`, Compose for both modes, configuration, backups, upgrades |
+| [Self-hosting](self-hosting.md) | A TLS proxy, systemd, production checklist, several servers, backups, monitoring |
 | [HTTP reference](http-reference.md) | Every route, who may call it, and the error shapes |
 | [Troubleshooting](troubleshooting.md) | Common errors and what to do |
 | [Skills](skills.md) | The whole manual as skills for coding agents, and how to install them |

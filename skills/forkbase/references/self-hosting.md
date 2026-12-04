@@ -6,91 +6,17 @@ Forkbase is free to self-host under [FSL-1.1-ALv2](https://github.com/2090-labs/
 version becomes Apache-2.0 two years after its release. What the licence doesn't allow is offering Forkbase itself as
 a competing hosted service.
 
-## What you need
+## Before you start
 
-- A Linux or macOS machine. 1 vCPU and 1 GB of RAM run a small app; agents' worlds and jobs want more.
-- **postgres mode**: Postgres 16 or later, anywhere Forkbase can reach. **chronos mode**: nothing else.
-- The Chronos engine for agents: the installer adds it with `FORKBASE_ENGINE=1`, and the Docker image has it.
-- Node 22.6+ and/or Python 3 on the machine if you run [jobs](jobs.md).
-- A TLS proxy (Caddy, nginx, a load balancer) in front. Forkbase serves plain HTTP.
+- [Requirements](requirements.md): platforms, memory, processor and disk for each kind of use, ports, and the
+  software each part needs.
+- [Install](install.md): the install script, every option, a server install into `/usr/local/bin`, installing by
+  hand, upgrades and removal.
+- [Docker](docker.md): the published image, `docker run`, Compose for both database modes, backups and upgrades in
+  containers.
 
-## Install the binary
-
-One command puts `forkbase` and the engine in `~/.local/bin`:
-
-```bash
-curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
-```
-
-It picks the build for the machine (macOS or Linux, x86-64 or ARM; the Linux builds are static and run on any
-distribution), checks it against the release's `SHA256SUMS`, runs it once, and only then puts it in place. It never
-runs anything as root. For a server, install into `/usr/local/bin` yourself:
-
-```bash
-curl -fsSL https://forkbase.tech/install.sh -o install.sh
-sudo env FORKBASE_INSTALL_DIR=/usr/local/bin FORKBASE_ENGINE=1 sh install.sh
-```
-
-| Variable | What it does |
-|---|---|
-| `FORKBASE_ENGINE=1` | also installs the Chronos engine (the version this release was tested with), with its own checks |
-| `FORKBASE_VERSION=v0.2.0` | installs that release instead of the one the script came from |
-| `FORKBASE_INSTALL_DIR` | where the binaries go (default `~/.local/bin`) |
-| `FORKBASE_VERIFY=1` | requires the Sigstore signature check (needs `cosign`); `0` skips it. With `cosign` on the PATH it runs anyway |
-
-Each build is signed keylessly by 2090 Labs' release account. To check a download by hand:
-
-```bash
-cosign verify-blob --bundle forkbase-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
-  --certificate-identity chronos-release@project-7a947b34-cb98-4716-8f2.iam.gserviceaccount.com \
-  --certificate-oidc-issuer https://accounts.google.com forkbase-x86_64-unknown-linux-musl.tar.gz
-```
-
-Every release, its notes and its files: [github.com/2090-labs/forkbase/releases](https://github.com/2090-labs/forkbase/releases).
-To build from source instead: `cargo build --profile dist -p forkbase` (the dashboard first: `cd dashboard && npm ci &&
-npm run build`).
-
-## Docker
-
-There is no published image yet: build it from the release you want.
-
-```bash
-git clone --branch v0.2.0 https://github.com/2090-labs/forkbase && cd forkbase
-```
-
-The image holds `forkbase`, the engine and Node 22 (so TypeScript and JavaScript [jobs](jobs.md) run in it), runs
-as a non-root user, keeps its state in `/data`, and listens on `0.0.0.0:8000`.
-
-```bash
-docker build -f deploy/Dockerfile -t forkbase .
-```
-
-That compiles Forkbase (it wants 8 GB of memory). `deploy/Dockerfile.release` makes the same image from a release's
-signed tarballs instead, in a minute, for both architectures:
-
-```bash
-docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=0.2.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.2.0 .
-```
-
-Python jobs need `python3` in the image: build `FROM` it, or run jobs on a server that has it (`jobs.enabled`).
-
-Over your own Postgres:
-
-```bash
-POSTGRES_PASSWORD=$(openssl rand -hex 16) docker compose -f deploy/docker-compose.postgres.yml up -d
-curl http://127.0.0.1:8000/health
-docker compose -f deploy/docker-compose.postgres.yml exec forkbase forkbase keys
-```
-
-On the engine alone:
-
-```bash
-docker compose -f deploy/docker-compose.chronos.yml up -d
-```
-
-Both compose files publish port 8000 on the host's loopback only. Configure with `FORKBASE_*` variables (see
-[Configuration](configuration.md)).
+This page covers what comes after: a TLS proxy, systemd, the production checklist, several servers, backups,
+upgrades and monitoring.
 
 ## A TLS proxy
 

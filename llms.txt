@@ -30,7 +30,10 @@ Key facts for agents:
 - [Configuration](docs/configuration.md): every `forkbase.toml` key and `FORKBASE_*` variable with defaults
 - [CLI](docs/cli.md): init, start, migrate, keys, status, deploy, invoke
 - [HTTP reference](docs/http-reference.md): every route, its credential, error shapes
-- [Self-hosting](docs/self-hosting.md): Docker, TLS proxy, systemd, production checklist, backups, upgrades
+- [Requirements](docs/requirements.md): platforms, minimum and recommended CPU, memory and disk, ports, software
+- [Install](docs/install.md): the install script and every option, server and offline installs, upgrade, uninstall
+- [Docker](docs/docker.md): the ghcr.io image, docker run, Compose for both modes, config, backups, upgrades
+- [Self-hosting](docs/self-hosting.md): TLS proxy, systemd, production checklist, several servers, backups, monitoring
 - [Troubleshooting](docs/troubleshooting.md): common errors and fixes
 
 ## Skills
