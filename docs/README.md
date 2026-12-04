@@ -24,6 +24,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [Database and REST](rest.md) | `/rest/v1`: PostgREST-style reads and writes under row-level security |
 | [Realtime](realtime.md) | Table changes and broadcast over WebSocket |
 | [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies |
+| [Vectors](vectors.md) | Collections of embedded items, searched by nearness: agents' memory and retrieval |
 | [Agents](agents.md) | Runs, policies as code, approvals, webhooks, undo |
 | [Chat](chat.md) | Your app's people chat with a declared agent: threads, streamed turns, each run as the person and held to their rows |
 | [Jobs](jobs.md) | TypeScript and Python functions: retries, steps, sleeps, schedules, triggers |

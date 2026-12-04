@@ -80,6 +80,18 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | POST | `/object/upload/sign/{bucket}/{path}` | A, U, S |
 | PUT | `/object/upload/sign/{bucket}/{path}?token=` | — (a signed upload URL) |
 
+## `/vectors/v1`
+
+Dashboard members too: any member reads and queries; changes take an admin.
+
+| Method | Path | Key |
+|---|---|---|
+| GET, POST | `/collections` | S |
+| GET, DELETE | `/collections/{name}` | S |
+| GET, POST | `/collections/{name}/items` | S |
+| GET, DELETE | `/collections/{name}/items/{id}` | S |
+| POST | `/collections/{name}/query` | S |
+
 ## `/agents/v1`
 
 | Method | Path | Key |

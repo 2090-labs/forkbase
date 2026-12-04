@@ -27,3 +27,4 @@ mod storage;
 mod studio;
 mod tools;
 mod trials;
+mod vectors;
