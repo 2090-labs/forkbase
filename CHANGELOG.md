@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-05)
 
 - Tool gateway: agents call the tools of other MCP servers (connections of kind `mcp`) through Forkbase. Each tool
   starts off and is pinned when an admin approves it; a definition changed upstream turns it off until approved

@@ -869,6 +869,7 @@ those settings, under the same rules.
 
 | `GET /runs/{id}/snapshot` | service, agent, run | what the run changed, kept when it was proposed: rows with before and after, effects, and for a trial the policy's verdict and its checks |
 | `GET /compare?a=&b=&ignore=` | service, agent | two runs' snapshots, row by row |
+| `GET /spend?days=7` | service | each agent's model spend a UTC day at a time (at most 90 days), beside its policy's `max_cost_usd`, `max_tokens`, `agent_daily_cost_usd` and `over_budget`; calls billed to no agent are `unattributed` |
 
 A run started with `"mode": "dry"` (or `eval`, `replay`) is a **trial**: it can't merge, sends nothing and records no
 events; proposing it keeps its snapshot, asks its policy what it would decide and discards it. It may have `setup`
@@ -2397,8 +2398,9 @@ broadcast. Not yet: `rpc` (Postgres functions over REST), presence, edge functio
 # Dashboard
 
 `/dashboard/` is built into the binary. Open `http://127.0.0.1:8000/dashboard/` and sign in with your email and
-password: the installer asks for them, or make them with `forkbase owner --email you@company.com` (the password is
-read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
+password: the installer and `forkbase init` ask for them; on Docker or a server set `FORKBASE_OWNER_EMAIL` and
+`FORKBASE_OWNER_PASSWORD` (or `FORKBASE_OWNER_PASSWORD_FILE`) and the start makes that admin; or make them later with
+`forkbase owner --email you@company.com` (the password is read from standard input). That sign-in lasts 12 hours, or 30 days with **Remember**; signing out ends it. Until
 someone has a password the page asks for a key instead: the `service_role` key (`forkbase keys`), or a team member's
 own key (below). A key stays in that browser tab unless you tick **Remember**.
 
@@ -2456,6 +2458,26 @@ made the change). An admin can't lower, turn off or remove themself.
 **Audit log** (Settings) lists every write a member made, with what their role refused, and the service key's
 changes to the team, backups, policies, approval links, auth settings and runs: who, when, the route, the result.
 
+## Projects
+
+One install holds many projects, like an organisation's projects in Supabase. The server you started is the `main`
+project; **Settings, Projects** (or the project switcher at the top) makes more. Each project is a Forkbase server of
+its own with its own database, keys, auth users, storage, agents and jobs, run by the main server in
+`<data>/projects/<name>/`:
+
+- **Database**: a Chronos engine of its own, or, when the main server runs on Postgres, a database `fb_<name>` made on
+  that Postgres server with the same credentials.
+- **URL**: `<server>/p/<name>` (its REST, auth, storage and agents APIs, and `auth.external_url`). The project's server
+  listens on 127.0.0.1 only. Realtime's WebSocket isn't forwarded yet: connect to the project's own port
+  (`forkbase.toml` in its folder) for it.
+- **Sign-in and team** are the install's: one login sees every project, and a member's role holds in each one. The
+  audit log records the project's path (`/p/shop/...`).
+- A project that stops is started again (waiting 1 s, then up to a minute between tries); all of them stop with the
+  main server. Deleting one stops it and deletes its folder and, on Postgres, drops its database.
+
+Names are 2 to 32 lowercase letters, digits and dashes; at most 50 projects. Making, restarting and deleting are for
+admins. The CLI: [`forkbase project`](cli.md#forkbase-project-listcreatedelete).
+
 ## `/platform/v1`
 
 What the dashboard calls besides the public APIs. Service key or a member key.
@@ -2467,6 +2489,7 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `POST /platform/v1/sql` | `{"query": "..."}`: runs as the database owner, up to 1,000 rows a statement, 60 s, on its own connection; errors keep Postgres's code and position |
 | `GET /platform/v1/logs?after=&limit=` | the last 5,000 requests, from memory: method, path, status, time, size, user agent (no query strings, no bodies) |
 | `GET /platform/v1/stats?range=1h\|24h\|7d` | requests, 4xx, 5xx and latency (median, p95) by time, counted a minute at a time for a week in memory; agent runs by outcome; database and storage size |
+| `GET /platform/v1/settings` | every setting the server runs with, each with its source (`file`, `env`, `default`) and the variables that set it; secrets only say whether they are set |
 | `GET /platform/v1/database?schema=` | a schema's indexes, views, functions, triggers and enums, and the database's roles (each with its definition) |
 | `GET /platform/v1/connection` | mode, the HTTP URLs, the database URL with its password left out, host, port, pooler |
 | `GET /platform/v1/backups` | chronos: checkpoints and the backups in `<data>/backups`; postgres: whether `pg_dump` is here |
@@ -2477,6 +2500,9 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `GET /platform/v1/me` | who is calling: a member (id, email, role) or the service key |
 | `GET`, `POST /platform/v1/members`; `PATCH`, `DELETE /members/{id}`; `POST /members/{id}/key` | the team (admin). A new key is shown once |
 | `GET /platform/v1/audit?limit=&before=&actor=` | the audit log, newest first |
+| `GET /platform/v1/projects` | the main project and every other: database, state, size, URL |
+| `POST /platform/v1/projects` | `{"name", "database"}` makes one and starts it (admin) |
+| `POST /platform/v1/projects/{name}/restart`, `DELETE /platform/v1/projects/{name}` | restart or delete one (admin) |
 | `GET /realtime/v1/inspect` | connected clients, channels, recent messages (metadata only), tables sending changes |
 
 ## Safety
@@ -2531,6 +2557,18 @@ variables, not the file. `forkbase init` writes the file readable by its owner o
 | `url` | `FORKBASE_DATABASE_URL` | | postgres mode only: `postgres://` or `postgresql://`. Required there, refused in chronos mode |
 | | `FORKBASE_DATABASE_URL_FILE` | | read the URL from a file (Docker secrets) |
 | `pool_size` | `FORKBASE_POOL_SIZE` | `16` | connections to the database |
+
+## The dashboard's first sign-in
+
+Variables only, so a password never sits in `forkbase.toml`. At start, when no team member has this email, Forkbase
+makes one (an admin) with this password. A restart never resets a password changed since. `forkbase init` asks for
+them in a terminal instead, and the installer asks during setup.
+
+| Variable | |
+|---|---|
+| `FORKBASE_OWNER_EMAIL` | the email the dashboard signs in with |
+| `FORKBASE_OWNER_PASSWORD` | its password, 8 characters or more |
+| `FORKBASE_OWNER_PASSWORD_FILE` | read the password from a file (Docker secrets) |
 
 ## `[chronos]`
 
@@ -2664,6 +2702,9 @@ The [run ledger and OpenTelemetry export](observability.md).
 | Variable | |
 |---|---|
 | `FORKBASE_CONFIG` | the configuration file |
+| `FORKBASE_OWNER_EMAIL`, `FORKBASE_OWNER_PASSWORD` (or `FORKBASE_OWNER_PASSWORD_FILE`) | the dashboard's first admin, made at start when no member has that email (a restart never changes a password); variables only |
+| `FORKBASE_PROJECTS` | `off` stops this server making or running other projects (default on; set off inside a project's own server) |
+| `FORKBASE_BIN` | the forkbase program projects run (default: the one running) |
 | `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
 | `FORKBASE_PG_DUMP` | the `pg_dump` the dashboard's dump download runs (postgres mode); default: the one on `PATH` |
 | `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |
@@ -2718,7 +2759,8 @@ sets their level.
 
 ## `forkbase init`
 
-Writes a new `forkbase.toml` and makes the data folder's secrets.
+Writes a new `forkbase.toml` and makes the data folder's secrets. In a terminal it also asks for your dashboard
+sign-in (an email, and a password typed twice without showing it); the first `forkbase start` makes that admin.
 
 | Flag | |
 |---|---|
@@ -2761,6 +2803,20 @@ line), so it stays out of the shell's history: `printf '%s\n' "$PASSWORD" | fork
 A new address becomes a team member (`--role admin` by default; `viewer` or `operator` otherwise); an existing one
 gets the new password, and its other sign-ins end. Needs a running Forkbase (`--url`, `--service-key` as for
 `deploy`).
+
+## `forkbase project list|create|delete`
+
+This install's projects (see [Dashboard, Projects](dashboard.md#projects)). Each has its own database, keys, users and
+storage, and is reached at `<server>/p/<name>`. Against a running server (`--url`, `--service-key` as for `deploy`).
+
+| | |
+|---|---|
+| `forkbase project list` | every project, its database, state and URL |
+| `forkbase project create <name> [--db chronos\|postgres]` | make one (default: this server's mode) and wait until it runs; prints where its keys are |
+| `forkbase project delete <name> [--yes]` | stop it and delete its folder, keys and database; asks you to type the name unless `--yes` |
+
+A project's own keys are in `<data>/projects/<name>/api-keys.json`, and `forkbase --config <data>/projects/<name>/forkbase.toml keys`
+prints them.
 
 ## `forkbase status`
 
@@ -3002,14 +3058,14 @@ start and uninstall. Forkbase keeps running after the installer ends and after y
 Each option is a flag (after `sh -s --`) or an environment variable. Both of these do the same:
 
 ```bash
-curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --version v0.4.0
-curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION=v0.4.0 sh
+curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --version v0.5.0
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION=v0.5.0 sh
 ```
 
 | Flag | Variable | What it does |
 |---|---|---|
 | `--engine`, `--no-engine` | `FORKBASE_ENGINE=1\|0` | install the Chronos engine too, or not (asked in a terminal) |
-| `--version <tag>` | `FORKBASE_VERSION` | a release tag such as `v0.4.0` (default: the release the script came from, the latest) |
+| `--version <tag>` | `FORKBASE_VERSION` | a release tag such as `v0.5.0` (default: the release the script came from, the latest) |
 | `--dir <folder>` | `FORKBASE_INSTALL_DIR` | where the programs go (default `~/.local/bin`) |
 | `--add-path` | `FORKBASE_ADD_PATH=1` | add that folder to your shell's `PATH` (asked in a terminal) |
 | `--force` | `FORKBASE_FORCE=1` | reinstall even when the same version is there |
@@ -3104,7 +3160,7 @@ For a machine with no internet access, or to see each step. The release files ar
 | `aarch64-unknown-linux-musl` | Linux, ARM64 |
 
 ```bash
-T=x86_64-unknown-linux-musl V=v0.4.0
+T=x86_64-unknown-linux-musl V=v0.5.0
 curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/forkbase-$T.tar.gz
 curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/SHA256SUMS
 grep " forkbase-$T.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
@@ -3112,7 +3168,7 @@ tar -xzf forkbase-$T.tar.gz && install -m 755 forkbase ~/.local/bin/
 ```
 
 The engine is the same, from [Chronos-DB's releases](https://github.com/2090-labs/Chronos-DB/releases): get the
-version the Forkbase release names (its notes say which; 0.4.0 uses `v0.9.3`) and put `chronos` beside `forkbase`,
+version the Forkbase release names (its notes say which; 0.5.0 uses `v0.9.3`) and put `chronos` beside `forkbase`,
 or anywhere and set `FORKBASE_CHRONOS_BIN`.
 
 ## Build from source
@@ -3187,7 +3243,7 @@ What the machine needs: [Requirements](requirements.md). Docker Engine 20.10+ wi
 | | |
 |---|---|
 | Name | `ghcr.io/2090-labs/forkbase` |
-| Tags | the version, such as `0.4.0`, and `latest`. Pin the version in anything you keep |
+| Tags | the version, such as `0.5.0`, and `latest`. Pin the version in anything you keep |
 | Platforms | `linux/amd64`, `linux/arm64` |
 | Holds | `forkbase`, `chronos` (the engine the release was tested with), Node 22 for TypeScript and JavaScript jobs |
 | User | non-root, uid `65532` |
@@ -3197,7 +3253,7 @@ What the machine needs: [Requirements](requirements.md). Docker Engine 20.10+ wi
 | Built from | the release's signed tarballs, each checked against its `SHA256SUMS` ([`deploy/Dockerfile.release`](https://github.com/2090-labs/forkbase/blob/main/deploy/Dockerfile.release)) |
 
 ```bash
-docker pull ghcr.io/2090-labs/forkbase:0.4.0
+docker pull ghcr.io/2090-labs/forkbase:0.5.0
 ```
 
 ## Quick start: one container
@@ -3209,7 +3265,7 @@ docker run -d --name forkbase --restart unless-stopped \
   -p 127.0.0.1:8000:8000 \
   -e FORKBASE_DB=chronos \
   -v forkbase-data:/data \
-  ghcr.io/2090-labs/forkbase:0.4.0
+  ghcr.io/2090-labs/forkbase:0.5.0
 ```
 
 Then:
@@ -3234,7 +3290,7 @@ Save one of these as `compose.yml`, beside an `.env` file, and run `docker compo
 ```yaml
 services:
   forkbase:
-    image: ghcr.io/2090-labs/forkbase:0.4.0
+    image: ghcr.io/2090-labs/forkbase:0.5.0
     restart: unless-stopped
     environment:
       FORKBASE_DB: chronos
@@ -3280,7 +3336,7 @@ services:
       retries: 30
 
   forkbase:
-    image: ghcr.io/2090-labs/forkbase:0.4.0
+    image: ghcr.io/2090-labs/forkbase:0.5.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -3408,7 +3464,7 @@ jobs:
 Change the tag, then pull and recreate. The volume keeps your data; migrations run at start and never drop data.
 
 ```bash
-# compose.yml: ghcr.io/2090-labs/forkbase:0.4.0 -> the new version
+# compose.yml: ghcr.io/2090-labs/forkbase:0.5.0 -> the new version
 docker compose pull && docker compose up -d
 docker compose exec forkbase forkbase status
 ```
@@ -3456,9 +3512,9 @@ mean to delete the data.
 From a release's tarballs (a minute, both platforms):
 
 ```bash
-git clone --branch v0.4.0 https://github.com/2090-labs/forkbase && cd forkbase
+git clone --branch v0.5.0 https://github.com/2090-labs/forkbase && cd forkbase
 docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=0.4.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.4.0 .
+  --build-arg VERSION=0.5.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.5.0 .
 ```
 
 Or compile it: `docker build -f deploy/Dockerfile -t forkbase .` (wants 8 GB of memory). The repository's
