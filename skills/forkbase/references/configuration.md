@@ -31,6 +31,18 @@ variables, not the file. `forkbase init` writes the file readable by its owner o
 | | `FORKBASE_DATABASE_URL_FILE` | | read the URL from a file (Docker secrets) |
 | `pool_size` | `FORKBASE_POOL_SIZE` | `16` | connections to the database |
 
+## The dashboard's first sign-in
+
+Variables only, so a password never sits in `forkbase.toml`. At start, when no team member has this email, Forkbase
+makes one (an admin) with this password. A restart never resets a password changed since. `forkbase init` asks for
+them in a terminal instead, and the installer asks during setup.
+
+| Variable | |
+|---|---|
+| `FORKBASE_OWNER_EMAIL` | the email the dashboard signs in with |
+| `FORKBASE_OWNER_PASSWORD` | its password, 8 characters or more |
+| `FORKBASE_OWNER_PASSWORD_FILE` | read the password from a file (Docker secrets) |
+
 ## `[chronos]`
 
 | Key | Variable | Default | |
@@ -163,6 +175,9 @@ The [run ledger and OpenTelemetry export](observability.md).
 | Variable | |
 |---|---|
 | `FORKBASE_CONFIG` | the configuration file |
+| `FORKBASE_OWNER_EMAIL`, `FORKBASE_OWNER_PASSWORD` (or `FORKBASE_OWNER_PASSWORD_FILE`) | the dashboard's first admin, made at start when no member has that email (a restart never changes a password); variables only |
+| `FORKBASE_PROJECTS` | `off` stops this server making or running other projects (default on; set off inside a project's own server) |
+| `FORKBASE_BIN` | the forkbase program projects run (default: the one running) |
 | `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
 | `FORKBASE_PG_DUMP` | the `pg_dump` the dashboard's dump download runs (postgres mode); default: the one on `PATH` |
 | `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |
