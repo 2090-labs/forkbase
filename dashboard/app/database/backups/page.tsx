@@ -39,7 +39,6 @@ export default function Backups() {
         info={d?.mode === "postgres" ? "Postgres mode: download a dump of the database. Point-in-time recovery is your Postgres host's job." : "Checkpoints name a moment of main to restore to; backups are full copies of the engine's folder."}
         facts={
           <>
-            <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
             {d?.mode === "chronos" && (
               <>
                 <Fact label="Checkpoints">{num(d.checkpoints.length)}</Fact>

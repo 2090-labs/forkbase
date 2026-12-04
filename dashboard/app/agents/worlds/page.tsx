@@ -9,7 +9,7 @@ import { agentColor, AgentName, AgentsOff, RunSheet, useAgents } from "@/compone
 import { Btn, Empty, Failed, LoadingRows, Num, SearchField, StatusPill, useConfirm, useToast } from "@/components/ui";
 import { changedOf, ChangedCell, eachOf, Left, SelBar, SelBox, useSelection } from "@/components/agents-adv";
 import { api } from "@/lib/api";
-import { BarList, Card, ConsoleHead, Fact, Health, Kpi, Kpis, Spark } from "@/components/console";
+import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, Spark } from "@/components/console";
 import { countBy, Find, perDay, RUN_LIMIT, useSlashFind } from "@/components/agents-core-kit";
 import { Run } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
@@ -130,7 +130,6 @@ export default function Worlds() {
         info={<>main is the real data{project.mode === "chronos" ? ", kept by the engine" : " in your Postgres; merges are written back to it in one checked transaction"}. Each run forks it into a world of its own, copy-on-write. Its changes reach main only by a merge, which can be undone.</>}
         facts={
           <>
-            <Health ok={project.database.ok} label="main" detail={project.mode === "chronos" ? "Chronos engine" : "Postgres"} />
             {project.agents && runs.data && (
               <>
                 <Fact label="Forked now">{num(liveAll.length)}</Fact>

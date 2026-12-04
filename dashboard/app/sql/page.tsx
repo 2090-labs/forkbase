@@ -6,7 +6,7 @@ import { KeyboardEvent as KE, RefObject, useCallback, useEffect, useMemo, useRef
 import { Frame, MenuSec, useProject } from "@/components/shell";
 import { Btn, Icon, Menu, Pill, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
 import { download } from "@/components/grid";
-import { Health } from "@/components/console";
+
 import { formatSql, numericCols, Plan, PlanView, readOnly, ResultChart, splitSql, stmtAt } from "@/components/dbsql-kit";
 import { api, ApiError, SqlResult, Table } from "@/lib/api";
 import { useApi, useQuery, useStored } from "@/lib/hooks";
@@ -477,7 +477,6 @@ export default function Sql() {
             }}
           />
           {snip ? <Pill>{dirty(tab!) ? "unsaved" : "saved"}</Pill> : null}
-          <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos" : "Postgres"} detail={project.database.version} />
           <span className="dt-meta hide-sm" aria-live="polite">
             {sel ? <span><b className="num">{num(sel.length)}</b> chars selected</span> : <span><b className="num">{num(text.split("\n").length)}</b> lines</span>}
             <span><b className="num">{num(stmts)}</b> {stmts === 1 ? "statement" : "statements"}</span>

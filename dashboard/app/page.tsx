@@ -9,7 +9,7 @@ import { ms, TimeChart } from "@/components/chart";
 import { useApi, useStored } from "@/lib/hooks";
 import { apiBase, Job, Run } from "@/lib/api";
 import { usd } from "@/components/run";
-import { BarList, ConsoleHead, Health, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
+import { BarList, ConsoleHead, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
 import { ago, bytes, num } from "@/lib/format";
 
 type Stats = {
@@ -31,7 +31,6 @@ const RANGES: { id: Range; label: string }[] = [
   { id: "7d", label: "7d" },
 ];
 
-const uptime = (s: number) => (s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`);
 
 export default function Home() {
   const { project } = useProject();
@@ -44,16 +43,6 @@ export default function Home() {
     <Frame section="home">
       <ConsoleHead
         title="Overview"
-        facts={
-          <>
-            <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
-            {project.mode === "postgres" && <Health ok={project.engine ? project.engine.ok : null} label="Agent engine" detail={project.engine?.version ?? "not installed"} />}
-            <Health ok={agents ? true : null} label="Agents" detail={agents ? "on" : "off"} />
-            <span className="ov-meta" title={`Instance ${project.instance}`}>
-              <span className="mono">{project.instance}</span> · up {uptime(project.uptime_s)} · v{project.version}
-            </span>
-          </>
-        }
       >
         <Tabs small label="Time range" value={range} onChange={setRange} tabs={RANGES} />
       </ConsoleHead>

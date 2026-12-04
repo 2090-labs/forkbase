@@ -8,7 +8,7 @@ import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu, DB_TABS } from "@/components/menus";
 import { Visualiser } from "@/components/visualiser";
 import { Btn, Callout, Copy, Empty, Failed, Icon, LoadingRows, Num, Pill, SearchField, Select, Sheet, Tabs } from "@/components/ui";
-import { BarList, Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis, SegBar } from "@/components/console";
+import { BarList, Card, ConsoleHead, Fact, KeyList, Kpi, Kpis, SegBar } from "@/components/console";
 import { objects, runSql, Table } from "@/lib/api";
 import { useApi, useKey, useQuery } from "@/lib/hooks";
 import { ago, bytes, highlight, lit, num } from "@/lib/format";
@@ -615,7 +615,6 @@ export default function Database() {
         title={label}
         facts={
           <>
-            <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
             <Fact label="Schema"><span className="mono">{schema}</span></Fact>
             <Fact label="REST" tone={served ? undefined : "warn"}>{served ? "served" : "not served"}</Fact>
             {stats.data?.db_bytes != null && <Fact label="Database">{bytes(stats.data.db_bytes)}</Fact>}

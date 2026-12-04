@@ -7,7 +7,7 @@ import { ReactNode, useMemo } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu } from "@/components/menus";
 import { Btn, Failed, LoadingRows, Pill, Secret, Tabs, useToast } from "@/components/ui";
-import { Card, ConsoleHead, Fact, Health, Info, KeyList } from "@/components/console";
+import { Card, ConsoleHead, Fact, Info, KeyList } from "@/components/console";
 import { Brand, Logo } from "@/components/logos";
 import { useApi, useStored } from "@/lib/hooks";
 import { num } from "@/lib/format";
@@ -89,7 +89,6 @@ export default function Connection() {
         info="Where apps reach the database and this server. Passwords and tokens are never shown here: each value says where to find it."
         facts={
           <>
-            <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
             {c.data && <Fact label="Mode">{c.data.mode}</Fact>}
             {d && <Fact label="Pooler" tone={d.pooler ? "warn" : undefined}>{d.pooler ? "yes" : "direct"}</Fact>}
             {d && <Fact label="Own pool">{num(d.pool_size)}</Fact>}

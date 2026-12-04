@@ -8,7 +8,7 @@
 // Prompts name only this server's address: keys never travel through an agent's chat.
 import Link from "next/link";
 import { ReactNode, useEffect, useState } from "react";
-import { Card, Fact, Health } from "@/components/console";
+import { Card, Fact } from "@/components/console";
 import { Btn, Callout, Icon, Pill, useToast } from "@/components/ui";
 import { apiBase, Project } from "@/lib/api";
 import { num } from "@/lib/format";
@@ -180,7 +180,6 @@ rows = forkbase.table("todos").select("*").execute()`,
   return (
     <div className="cx">
       <div className="ov-health">
-        <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
         <Fact label="Host">{host || "…"}</Fact>
         <Fact label="Tables">{num(project.counts.tables)}</Fact>
         <Fact label="You">{project.me.kind === "member" ? project.me.role : "service key"}</Fact>
@@ -272,7 +271,6 @@ print(scope.outcome)  # merged, held or conflict`,
   return (
     <div className="cx">
       <div className="ov-health">
-        <Health ok={project.agents ? true : null} label="Agents" detail={project.agents ? "on" : "off"} />
         {project.counts.agents !== null && <Fact label="Agents">{num(project.counts.agents)}</Fact>}
         {held !== null && <Fact label="Waiting for review" tone={held ? "warn" : undefined}>{num(held)}</Fact>}
       </div>
