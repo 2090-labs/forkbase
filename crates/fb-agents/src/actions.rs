@@ -14,9 +14,21 @@ use std::collections::BTreeMap;
 /// The channels Forkbase performs.
 pub const CHANNELS: [&str; 3] = ["slack.post", "email.send", "http.request"];
 
-/// Whether Forkbase performs effects on `channel`.
+/// Whether Forkbase performs effects on `channel`: the three above, and `tool.<id>` (a write tool of the tool gateway,
+/// called once the run merges).
 pub fn built_in(channel: &str) -> bool {
-    CHANNELS.contains(&channel)
+    CHANNELS.contains(&channel) || tool_channel(channel).is_some()
+}
+
+/// The tool a `tool.<id>` channel calls.
+pub fn tool_channel(channel: &str) -> Option<&str> {
+    channel.strip_prefix("tool.").filter(|id| valid_tool_id(id))
+}
+
+/// A tool gateway tool's id, `<connection>__<tool>`: 1 to 64 letters, digits, `_` and `-` (what model providers
+/// take as a tool's name).
+pub fn valid_tool_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// The most recipients one `email.send` takes.
@@ -35,6 +47,8 @@ pub enum Action {
     Slack { connection: Option<String>, channel: String, text: String, blocks: Option<Value>, thread_ts: Option<String> },
     Email { connection: Option<String>, to: Vec<String>, subject: String, text: String, html: Option<String> },
     Http { connection: String, method: String, path: String, body: Option<Value>, headers: BTreeMap<String, String> },
+    /// A write tool of the tool gateway, with the arguments the agent gave.
+    Tool { id: String, arguments: Value },
 }
 
 /// An effect's payload as JSON: the engine gives it as text.
@@ -136,6 +150,17 @@ impl Action {
             return Err("its payload isn't a JSON object".into());
         }
         let p = payload;
+        if let Some(id) = channel.strip_prefix("tool.") {
+            if !valid_tool_id(id) {
+                return Err(format!("{id:?} isn't a tool's id"));
+            }
+            let arguments = match &p["arguments"] {
+                Value::Object(_) => p["arguments"].clone(),
+                Value::Null => json!({}),
+                _ => return Err("arguments: an object".into()),
+            };
+            return Ok(Action::Tool { id: id.to_string(), arguments });
+        }
         match channel {
             "slack.post" => {
                 let connection = connection_name(p)?;
@@ -221,6 +246,7 @@ impl Action {
             Action::Slack { .. } => "slack.post",
             Action::Email { .. } => "email.send",
             Action::Http { .. } => "http.request",
+            Action::Tool { .. } => "tool",
         }
     }
 
@@ -230,6 +256,7 @@ impl Action {
             Action::Slack { .. } => "slack",
             Action::Email { .. } => "smtp",
             Action::Http { .. } => "http",
+            Action::Tool { .. } => "mcp",
         }
     }
 
@@ -238,6 +265,7 @@ impl Action {
         match self {
             Action::Slack { connection, .. } | Action::Email { connection, .. } => connection.as_deref(),
             Action::Http { connection, .. } => Some(connection),
+            Action::Tool { id, .. } => id.split_once("__").map(|(c, _)| c),
         }
     }
 
@@ -250,6 +278,7 @@ impl Action {
             Action::Http { connection, method, path, .. } => {
                 vec![format!("{connection}:{method} {}", path.split('?').next().unwrap_or(path))]
             }
+            Action::Tool { id, .. } => vec![id.clone()],
         }
     }
 
@@ -263,6 +292,7 @@ impl Action {
             Action::Slack { channel, text, .. } => format!("post to {channel}: {}", cut(text)),
             Action::Email { to, subject, .. } => format!("email {}: {}", to.join(", "), cut(subject)),
             Action::Http { connection, method, path, .. } => format!("{method} {path} on {connection}"),
+            Action::Tool { id, arguments } => format!("call {id}: {}", cut(&arguments.to_string())),
         }
     }
 }
@@ -317,6 +347,9 @@ pub struct Rules {
     pub over_budget: OverBudget,
     /// `require_run`: an agent's own token may not call models; only its runs may.
     pub require_run: bool,
+    /// `tools`: the tool gateway's tools its runs may call, by id (`linear__create_issue`), `<connection>__*` or `*`.
+    /// None: every tool assigned to the agent.
+    pub tools: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,6 +370,7 @@ impl Default for Rules {
             agent_daily_cost_usd: None,
             over_budget: OverBudget::Hold,
             require_run: false,
+            tools: None,
         }
     }
 }
@@ -362,6 +396,12 @@ impl Rules {
                     None => false,
                 }
         })
+    }
+
+    /// Whether the policy lets its runs call the tool gateway's tool `id`.
+    pub fn allows_tool(&self, id: &str) -> bool {
+        let Some(list) = &self.tools else { return true };
+        list.iter().any(|p| p == "*" || p == id || p.strip_suffix('*').is_some_and(|pre| id.starts_with(pre)))
     }
 
     /// Whether the policy sets a budget for models.
@@ -404,7 +444,7 @@ impl Rules {
                     let a = v.as_table().ok_or("forkbase.actions: a table of channels and their targets")?;
                     let mut out = BTreeMap::new();
                     flatten("", a, &mut out)?;
-                    if let Some(bad) = out.keys().find(|c| !built_in(c)) {
+                    if let Some(bad) = out.keys().find(|c| !CHANNELS.contains(&c.as_str())) {
                         return Err(format!("forkbase.actions: {bad} isn't one of {}", CHANNELS.join(", ")));
                     }
                     rules.actions = Some(out);
@@ -440,10 +480,19 @@ impl Rules {
                     }
                 }
                 "require_run" => rules.require_run = v.as_bool().ok_or("forkbase.require_run: true or false")?,
+                "tools" => {
+                    let list = v
+                        .as_array()
+                        .ok_or("forkbase.tools: a list of tools")?
+                        .iter()
+                        .map(|x| x.as_str().map(String::from).ok_or_else(|| "forkbase.tools: a list of tools".to_string()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    rules.tools = Some(list);
+                }
                 other => {
                     return Err(format!(
                         "forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects, models, max_cost_usd, \
-                         max_tokens, agent_daily_cost_usd, over_budget, require_run)"
+                         max_tokens, agent_daily_cost_usd, over_budget, require_run, tools)"
                     ))
                 }
             }
@@ -468,6 +517,11 @@ impl Rules {
             match Action::parse(channel, &payload_of(&e["payload"])) {
                 Err(why) if self.hold_invalid => add(format!("its {channel} effect isn't valid: {why}")),
                 Err(_) => {}
+                Ok(Action::Tool { id, .. }) => {
+                    if !self.allows_tool(&id) {
+                        add(format!("tool {id} isn't in the policy's tools"));
+                    }
+                }
                 Ok(a) => {
                     let Some(allow) = &self.actions else { continue };
                     let Some(list) = allow.get(channel) else {
@@ -574,6 +628,13 @@ mod tests {
         let lax = Rules::parse("[forkbase]\ninvalid_effects = \"allow\"").unwrap();
         assert!(lax.problems(&[bad]).is_empty());
         assert!(Rules::parse("[forkbase.actions]\n\"tool.x\" = [\"*\"]").is_err());
+        let t = Rules::parse("[forkbase]\ntools = [\"linear__*\", \"github__create_issue\"]\n[forkbase.actions]\n\"slack.post\" = [\"#a\"]").unwrap();
+        assert!(t.allows_tool("linear__create_issue") && t.allows_tool("github__create_issue") && !t.allows_tool("github__delete_repo"));
+        let call = |id: &str| json!({"channel": format!("tool.{id}"), "payload": {"arguments": {"title": "x"}}});
+        assert!(t.problems(&[call("linear__create_issue")]).is_empty(), "the actions table doesn't hold tools");
+        assert_eq!(t.problems(&[call("github__delete_repo")]), vec!["tool github__delete_repo isn't in the policy's tools"]);
+        assert_eq!(Action::parse("tool.linear__x", &json!({"arguments": {"a": 1}})).unwrap().summary(), "call linear__x: {\"a\":1}");
+        assert!(Action::parse("tool.bad.id", &json!({})).is_err() && !built_in("tool.bad id"));
         assert!(Rules::parse("[forkbase]\nmodels = 1").is_err());
         let d = describe(&[ok, off, other], &r);
         assert_eq!(d.len(), 2);

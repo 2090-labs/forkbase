@@ -100,6 +100,10 @@ impl Gateway {
         let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
         let sent = match Action::parse(channel, &payload) {
             Err(why) => Sent::Failed(format!("its payload isn't valid: {why}")),
+            Ok(Action::Tool { id, arguments }) => match tokio::time::timeout(Duration::from_secs(70), self.tools().send(run, &id, &arguments)).await {
+                Ok(s) => s,
+                Err(_) => Sent::Again { error: "it took too long".into(), after: None },
+            },
             Ok(a) => match tokio::time::timeout(crate::send::TIMEOUT + Duration::from_secs(5), send(self.connections(), id, &a)).await {
                 Ok(s) => s,
                 Err(_) => Sent::Again { error: "it took too long".into(), after: None },

@@ -49,6 +49,9 @@ fn request_error(e: &reqwest::Error) -> Sent {
 
 /// Performs `action` (whose effect id is `id`) once.
 pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
+    if let Action::Tool { .. } = action {
+        return Sent::Failed("a tool is called by the tool gateway".into());
+    }
     let conn = match conns.pick(action.connection(), action.kind()).await {
         Ok(Ok(c)) => c,
         Ok(Err(why)) => return Sent::Failed(why),
@@ -168,6 +171,7 @@ pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
             let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
             Sent::Done(json!({ "status": status.as_u16(), "body": body, "truncated": bytes.len() > BODY_MAX }))
         }
+        Action::Tool { .. } => Sent::Failed("a tool is called by the tool gateway".into()),
     }
 }
 

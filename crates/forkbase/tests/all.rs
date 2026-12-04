@@ -21,4 +21,5 @@ mod rest;
 mod slack;
 mod storage;
 mod studio;
+mod tools;
 mod trials;

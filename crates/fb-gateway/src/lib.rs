@@ -21,8 +21,10 @@ mod prices;
 mod routes;
 mod send;
 mod slack;
+pub mod tools;
 
 pub use connections::{Connections, KINDS};
+pub use tools::Tools;
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
@@ -48,6 +50,7 @@ struct Inner {
     auth: Auth,
     cfg: GatewayConfig,
     connections: Connections,
+    tools: Tools,
     /// None when agents are off: there are no actions then.
     agents: Option<Agents>,
     observe: fb_observe::Observe,
@@ -70,8 +73,9 @@ pub struct Setup {
 impl Gateway {
     pub fn new(db: Db, auth: Auth, agents: Option<Agents>, s: Setup) -> Gateway {
         let connections = Connections::new(db.clone(), &s.secret, s.cfg.allow_private_urls);
+        let tools = Tools::new(db.clone(), connections.clone());
         Gateway {
-            inner: Arc::new(Inner { db, auth, cfg: s.cfg, connections, agents, observe: s.observe, policies: s.policies, in_flight: Default::default() }),
+            inner: Arc::new(Inner { db, auth, cfg: s.cfg, connections, tools, agents, observe: s.observe, policies: s.policies, in_flight: Default::default() }),
         }
     }
 
@@ -80,6 +84,10 @@ impl Gateway {
     }
     pub fn connections(&self) -> &Connections {
         &self.inner.connections
+    }
+    /// The tool gateway.
+    pub fn tools(&self) -> &Tools {
+        &self.inner.tools
     }
     pub(crate) fn observe(&self) -> &fb_observe::Observe {
         &self.inner.observe
@@ -128,7 +136,7 @@ impl Gateway {
             return vec![];
         }
         // the Slack app: held runs posted for approval, and its Socket Mode connection
-        let mut v = vec![slack::start(self.clone()), slack::start_socket(self.clone())];
+        let mut v = vec![slack::start(self.clone()), slack::start_socket(self.clone()), tools::start(self.inner.tools.clone())];
         if self.inner.cfg.actions != "off" {
             v.push(actions::start(self.clone()));
         }

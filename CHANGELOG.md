@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Tool gateway: agents call the tools of other MCP servers (connections of kind `mcp`) through Forkbase. Each tool
+  starts off and is pinned when an admin approves it; a definition changed upstream turns it off until approved
+  again. Tools are given to agents (`PUT /gateway/v1/agents/{name}/tools`) and narrowed by a policy's `tools`. Read
+  tools are called at once; write tools take the caller's run (`forkbase_run`) and are called only after it merges.
+  Over `/mcp` and in declared agents (`tools: - mcp: [...]`); `search_tools` and `call_tool` past 20 tools; the
+  **Agents, Tools** page.
+
 ## 0.4.0 (2026-12-04)
 
 - **Declared agents**: write an agent as a file (`agent.md`): its model, the tables it may read and change, its

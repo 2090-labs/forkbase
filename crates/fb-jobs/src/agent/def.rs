@@ -54,6 +54,8 @@ pub struct Def {
     pub functions: Vec<String>,
     /// Declared agents it may ask, read-only.
     pub agents: Vec<String>,
+    /// The tool gateway's tools it may call (`linear__create_issue`, `linear__*`), of those assigned to its agent.
+    pub mcp: Vec<String>,
     pub triggers: Vec<Trigger>,
     pub max_steps: u64,
     pub max_cost_usd: Option<f64>,
@@ -148,6 +150,7 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
         actions: vec![],
         functions: vec![],
         agents: vec![],
+        mcp: vec![],
         triggers: vec![],
         max_steps: 20,
         max_cost_usd: None,
@@ -177,7 +180,7 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
             }
             out
         }
-        _ => return Err("tools: a list of `- sql: ...`, `- action: [...]`, `- fn: [...]`, `- agent: [...]`".into()),
+        _ => return Err("tools: a list of `- sql: ...`, `- action: [...]`, `- fn: [...]`, `- agent: [...]`, `- mcp: [...]`".into()),
     };
     for (k, v) in tools {
         match k.as_str() {
@@ -214,6 +217,9 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
                     if !channel_ok(&c) {
                         return Err(format!("tools.action: {c} isn't a channel (email.send, slack.post, ...)"));
                     }
+                    if c.starts_with("tool.") {
+                        return Err(format!("tools.action: {c}: list the tool gateway's tools under tools.mcp"));
+                    }
                     def.actions.push(c);
                 }
             }
@@ -236,10 +242,19 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
                     def.agents.push(a);
                 }
             }
-            other => return Err(format!("tools: {other} isn't a tool (sql, action, fn, agent)")),
+            "mcp" => {
+                for t in strings(&v, "tools.mcp")? {
+                    let stem = t.strip_suffix('*').unwrap_or(&t);
+                    if t != "*" && (stem.is_empty() || !fb_agents::actions::valid_tool_id(stem)) {
+                        return Err(format!("tools.mcp: {t} isn't a tool's id (connection__tool, connection__*)"));
+                    }
+                    def.mcp.push(t);
+                }
+            }
+            other => return Err(format!("tools: {other} isn't a tool (sql, action, fn, agent, mcp)")),
         }
     }
-    let n_tools = usize::from(!def.read.is_empty()) * 2 + def.actions.len() + def.functions.len() + def.agents.len();
+    let n_tools = usize::from(!def.read.is_empty()) * 2 + def.actions.len() + def.functions.len() + def.agents.len() + def.mcp.len();
     if n_tools > 64 {
         return Err("tools: at most 64".into());
     }
@@ -356,7 +371,7 @@ impl Def {
         json!({
             "name": self.name, "description": self.description, "model": self.model, "agent": self.agent,
             "policy": self.policy,
-            "tools": { "sql": { "read": self.read, "write": self.write }, "action": self.actions, "fn": self.functions, "agent": self.agents },
+            "tools": { "sql": { "read": self.read, "write": self.write }, "action": self.actions, "fn": self.functions, "agent": self.agents, "mcp": self.mcp },
             "triggers": self.triggers.iter().map(|t| match t {
                 Trigger::Table { table, ops } => json!({ "table": table, "on": ops }),
                 Trigger::Event(e) => json!({ "event": e }),

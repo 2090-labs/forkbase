@@ -181,6 +181,58 @@ old incoming webhook (`agents.slack_webhook_url`) isn't sent too.
 | `POST /gateway/v1/slack/test` | a message to the approvals channel |
 | `DELETE /gateway/v1/slack/users/{slack_user}` | unlinks a Slack account |
 
+## Tools
+
+Agents call the tools of other MCP servers through Forkbase: GitHub, Linear, an internal service. Forkbase holds the
+server's token, shows each agent only the tools it was given, pins every tool's definition, and calls a tool that
+changes things only after the agent's run merges.
+
+1. **Add the server.** A connection of kind `mcp` with its `url` (Streamable HTTP) and, if it needs one, its
+   `bearer_token`. A private address is refused unless the connection sets `allow_private`.
+2. **Sync it.** `POST /gateway/v1/mcp-servers/{name}/sync` (or **Agents, Tools**, Sync now) lists its tools; Forkbase
+   syncs each server again every 6 hours by itself. A tool is named `<server>__<name>` (`github__create_issue`).
+3. **Review each tool.** A new tool starts turned off, as a write tool. An admin reads its definition, says whether it
+   reads or writes (`kind`), and approves it: `PATCH /gateway/v1/tools/{id} {"approve": true, "kind": "read",
+   "enabled": true}`.
+4. **Give it to agents.** `PUT /gateway/v1/agents/{name}/tools {"tools": ["github__create_issue", ...]}`. An agent's
+   policy may narrow what it can use further:
+
+```toml
+[forkbase]
+tools = ["github__*", "linear__search_issues"]   # *, an id, or a prefix ending in *
+```
+
+**Pinning.** Approving copies the definition (its description, schemas and annotations, hashed over canonical JSON),
+and agents only ever see that copy. When a sync finds a tool's definition changed upstream, the tool is turned off:
+it leaves every agent's list and calls to it fail until an admin compares the two and approves the new one. A
+description is text the model reads, so a server can't slip new instructions to your agents. A tool the server stops
+listing is `gone` and can't be called.
+
+**Read and write.** A read tool is called at once. A write tool takes one more argument, `forkbase_run`: the caller's
+own open run. The call is queued in that run's world as an effect on channel `tool.<id>` (arguments up to 64 KB) and
+answers `{"staged": true}`; the actions' executor makes the call only once the run merges, with the actions' retries,
+and never for a rejected or discarded run. It shows on the **Actions** page like any other effect. The server's own
+`readOnlyHint` is only a hint: the kind an admin set decides.
+
+**Checks.** Each call checks that the tool is assigned to the agent, that its policy allows it, and that it is
+present, approved at its current definition and on. The executor checks again at merge, including that the run's
+agent was given the tool, so an agent can't reach one by writing `NOTIFY ON MERGE 'tool.x'` itself. A policy holds a
+run that queued a tool it doesn't allow. Every call, read or write, is a `tool` entry in the run's ledger with its
+arguments. Tokens never leave Forkbase: not in definitions, results or the ledger.
+
+**Over MCP.** An agent connected to Forkbase's `/mcp` sees its tools beside Forkbase's own. With more than 20, it sees
+`search_tools` (`query`: the best 8 by name and description) and `call_tool` (`name`, `arguments`) instead.
+
+| Route (service key; admins in the dashboard) | |
+|---|---|
+| `GET /gateway/v1/mcp-servers` | each `mcp` connection: last sync, error, tool counts |
+| `POST /gateway/v1/mcp-servers/{name}/sync` | sync now: `{tools, new, changed, gone}` |
+| `GET /gateway/v1/tools?server=` | every tool: `state` (`new`, `approved`, `changed`, `gone`), `kind`, `enabled`, its definition (and the approved one when changed), its agents |
+| `GET /gateway/v1/tools/{id}` | one tool |
+| `PATCH /gateway/v1/tools/{id}` | `approve`, `kind` (`read` or `write`), `enabled` (turning on needs the current definition approved) |
+| `GET /gateway/v1/agents/{name}/tools` | an agent's tools |
+| `PUT /gateway/v1/agents/{name}/tools` | sets them: `{"tools": [...]}` |
+
 ## Models
 
 Agents call models through Forkbase (`/llm/v1`) with their **run's token** instead of a provider's key. Forkbase

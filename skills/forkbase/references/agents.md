@@ -149,6 +149,7 @@ tools:
   - action: [email.send]           # sent by Forkbase after the merge
   - fn: [lookup-customer]          # a deployed function, run in its world
   - agent: [fraud_check]           # another declared agent, asked a question
+  - mcp: [github__*]               # tools of MCP servers (the tool gateway)
 triggers:
   - table: claims
     on: [insert]
@@ -190,6 +191,7 @@ without a tool call.
 | `email_send`, `slack_post`, ... (one per `action`) | queues that effect with `NOTIFY ON MERGE`: sent after the merge, never if it is rejected |
 | `fn_<name>` | runs that function as a job in the agent's world (its changes are the agent's, proposed with them) and returns its result |
 | `agent_<name>` | asks another declared agent; it reads the world under its own grants and changes nothing |
+| `<server>__<tool>` (one per `mcp` tool) | calls that tool through the [tool gateway](gateway.md#tools). A read tool runs at once; a write tool is queued in the run and called after the merge. Only tools also given to its `agent`, approved and on, and allowed by its policy, are offered; an `agent_<name>` it asks sees only read tools |
 
 Its SQL runs as a database role of its own, `fbagent_<name>_<hash>`, granted SELECT on its `read` tables and INSERT,
 UPDATE, DELETE on its `write` tables (write tables are readable too), so any other table is "permission denied".
