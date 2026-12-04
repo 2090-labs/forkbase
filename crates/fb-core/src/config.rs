@@ -562,6 +562,10 @@ pub struct Config {
     /// The dashboard's first sign-in, made at start when no member has that email (`FORKBASE_OWNER_EMAIL` and
     /// `FORKBASE_OWNER_PASSWORD` or `FORKBASE_OWNER_PASSWORD_FILE`). Variables only: a password never sits in the file.
     pub owner: Option<Owner>,
+    /// More projects in this install (`FORKBASE_PROJECTS`, default on; off inside a project's own server).
+    pub projects: bool,
+    /// The forkbase program projects run (`FORKBASE_BIN`; default: the one running).
+    pub bin: Option<PathBuf>,
 }
 
 /// An email and a password for the dashboard's first admin.
@@ -759,6 +763,7 @@ impl Config {
         let mut url_file = None;
         let (mut owner_email, mut owner_pw, mut owner_pw_file): (Option<String>, Option<String>, Option<PathBuf>) = (None, None, None);
         let mut otlp_endpoint: Option<String> = None;
+        let (mut projects, mut bin) = (true, None);
         for (k, v) in env {
             if k.starts_with("FORKBASE_") || k.starts_with("OTEL_") {
                 seen.insert(k.clone());
@@ -864,6 +869,8 @@ impl Config {
                 "FORKBASE_OWNER_EMAIL" => owner_email = Some(v.trim().to_lowercase()).filter(|e| !e.is_empty()),
                 "FORKBASE_OWNER_PASSWORD" => owner_pw = Some(v).filter(|p| !p.is_empty()),
                 "FORKBASE_OWNER_PASSWORD_FILE" => owner_pw_file = Some(PathBuf::from(v)),
+                "FORKBASE_PROJECTS" => projects = flag(&k, &v)?,
+                "FORKBASE_BIN" => bin = Some(PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty()),
                 _ => {}
             }
         }
@@ -940,6 +947,8 @@ impl Config {
         let settings = Settings { file, items };
         let cfg = Config {
             owner,
+            projects,
+            bin,
             settings,
             agents,
             gateway: f.gateway,

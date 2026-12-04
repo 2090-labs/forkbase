@@ -64,7 +64,7 @@ pub fn router(app: App) -> Router {
         ))
 }
 
-async fn service(app: &App, h: &HeaderMap) -> Res<()> {
+pub(crate) async fn service(app: &App, h: &HeaderMap) -> Res<()> {
     match app.auth.caller(h).await?.role {
         Role::Service => Ok(()),
         _ => Err(Fail::forbidden(

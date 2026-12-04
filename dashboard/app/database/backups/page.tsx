@@ -130,6 +130,60 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
   return (
     <>
       {!admin && <Callout tone="info" title="Admins make and restore backups">You can see them here.</Callout>}
+      <Card
+        title="Backups"
+        count={num(d.backups.length)}
+        info={<>A full copy of the database folder, made while it serves, into {d.folder}. Copy that folder off the server too.</>}
+        flush
+        actions={
+          <>
+            <span className="mono muted sr-file ellipsis" title={d.folder}>{d.folder}</span>
+            <Btn kind="ghost" iconOnly small icon="copy" aria-label="Copy the backups folder" onClick={() => copyText(d.folder, "the backups folder")} />
+            {admin && <Btn kind="primary" small icon="archive" disabled={busy} onClick={() => void backupNow()}>{busy ? "Backing up…" : "Back up now"}</Btn>}
+          </>
+        }
+      >
+        <div className="scroll" tabIndex={0} role="region" aria-label="Backups">
+          <table className="dt-table ov-table sr-table">
+            <thead><tr>{th("name", "Backup")}{th("at", "Made")}{th("files", "Files", true)}{th("bytes", "Size", true)}<th className="right">Share</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
+            <tbody>
+              {backups.map((x) => (
+                <tr key={x.name}>
+                  <td><div className="t mono">{x.name}</div></td>
+                  <td className="muted num" title={x.at ? when(x.at) : undefined}>{x.at ? <>{when(x.at)} <span className="sr-dim">· {ago(x.at)}</span></> : "—"}</td>
+                  <td className="right num">{num(x.files)}</td>
+                  <td className="right">
+                    <span className="dt-bar">
+                      <span className="q-bar" aria-hidden="true"><i style={{ width: `${(x.bytes / biggest) * 100}%`, minWidth: x.bytes ? 3 : 0, background: "var(--chart-2)" }} /></span>
+                      <span className="num">{bytes(x.bytes)}</span>
+                    </span>
+                  </td>
+                  <td className="right num muted">{total ? `${((x.bytes / total) * 100).toFixed(x.bytes / total < 0.1 ? 1 : 0)}%` : "—"}</td>
+                  <td className="right">
+                    <Menu
+                      label={`Actions for ${x.name}`}
+                      trigger={<Btn kind="ghost" iconOnly small icon="more" aria-label={`Actions for ${x.name}`} />}
+                      items={[
+                        { label: "Copy its path", icon: "copy", onSelect: () => copyText(path(x.name), "the backup's path") },
+                        { label: "Copy the restore commands", icon: "term", onSelect: () => copyText(restoreCmds(x.name), `the commands to start from ${x.name}`) },
+                        { label: "Copy its name", icon: "copy", onSelect: () => copyText(x.name, "the name") },
+                      ]}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!backups.length && <Empty icon="archive" title="No backups in the data folder">{admin ? "Back up now to make the first one." : "An admin can make one."}</Empty>}
+        </div>
+        {backups.length > 0 && (
+          <div className="dt-foot">
+            <span className="num">{num(backups.length)} {backups.length === 1 ? "backup" : "backups"} · {num(files)} files · {bytes(total)}</span>
+            <span className="sp" />
+            {byTime.length > 0 && <span className="muted">since {when(byTime[0].at)}</span>}
+          </div>
+        )}
+      </Card>
       <Kpis label="Backups">
         <Kpi label="Checkpoints" value={<Num n={checkpoints.length} />} sub={checkpoints[0] ? `latest ${checkpoints[0].name}, ${ago(checkpoints[0].at)}` : "none made"} />
         <Kpi label="Backups" value={<Num n={d.backups.length} />} sub={newest ? `latest ${newest.at ? ago(newest.at) : newest.name}` : "none in the data folder"} tone={d.backups.length ? undefined : "warn"} />
@@ -222,60 +276,6 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
         </div>
       </div>
 
-      <Card
-        title="Backups"
-        count={num(d.backups.length)}
-        info={<>A full copy of the database folder, made while it serves, into {d.folder}. Copy that folder off the server too.</>}
-        flush
-        actions={
-          <>
-            <span className="mono muted sr-file ellipsis" title={d.folder}>{d.folder}</span>
-            <Btn kind="ghost" iconOnly small icon="copy" aria-label="Copy the backups folder" onClick={() => copyText(d.folder, "the backups folder")} />
-            {admin && <Btn kind="primary" small icon="archive" disabled={busy} onClick={() => void backupNow()}>{busy ? "Backing up…" : "Back up now"}</Btn>}
-          </>
-        }
-      >
-        <div className="scroll" tabIndex={0} role="region" aria-label="Backups">
-          <table className="dt-table ov-table sr-table">
-            <thead><tr>{th("name", "Backup")}{th("at", "Made")}{th("files", "Files", true)}{th("bytes", "Size", true)}<th className="right">Share</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
-            <tbody>
-              {backups.map((x) => (
-                <tr key={x.name}>
-                  <td><div className="t mono">{x.name}</div></td>
-                  <td className="muted num" title={x.at ? when(x.at) : undefined}>{x.at ? <>{when(x.at)} <span className="sr-dim">· {ago(x.at)}</span></> : "—"}</td>
-                  <td className="right num">{num(x.files)}</td>
-                  <td className="right">
-                    <span className="dt-bar">
-                      <span className="q-bar" aria-hidden="true"><i style={{ width: `${(x.bytes / biggest) * 100}%`, minWidth: x.bytes ? 3 : 0, background: "var(--chart-2)" }} /></span>
-                      <span className="num">{bytes(x.bytes)}</span>
-                    </span>
-                  </td>
-                  <td className="right num muted">{total ? `${((x.bytes / total) * 100).toFixed(x.bytes / total < 0.1 ? 1 : 0)}%` : "—"}</td>
-                  <td className="right">
-                    <Menu
-                      label={`Actions for ${x.name}`}
-                      trigger={<Btn kind="ghost" iconOnly small icon="more" aria-label={`Actions for ${x.name}`} />}
-                      items={[
-                        { label: "Copy its path", icon: "copy", onSelect: () => copyText(path(x.name), "the backup's path") },
-                        { label: "Copy the restore commands", icon: "term", onSelect: () => copyText(restoreCmds(x.name), `the commands to start from ${x.name}`) },
-                        { label: "Copy its name", icon: "copy", onSelect: () => copyText(x.name, "the name") },
-                      ]}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!backups.length && <Empty icon="archive" title="No backups in the data folder">{admin ? "Back up now to make the first one." : "An admin can make one."}</Empty>}
-        </div>
-        {backups.length > 0 && (
-          <div className="dt-foot">
-            <span className="num">{num(backups.length)} {backups.length === 1 ? "backup" : "backups"} · {num(files)} files · {bytes(total)}</span>
-            <span className="sp" />
-            {byTime.length > 0 && <span className="muted">since {when(byTime[0].at)}</span>}
-          </div>
-        )}
-      </Card>
       <RestoreSheet target={restore} checkpoints={checkpoints} onClose={() => setRestore(null)} onDone={reload} />
     </>
   );

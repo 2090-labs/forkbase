@@ -170,6 +170,7 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
 /// The service key's changes that go in the audit log (a member's always do).
 fn audited(path: &str) -> bool {
     path.starts_with(&format!("{PREFIX}/members"))
+        || path.starts_with(&format!("{PREFIX}/projects"))
         || path.starts_with(&format!("{PREFIX}/backups"))
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
         || path.starts_with("/agents/v1/approvals/")
@@ -273,7 +274,9 @@ async fn audit(app: &App, actor: &str, role: &str, method: &Method, path: &str, 
 pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(MEMBER_HEADER);
     let method = req.method().clone();
-    let path = req.uri().path().to_string();
+    // the full path goes in the audit log; what a role may do is judged by the path inside a project (`/p/<name>/...`)
+    let full = req.uri().path().to_string();
+    let path = crate::projects::inner(&full).to_string();
     // signing in and out carry their own credentials, never swapped for the service key
     if path == format!("{PREFIX}/login") || path == format!("{PREFIX}/logout") {
         return next.run(req).await;
@@ -288,7 +291,7 @@ pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Respo
         // these routes take the service key (or an approval link's token): a success means it was that
         if res.status().is_success() {
             let actor = if approval_link { "approval link" } else { "service key" };
-            audit(&app, actor, "owner", &method, &path, res.status().as_u16()).await;
+            audit(&app, actor, "owner", &method, &full, res.status().as_u16()).await;
         }
         return res;
     };
@@ -300,7 +303,7 @@ pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Respo
     };
     if let Err(why) = allowed(m.role, &method, &path) {
         if writes || admin_only(&path) {
-            audit(&app, &m.email, m.role.as_str(), &method, &path, 403).await;
+            audit(&app, &m.email, m.role.as_str(), &method, &full, 403).await;
         }
         return Fail::new(StatusCode::FORBIDDEN, "role", why).into_response();
     }
@@ -318,7 +321,7 @@ pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Respo
     }
     let res = next.run(req).await;
     if writes && res.status().as_u16() < 500 {
-        audit(&app, &m.email, m.role.as_str(), &method, &path, res.status().as_u16()).await;
+        audit(&app, &m.email, m.role.as_str(), &method, &full, res.status().as_u16()).await;
     }
     if m.role != Role::Admin && path == format!("{PREFIX}/project") && res.status().is_success() {
         return without_service_key(res).await;

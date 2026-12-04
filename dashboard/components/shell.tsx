@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, apiBase, getKey, Project, setApiBase, setKey, Table } from "@/lib/api";
+import { api, ApiError, apiBase, currentProject, getKey, Me, openProject, Project, setApiBase, setKey, setProject, Table } from "@/lib/api";
+import { useApi } from "@/lib/hooks";
 import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
 import { RotatingText, RotatingTextContainer } from "@animate-ui/react/primitives/texts/rotating";
 import { ConnectAgent, ConnectProject } from "./connect";
@@ -27,13 +28,24 @@ export function useCan() {
 
 /** Signs in with the service key or a member key, then shows the dashboard. */
 export function Gate({ children }: { children: ReactNode }) {
-  const [project, setProject] = useState<Project | null>(null);
+  const [project, setLoaded] = useState<Project | null>(null);
   const [state, setState] = useState<"loading" | "out" | "in">("loading");
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async (key?: string) => {
     try {
-      const p = await api<Project>("/platform/v1/project", key ? { key } : {});
-      setProject(p);
+      let p: Project;
+      try {
+        p = await api<Project>("/platform/v1/project", key ? { key } : {});
+      } catch (e) {
+        // the project shown last is gone or not running: show the main one
+        const st = (e as ApiError).status;
+        if (!currentProject() || ![404, 502, 503].includes(st)) throw e;
+        setProject(null);
+        p = await api<Project>("/platform/v1/project", key ? { key } : {});
+      }
+      // inside a project, who is signed in is the install's answer, not the project's (which sees its own key)
+      if (currentProject()) p.me = await api<Me>("/platform/v1/me", key ? { key } : {});
+      setLoaded(p);
       setState("in");
       setError(null);
       return true;
@@ -65,7 +77,7 @@ export function Gate({ children }: { children: ReactNode }) {
     // a password sign-in ends on the server too
     if (getKey()?.startsWith("fbts_")) void api("/platform/v1/logout", { method: "POST" }).catch(() => {});
     setKey(null);
-    setProject(null);
+    setLoaded(null);
     setState("out");
     setError(null);
   }, []);
@@ -382,6 +394,45 @@ function SideLink({ r, on, count, collapsed }: { r: NavItem; on: boolean; count:
   return collapsed ? <Tip label={r.label}>{link}</Tip> : link;
 }
 
+type ProjectList = { enabled: boolean; projects: { name: string; database: string; status: string }[] };
+
+/** The top bar's project: which one is shown, and a switch to another (each project is a server of its own). */
+function ProjectSwitch({ host, mode }: { host: string; mode: string }) {
+  const router = useRouter();
+  const { admin } = useCan();
+  const list = useApi<ProjectList>("/platform/v1/projects");
+  const here = currentProject() ?? "main";
+  const all = [{ name: "main", database: "", status: "running" }, ...(list.data?.projects ?? [])];
+  return (
+    <Menu
+      label="Projects"
+      align="start"
+      trigger={
+        <button type="button" className="proj" aria-label={`Project: ${here}. Switch project`}>
+          <span className="host hide-sm">{host}</span>
+          <span className="slash hide-sm" aria-hidden="true">/</span>
+          <span className="proj-name">{here}</span>
+          <Pill>{mode}</Pill>
+          <Icon name="down" size={14} style={{ color: "var(--fg-lighter)" }} />
+        </button>
+      }
+      items={[
+        { group: "Projects" },
+        ...all.map((p) => ({
+          label: p.name,
+          icon: p.name === here ? "check" : "db",
+          hint: p.status === "running" ? p.database || undefined : p.status,
+          disabled: p.status !== "running" || p.name === here,
+          onSelect: () => openProject(p.name),
+        })),
+        "sep" as const,
+        { label: "All projects", icon: "folder", onSelect: () => router.push("/settings/projects/") },
+        ...(admin && list.data?.enabled ? [{ label: "New project", icon: "plus", onSelect: () => router.push("/settings/projects/?new=1") }] : []),
+      ]}
+    />
+  );
+}
+
 function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab) => void; onSearch: () => void; nav: boolean; onNav: () => void }) {
   const router = useRouter();
   const { project, signOut } = useProject();
@@ -403,10 +454,7 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
       <nav className="crumb" aria-label="Project">
-        <Link href="/settings/" className="hide-sm">
-          <span className="host">{host}</span>
-          <Pill>{project.mode}</Pill>
-        </Link>
+        <ProjectSwitch host={host} mode={project.mode} />
         <span className="slash hide-sm" aria-hidden="true">/</span>
         <Link href="/agents/worlds/" aria-label="World: main">
           <Icon name="branch" style={{ color: "var(--fg-lighter)" }} />

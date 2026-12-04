@@ -19,6 +19,7 @@ mod llm;
 mod mcp;
 mod ops;
 mod observe;
+mod projects;
 mod rest;
 mod slack;
 mod storage;

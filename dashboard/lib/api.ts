@@ -14,10 +14,40 @@ export class ApiError extends Error {
   }
 }
 
-export function apiBase(): string {
+const PROJECT = "fb.project";
+
+/** The server signed in to: the main project's address. */
+export function serverBase(): string {
   if (typeof window === "undefined") return "";
   return localStorage.getItem(API) || window.location.origin;
 }
+
+/** The project the dashboard shows: null for the main one. */
+export function currentProject(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem(PROJECT);
+}
+
+export function setProject(name: string | null) {
+  if (name && name !== "main") localStorage.setItem(PROJECT, name);
+  else localStorage.removeItem(PROJECT);
+}
+
+/** Shows another project: the whole dashboard reloads on it, from its home page. */
+export function openProject(name: string) {
+  setProject(name);
+  window.location.assign("/dashboard/");
+}
+
+/** Where the shown project's API is: the server, or `<server>/p/<name>` for another project. */
+export function apiBase(): string {
+  const p = currentProject();
+  return serverBase() + (p ? `/p/${encodeURIComponent(p)}` : "");
+}
+
+/** Calls about the install, not one project: they always go to the main server. */
+const SERVER_PATHS = ["/platform/v1/login", "/platform/v1/logout", "/platform/v1/me", "/platform/v1/members", "/platform/v1/audit", "/platform/v1/projects"];
+const baseFor = (path: string) => (SERVER_PATHS.some((p) => path === p || path.startsWith(p + "/") || path.startsWith(p + "?")) ? serverBase() : apiBase());
 
 export function setApiBase(url: string | null) {
   if (url) localStorage.setItem(API, url.replace(/\/+$/, ""));
@@ -58,9 +88,9 @@ export async function call(path: string, o: Opts = {}): Promise<Response> {
   }
   let res: Response;
   try {
-    res = await fetch(apiBase() + path, { method: o.method || "GET", headers, body });
+    res = await fetch(baseFor(path) + path, { method: o.method || "GET", headers, body });
   } catch (e) {
-    throw new ApiError(0, `Can't reach the server at ${apiBase()}. Is forkbase running?`, null);
+    throw new ApiError(0, `Can't reach the server at ${serverBase()}. Is forkbase running?`, null);
   }
   if (!res.ok) {
     const text = await res.text();

@@ -88,7 +88,8 @@ export function SettingsMenu() {
         <MenuLink href="/settings/connections/">Connections</MenuLink>
         <MenuLink href="/settings/slack/"><Branded name="Slack" brand="slack" size={14} /></MenuLink>
       </MenuSec>
-      <MenuSec label="Access">
+      <MenuSec label="Install">
+        <MenuLink href="/settings/projects/">Projects</MenuLink>
         <MenuLink href="/settings/team/">Team</MenuLink>
         <MenuLink href="/settings/audit/">Audit log</MenuLink>
       </MenuSec>
