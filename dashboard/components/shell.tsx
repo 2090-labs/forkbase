@@ -6,7 +6,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { api, ApiError, apiBase, getKey, Project, setApiBase, setKey, Table } from "@/lib/api";
 import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
 import { RotatingText, RotatingTextContainer } from "@animate-ui/react/primitives/texts/rotating";
-import { AgentPrompt, agentPrompt, CopyRow, projectPrompt, useOrigin } from "./connect";
+import { ConnectAgent, ConnectProject } from "./connect";
 import { Btn, Callout, Check, Icon, Lockup, Menu, Pill, Secret, Sheet, Tabs, Tip, useReturnFocus } from "./ui";
 
 // ---- the project, once signed in ----
@@ -510,34 +510,16 @@ export function MenuLink({ href, on, children, n, mono }: { href: string; on?: b
 // ---- connect ----
 type ConnectTab = "project" | "agent";
 
-/** The header's Connect sheet: wire an app to this project, or connect an AI client as an agent. Each tab opens with a
- * prompt for a coding agent, then the same thing by hand. */
+/** The header's Connect sheet: wire an app to this project, or connect an AI client as an agent. */
 function ConnectSheet({ tab, onTab, onClose }: { tab: ConnectTab | null; onTab: (t: ConnectTab) => void; onClose: () => void }) {
   const { project } = useProject();
-  const origin = useOrigin();
-  const url = origin;
-  const js = `import { createClient } from '@supabase/supabase-js'
-
-const forkbase = createClient(
-  '${url}',
-  process.env.FORKBASE_ANON_KEY,
-  { auth: { flowType: 'pkce' } },
-)`;
-  const env = `FORKBASE_URL=${url}\nFORKBASE_ANON_KEY=${project.keys.anon}\nFORKBASE_SERVICE_ROLE_KEY=<service key: servers only>`;
-  const claude = `claude mcp add --transport http forkbase ${url}/mcp`;
-  const cursor = `{ "mcpServers": { "forkbase": { "url": "${url}/mcp" } } }`;
-  const codex = `[mcp_servers.forkbase]\nurl = "${url}/mcp"`;
-  const run = `curl -X POST ${url}/agents/v1/runs \\
-  -H "apikey: $FORKBASE_SERVICE_ROLE_KEY" \\
-  -H "authorization: Bearer $AGENT_TOKEN" \\
-  -d '{"intent": "close duplicate claims"}'
-# answers database_url: any Postgres driver works on the run's own world`;
   const t = tab ?? "project";
   return (
     <Sheet
       open={tab !== null}
       onClose={onClose}
-      title={t === "project" ? "Connect project" : "Connect agent"}
+      wide
+      title="Connect"
       head={
         <Tabs
           small
@@ -545,83 +527,13 @@ const forkbase = createClient(
           value={t}
           onChange={onTab}
           tabs={[
-            { id: "project", label: "Connect project" },
-            { id: "agent", label: "Connect agent" },
+            { id: "project", label: "Project" },
+            { id: "agent", label: "Agent" },
           ]}
         />
       }
     >
-      {t === "project" ? (
-        <>
-          <AgentPrompt
-            id="connect-project-h"
-            prompt={origin ? projectPrompt(origin) : null}
-            note={
-              <>
-                Keys stay out of the chat: the agent asks you to put them in your env file from{" "}
-                <Link href="/settings/?tab=keys" onClick={onClose}>Settings</Link>.
-              </>
-            }
-          >
-            Paste this into your coding agent, in your app&apos;s folder. It asks a few questions, one at a time, then wires
-            the app to this project: clients, tables with row-level security, sign-in, and agents with a merge policy.
-          </AgentPrompt>
-          <h3 className="connect-sec">By hand</h3>
-          <p className="muted">Forkbase speaks the Supabase APIs, so supabase-js and the other Supabase clients work as they are.</p>
-          <div className="stack">
-            <span className="label">Project URL</span>
-            <CopyRow value={url} label="the project URL" />
-            <span className="label">Anon key · browsers and phones</span>
-            <Secret value={project.keys.anon} label="the anon key" />
-            <span className="label">Service role key · servers only</span>
-            {project.keys.service_role ? <Secret value={project.keys.service_role} label="the service_role key" /> : <span className="muted">Admins only.</span>}
-          </div>
-          <Callout tone="warn" title="Keep the service key on servers">
-            It bypasses row level security. Browsers and apps use the anon key.
-          </Callout>
-          <div className="stack">
-            <span className="label">supabase-js</span>
-            <pre className="code" tabIndex={0}>{js}</pre>
-            <span className="label">.env</span>
-            <pre className="code" tabIndex={0}>{env}</pre>
-          </div>
-        </>
-      ) : (
-        <>
-          <AgentPrompt
-            id="connect-agent-h"
-            prompt={origin ? agentPrompt(origin) : null}
-            note={
-              <>
-                No key goes in the chat. The browser asks you to sign in and pick which agent the client works as, and its
-                merge policy decides what reaches the data.
-              </>
-            }
-          >
-            Paste this into your coding agent. It adds this project as an MCP server, then works through runs: every change
-            happens in a fork and is proposed for merge.
-          </AgentPrompt>
-          <h3 className="connect-sec">By hand</h3>
-          <div className="stack">
-            <span className="label">MCP server</span>
-            <CopyRow value={`${url}/mcp`} label="the MCP URL" />
-            <span className="label">Claude Code</span>
-            <pre className="code" tabIndex={0}>{claude}</pre>
-            <span className="label">Cursor · .cursor/mcp.json</span>
-            <pre className="code" tabIndex={0}>{cursor}</pre>
-            <span className="label">Codex · ~/.codex/config.toml</span>
-            <pre className="code" tabIndex={0}>{codex}</pre>
-          </div>
-          <p className="muted">
-            Clients without OAuth send an agent&apos;s <code>fba_</code> token as a bearer token. Make one under{" "}
-            <Link className="ul" href="/agents/agents/" onClick={onClose}>Agents and tokens</Link>.
-          </p>
-          <div className="stack">
-            <span className="label">An agent run over HTTP</span>
-            <pre className="code" tabIndex={0}>{run}</pre>
-          </div>
-        </>
-      )}
+      {t === "project" ? <ConnectProject project={project} onClose={onClose} /> : <ConnectAgent project={project} onClose={onClose} />}
     </Sheet>
   );
 }
