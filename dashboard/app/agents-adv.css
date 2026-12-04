@@ -99,3 +99,13 @@
 .apv-foot .sp{flex:1}
 .apv .review{position:static;max-height:none;height:100%;border:0;border-radius:0;box-shadow:none;background:var(--bg)}
 .apv-idle{display:grid;place-items:center;min-height:0;background:var(--bg)}
+
+/* Runs inbox */
+.rn-tabs{overflow-x:auto;scrollbar-width:none}
+.rn-tabs::-webkit-scrollbar{display:none}
+.rn-days{display:inline-flex;align-items:center;gap:8px;font-size:var(--text-xs);color:var(--fg-lighter)}
+.rn-days b{color:var(--fg)}
+.rn-strip{display:inline-flex;align-items:flex-end;gap:2px;height:22px}
+.rn-col{width:5px;height:100%;display:flex;align-items:flex-end}
+.rn-stack{width:100%;display:flex;flex-direction:column-reverse;gap:1px;border-radius:1px;overflow:hidden}
+.rn-stack i{display:block;min-height:2px}
