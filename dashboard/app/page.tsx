@@ -10,6 +10,7 @@ import { ms, TimeChart } from "@/components/chart";
 import { useApi, useStored } from "@/lib/hooks";
 import { apiBase, Job, Run } from "@/lib/api";
 import { usd } from "@/components/run";
+import { BarList, ConsoleHead, Health, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
 import { ago, bytes, num } from "@/lib/format";
 
 type Stats = {
@@ -32,7 +33,6 @@ const RANGES: { id: Range; label: string }[] = [
 ];
 
 const uptime = (s: number) => (s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`);
-const pct = (n: number | null) => (n === null ? "—" : n === 0 ? "0%" : n > 0 && n < 0.1 ? "<0.1%" : `${n.toFixed(n >= 10 ? 0 : 1)}%`);
 
 export default function Home() {
   const { project } = useProject();
@@ -43,22 +43,21 @@ export default function Home() {
   const d = st.data;
   return (
     <Frame section="home">
-      <header className="ov-head">
-        <div className="ov-title">
-          <h1>Overview</h1>
-          <div className="ov-health" aria-label="Health">
+      <ConsoleHead
+        title="Overview"
+        facts={
+          <>
             <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
-            {project.mode === "postgres" && (
-              <Health ok={project.engine ? project.engine.ok : null} label="Agent engine" detail={project.engine?.version ?? "not installed"} />
-            )}
+            {project.mode === "postgres" && <Health ok={project.engine ? project.engine.ok : null} label="Agent engine" detail={project.engine?.version ?? "not installed"} />}
             <Health ok={agents ? true : null} label="Agents" detail={agents ? "on" : "off"} />
             <span className="ov-meta" title={`Instance ${project.instance}`}>
               <span className="mono">{project.instance}</span> · up {uptime(project.uptime_s)} · v{project.version}
             </span>
-          </div>
-        </div>
+          </>
+        }
+      >
         <Tabs small label="Time range" value={range} onChange={setRange} tabs={RANGES} />
-      </header>
+      </ConsoleHead>
 
       {!agents && (
         <Callout tone="info" title="Agents are off">
@@ -67,7 +66,7 @@ export default function Home() {
       )}
 
       <Failed error={st.error} what="the activity" />
-      <Kpis d={d} agents={agents} />
+      <Activity d={d} agents={agents} />
 
       <div className="ov-grid">
         <Traffic d={d} />
@@ -92,42 +91,9 @@ export default function Home() {
   );
 }
 
-/** A health line: a dot bound to what the server reported (green up, red down, grey not in use). */
-function Health({ ok, label, detail }: { ok: boolean | null; label: string; detail: string }) {
-  const state = ok === null ? "off" : ok ? "up" : "down";
-  return (
-    <span className={`hl ${state}`} title={`${label}: ${state === "off" ? "not in use" : state}`}>
-      <i aria-hidden="true" />
-      <span>{label}</span>
-      <span className="mono hl-d">{detail}</span>
-    </span>
-  );
-}
 
-/** A tiny area chart of one measure over the range, drawn under a KPI. */
-function Spark({ values, color }: { values: (number | null)[]; color: string }) {
-  const vs = values.map((v) => v ?? 0);
-  const max = Math.max(1e-9, ...vs);
-  if (!vs.some((v) => v > 0)) return <svg className="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><line x1="0" x2="100" y1="27" y2="27" stroke="var(--border-control)" vectorEffect="non-scaling-stroke" /></svg>;
-  const n = vs.length;
-  const pts = vs.map((v, i) => [n === 1 ? 50 : (i / (n - 1)) * 100, 26 - (v / max) * 23] as const);
-  const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
-  const id = `sp${color.replace(/[^a-z0-9]/gi, "")}`;
-  return (
-    <svg className="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor={color} stopOpacity=".28" />
-          <stop offset="1" stopColor={color} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={`${line} L100,28 L0,28 Z`} fill={`url(#${id})`} />
-      <path d={line} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-    </svg>
-  );
-}
 
-function Kpis({ d, agents }: { d: Stats | undefined; agents: boolean }) {
+function Activity({ d, agents }: { d: Stats | undefined; agents: boolean }) {
   const t = d?.total;
   const s = d?.series ?? [];
   const rate = t && t.requests ? (t.errors / t.requests) * 100 : null;
@@ -136,46 +102,16 @@ function Kpis({ d, agents }: { d: Stats | undefined; agents: boolean }) {
   const cost = d?.model_cost_usd;
   const spend = cost ? cost.merged + cost.held + cost.rejected + cost.undone + cost.other : null;
   return (
-    <section className="kpis card" aria-label="Activity in range">
-      <div className="kpi">
-        <span className="kpi-l">Requests</span>
-        <span className="kpi-v">{t ? <Num n={t.requests} /> : "—"}</span>
-        <span className="kpi-s">{t ? `${num(t.refused)} refused (4xx)` : "…"}</span>
-        <Spark values={s.map((x) => x.requests)} color="var(--violet)" />
-      </div>
-      <div className="kpi">
-        <span className="kpi-l">Error rate</span>
-        <span className={`kpi-v ${t?.errors ? "bad" : ""}`}>{pct(rate)}</span>
-        <span className="kpi-s">{t ? `${num(t.errors)} server errors` : "…"}</span>
-        <Spark values={s.map((x) => x.errors)} color="var(--destructive)" />
-      </div>
-      <div className="kpi">
-        <span className="kpi-l">Latency p95</span>
-        <span className="kpi-v">{t?.p95 != null ? ms(t.p95) : "—"}</span>
-        <span className="kpi-s">{t?.p50 != null ? `median ${ms(t.p50)}` : "no requests"}</span>
-        <Spark values={s.map((x) => x.p95)} color="var(--brand-fill)" />
-      </div>
+    <Kpis label="Activity in range">
+      <Kpi label="Requests" value={t ? <Num n={t.requests} /> : "—"} sub={t ? `${num(t.refused)} refused (4xx)` : "…"} spark={<Spark values={s.map((x) => x.requests)} />} href="/logs/" />
+      <Kpi label="Error rate" tone={t?.errors ? "bad" : undefined} value={pct(rate)} sub={t ? `${num(t.errors)} server errors` : "…"} spark={<Spark values={s.map((x) => x.errors)} color="var(--destructive)" />} />
+      <Kpi label="Latency p95" value={t?.p95 != null ? ms(t.p95) : "—"} sub={t?.p50 != null ? `median ${ms(t.p50)}` : "no requests"} spark={<Spark values={s.map((x) => x.p95)} color="var(--brand-fill)" />} />
       {agents && (
-        <div className="kpi">
-          <span className="kpi-l">Runs merged</span>
-          <span className="kpi-v">{d ? <Num n={out.merged} /> : "—"}</span>
-          <span className="kpi-s">{decided ? `${pct((out.merged / decided) * 100)} of ${num(decided)} decided` : "none decided"}</span>
-          <Spark values={(d?.runs ?? []).map((r) => r.merged)} color="var(--success)" />
-        </div>
+        <Kpi label="Runs merged" value={d ? <Num n={out.merged} /> : "—"} sub={decided ? `${pct((out.merged / decided) * 100)} of ${num(decided)} decided` : "none decided"} spark={<Spark values={(d?.runs ?? []).map((r) => r.merged)} color="var(--success)" />} href="/agents/runs/" />
       )}
-      {agents && (
-        <div className="kpi">
-          <span className="kpi-l">Model spend</span>
-          <span className="kpi-v">{spend !== null ? usd(spend) : "—"}</span>
-          <span className="kpi-s">{cost?.calls ? `${num(cost.calls)} calls${cost.per_merged != null ? `, ${usd(cost.per_merged)} a merge` : ""}` : "no model calls"}</span>
-        </div>
-      )}
-      <div className="kpi">
-        <span className="kpi-l">Database</span>
-        <span className="kpi-v">{d ? bytes(d.db_bytes) : "—"}</span>
-        <span className="kpi-s">{d ? `files ${bytes(d.storage.bytes)}` : "…"}</span>
-      </div>
-    </section>
+      {agents && <Kpi label="Model spend" value={spend !== null ? usd(spend) : "—"} sub={cost?.calls ? `${num(cost.calls)} calls${cost.per_merged != null ? `, ${usd(cost.per_merged)} a merge` : ""}` : "no model calls"} href="/agents/models/" />}
+      <Kpi label="Database" value={d ? bytes(d.db_bytes) : "—"} sub={d ? `files ${bytes(d.storage.bytes)}` : "…"} href="/database/" />
+    </Kpis>
   );
 }
 
@@ -349,19 +285,7 @@ function Outcomes({ d }: { d: Stats | undefined }) {
         <span className="muted num">{num(all)} total</span>
       </div>
       <div className="ov-card-b">
-        <div className="seg" role="img" aria-label={OUTCOMES.map((o) => `${tot[o.k]} ${o.label.toLowerCase()}`).join(", ")}>
-          {all ? OUTCOMES.map((o) => (tot[o.k] ? <span key={o.k} style={{ flexGrow: tot[o.k], background: o.color }} title={`${o.label}: ${num(tot[o.k])}`} /> : null)) : <span className="seg-empty" />}
-        </div>
-        <dl className="seg-legend">
-          {OUTCOMES.map((o) => (
-            <div key={o.k}>
-              <dt><i style={{ background: o.color }} />{o.label}</dt>
-              <dd className="num">{num(tot[o.k])}</dd>
-              <dd className="num muted">{all ? pct((tot[o.k] / all) * 100) : "—"}</dd>
-              <dd className="num muted">{cost?.calls ? usd(cost[o.k]) : ""}</dd>
-            </div>
-          ))}
-        </dl>
+        <SegBar parts={OUTCOMES.map((o) => ({ key: o.k, label: o.label, n: tot[o.k], color: o.color, extra: cost?.calls ? usd(cost[o.k]) : undefined }))} />
         {cost?.calls ? <p className="sub muted">Model spend by the outcome of the run that made the calls.</p> : null}
       </div>
     </section>
@@ -408,7 +332,6 @@ const QUEUE = [
 function Queue() {
   const jobs = useApi<{ jobs: Job[]; counts: Record<string, number> }>("/jobs/v1/jobs?limit=1", 5000);
   const counts = jobs.data?.counts ?? {};
-  const max = Math.max(1, ...QUEUE.map((q) => counts[q.k] ?? 0));
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   return (
     <section className="card ov-card" aria-labelledby="q-h">
@@ -417,20 +340,7 @@ function Queue() {
         <span className="sp" />
         <span className="muted num">{num(total)} all time</span>
       </div>
-      <ul className="qbars">
-        {QUEUE.map((q) => {
-          const n = counts[q.k] ?? 0;
-          return (
-            <li key={q.k}>
-              <Link href={`/jobs/?status=${q.k}`}>
-                <span className="q-l">{q.k[0].toUpperCase() + q.k.slice(1)}</span>
-                <span className="q-bar"><i style={{ width: `${(n / max) * 100}%`, minWidth: n ? 3 : 0, background: q.color }} /></span>
-                <b className="num">{num(n)}</b>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+      <BarList rows={QUEUE.map((q) => ({ key: q.k, label: q.k[0].toUpperCase() + q.k.slice(1), n: counts[q.k] ?? 0, color: q.color, href: `/jobs/?status=${q.k}` }))} />
     </section>
   );
 }

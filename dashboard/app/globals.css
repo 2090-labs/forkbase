@@ -624,6 +624,12 @@ tr.muted td{opacity:.6}
 .hl.down i{background:var(--destructive);box-shadow:0 0 0 3px var(--destructive-soft)}
 .hl.down{color:var(--destructive);border-color:var(--destructive-border)}
 .hl-d{color:var(--fg-lighter);font-size:var(--text-xs);max-width:22ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-actions{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.hl.fact b{font-weight:500;color:var(--fg)}
+.hl.fact.warn b{color:var(--warning)}
+.hl.fact.bad b{color:var(--destructive)}
+.hl.fact.ok b{color:var(--success)}
+.ov-n{font-size:var(--text-sm);color:var(--fg-lighter)}
 .ov-meta{font-size:var(--text-sm);color:var(--fg-lighter);margin-left:var(--space-2)}
 .ov-meta .mono{color:var(--fg-light)}
 
@@ -633,6 +639,10 @@ tr.muted td{opacity:.6}
 .kpi-l{font-size:var(--text-sm);color:var(--fg-lighter)}
 .kpi-v{font:450 28px/1.1 var(--font-heading);letter-spacing:-.035em;font-variant-numeric:tabular-nums;white-space:nowrap}
 .kpi-v.bad{color:var(--destructive)}
+.kpi-v.warn{color:var(--warning)}
+.kpi-v.ok{color:var(--success)}
+.kpi-link{color:inherit}
+.kpi-link:hover{background:var(--bg-hover)}
 .kpi-s{font-size:var(--text-xs);color:var(--fg-lighter);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .spark{display:block;width:100%;height:28px;margin-top:var(--space-2)}
 
@@ -689,7 +699,7 @@ tr.muted td{opacity:.6}
 .inv-sub{flex:1;min-width:0;font-size:var(--text-xs)}
 .inv a>span:nth-of-type(1){flex:none}
 .inv a b{margin-left:auto;font-weight:500;color:var(--fg)}
-.qbars a{display:grid;grid-template-columns:9ch 1fr 6ch;align-items:center;gap:var(--space-3);height:42px;padding:0 var(--space-5);font-size:var(--text-sm);color:var(--fg-light)}
+.qbars a,.qbars .q-row{display:grid;grid-template-columns:var(--qlw,9ch) 1fr 6ch;align-items:center;gap:var(--space-3);height:42px;padding:0 var(--space-5);font-size:var(--text-sm);color:var(--fg-light)}
 .q-bar{height:6px;border-radius:var(--radius-full);background:var(--bg-surface-300);overflow:hidden}
 .q-bar i{display:block;height:100%;border-radius:inherit;transition:width var(--dur-slow) var(--ease)}
 .qbars b{text-align:right;font-weight:500;color:var(--fg)}
