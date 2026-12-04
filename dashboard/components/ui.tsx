@@ -545,10 +545,10 @@ export function Sheet({ open, onClose, title, head, children, foot, wide }: { op
           onOpenAutoFocus={(e) => {
             const el = e.currentTarget as HTMLElement;
             const first = el.querySelector<HTMLElement>("[data-autofocus], .sh-body input, .sh-body textarea, .sh-body select");
-            if (first) {
-              e.preventDefault();
-              first.focus();
-            }
+            // With no field to fill, focus the sheet itself: Radix would otherwise put focus (and its ring) on the
+            // first tab or button in the header.
+            e.preventDefault();
+            (first ?? el).focus();
           }}
         >
           <div className="sh-head">
