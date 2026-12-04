@@ -81,6 +81,7 @@ services:
 
 volumes:
   forkbase-data:
+    name: forkbase-data   # a fixed name, so the backup commands below find it
 ```
 
 ### Over Postgres (postgres mode)
@@ -128,7 +129,9 @@ services:
 
 volumes:
   pgdata:
+    name: forkbase-pgdata
   forkbase-data:
+    name: forkbase-data   # a fixed name, so the backup commands below find it
 ```
 
 ```bash
@@ -243,7 +246,9 @@ version means restoring that backup. With several Forkbase containers on one Pos
 
 ## Back up
 
-What to keep is the `forkbase-data` volume (and, in postgres mode, your Postgres).
+What to keep is the `forkbase-data` volume (and, in postgres mode, your Postgres). The Compose files above give it
+that fixed name; without `name:`, Compose calls it `<project>_forkbase-data` (see `docker volume ls`), and the
+commands below must use that name instead.
 
 - **While it runs** (chronos mode): the dashboard's **Database, Backups**, or `POST /platform/v1/backups`, copies
   the engine's database into `/data/backups/<time>`. Copy it off the host.
