@@ -166,7 +166,7 @@ export function SegBar({ parts, legend = true }: { parts: Part[]; legend?: boole
 }
 
 /** Rows of a label, a bar sized against the largest row, and the number. Each row may link. */
-export function BarList({ rows, labelWidth = "9ch" }: { rows: { key: string; label: ReactNode; n: number; color?: string; href?: string }[]; labelWidth?: string }) {
+export function BarList({ rows, labelWidth = "9ch", fmt = num }: { rows: { key: string; label: ReactNode; n: number; color?: string; href?: string }[]; labelWidth?: string; fmt?: (n: number) => ReactNode }) {
   const max = Math.max(1, ...rows.map((r) => r.n));
   return (
     <ul className="qbars" style={{ ["--qlw" as string]: labelWidth }}>
@@ -175,7 +175,7 @@ export function BarList({ rows, labelWidth = "9ch" }: { rows: { key: string; lab
           <>
             <span className="q-l ellipsis">{r.label}</span>
             <span className="q-bar"><i style={{ width: `${(r.n / max) * 100}%`, minWidth: r.n ? 3 : 0, background: r.color ?? "var(--violet)" }} /></span>
-            <b className="num">{num(r.n)}</b>
+            <b className="num">{fmt(r.n)}</b>
           </>
         );
         return <li key={r.key}>{r.href ? <Link href={r.href}>{inner}</Link> : <div className="q-row">{inner}</div>}</li>;

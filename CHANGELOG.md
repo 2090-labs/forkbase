@@ -13,6 +13,12 @@
   a suite's `max_cost_usd` skips the rest once spent (also in `forkbase eval`), and a run can be stopped. Compare two
   runs case by case: cases now failing or passing, whether the outcome (rows, effects, verdict) changed, and the cost
   and time. The **Agents, Evals** pages; `/evals/v1`.
+- **Settings, Server**: every setting the server runs with and where it came from (`forkbase.toml`, a `FORKBASE_*`
+  variable, or the default), searchable; secrets only say whether they are set. `GET /platform/v1/settings`.
+- Model spend per agent: `GET /agents/v1/spend` gives each agent's spend a day at a time beside its policy's budgets.
+  The **Agents** page shows spend by agent, and each agent's spend today against its daily cap.
+- Runs: a decided run shows the rows it changed (its snapshot) and can be replayed from the run pane; pick two runs to
+  compare what they changed, row by row.
 
 ## 0.4.0 (2026-12-04)
 

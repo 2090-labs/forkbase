@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Agent, api, Change, Run } from "@/lib/api";
 import { useApi, useKey } from "@/lib/hooks";
@@ -240,6 +241,94 @@ function Changes({ run }: { run: Run }) {
   );
 }
 
+type Snap = { changes: Change[]; total: number; truncated: boolean; effects?: unknown[]; mode: string; replay_of?: string | null; taken_at: number; would?: { decision: string; reasons: unknown } | null };
+
+/** A decided run's snapshot: the rows it changed, kept when it was proposed (`agents.snapshots`). */
+function SnapshotView({ run }: { run: Run }) {
+  const decided = run.status !== "open" && run.status !== "held";
+  const s = useApi<Snap>(decided ? `/agents/v1/runs/${run.id}/snapshot` : null);
+  if (!decided || s.error?.status === 404) return null;
+  if (s.error) return <Callout tone="bad" title="Couldn't load the snapshot">{s.error.message}</Callout>;
+  const d = s.data;
+  return (
+    <div className="stack">
+      <div className="sec-head">
+        <span className="label">Rows it changed</span>
+        <span className="sp" />
+        {d && <span className="muted num" title={when(d.taken_at)}>{d.total} {d.total === 1 ? "row" : "rows"}{d.truncated ? `, first ${d.changes.length} kept` : ""}</span>}
+      </div>
+      {!d ? <div className="skel" /> : d.changes.length ? <RowsView changes={d.changes} /> : <p className="muted">No rows.</p>}
+      {d?.replay_of && <p className="muted">Replay of <code>{d.replay_of}</code>.</p>}
+    </div>
+  );
+}
+
+type Cmp = {
+  same: boolean;
+  rows: { key: string; a: Record<string, unknown> | null; b: Record<string, unknown> | null; columns: string[] }[];
+  only_a: string[];
+  only_b: string[];
+  effects: { a: unknown[]; b: unknown[]; same: boolean };
+  would: { a: { decision?: string } | null; b: { decision?: string } | null };
+  truncated: boolean;
+  a: { run: string; mode: string; total: number };
+  b: { run: string; mode: string; total: number };
+};
+
+/** Two runs' snapshots side by side, row by row (`GET /agents/v1/compare`). */
+export function CompareView({ a, b }: { a: string; b: string }) {
+  const c = useApi<Cmp>(`/agents/v1/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
+  if (c.error)
+    return (
+      <Callout tone="bad" title="Couldn't compare them">
+        {c.error.message} <button type="button" className="link" onClick={() => void c.reload()}>Try again</button>
+      </Callout>
+    );
+  const d = c.data;
+  if (!d) return <div className="skel" />;
+  const diff = d.rows.length + d.only_a.length + d.only_b.length;
+  const show = (v: unknown) => (v === undefined ? "" : cell(v));
+  return (
+    <div className="stack cmp">
+      {d.same ? (
+        <Callout tone="ok" title="Same changes">Both change the same rows the same way{d.effects.a.length ? " and queue the same effects" : ""}.</Callout>
+      ) : (
+        <Callout tone="warn" title={diff ? `${diff} ${diff === 1 ? "row differs" : "rows differ"}` : "Different effects"}>
+          {d.truncated ? "A snapshot was cut short, so rows past it aren't compared." : null}
+        </Callout>
+      )}
+      <Kv
+        rows={[
+          ["A", <span key="a" className="gap2"><code>{d.a.run}</code><span className="muted">{d.a.mode}, {d.a.total} {d.a.total === 1 ? "row" : "rows"}{d.would.a?.decision ? `, would ${d.would.a.decision}` : ""}</span></span>],
+          ["B", <span key="b" className="gap2"><code>{d.b.run}</code><span className="muted">{d.b.mode}, {d.b.total} {d.b.total === 1 ? "row" : "rows"}{d.would.b?.decision ? `, would ${d.would.b.decision}` : ""}</span></span>],
+          ["Effects", d.effects.same ? `same (${d.effects.a.length})` : `A queues ${d.effects.a.length}, B queues ${d.effects.b.length}`],
+        ]}
+      />
+      {d.rows.length > 0 && (
+        <div className="scroll" tabIndex={0} role="region" aria-label="Rows that differ">
+          <table className="cmp-t">
+            <thead><tr><th>Row</th><th>Column</th><th>A</th><th>B</th></tr></thead>
+            <tbody>
+              {d.rows.flatMap((r) =>
+                (r.columns.length ? r.columns : ["(row)"]).map((col, i) => (
+                  <tr key={`${r.key}.${col}`}>
+                    {i === 0 && <td rowSpan={Math.max(1, r.columns.length)} className="mono">{r.key}</td>}
+                    <td className="mono">{col}</td>
+                    <td className="mono">{col === "(row)" ? (r.a ? "changed" : "untouched") : show(r.a?.[col])}</td>
+                    <td className="mono">{col === "(row)" ? (r.b ? "changed" : "untouched") : show(r.b?.[col])}</td>
+                  </tr>
+                )),
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {d.only_a.length > 0 && <p><span className="label">Only A changes</span> <span className="mono">{d.only_a.join(", ")}</span></p>}
+      {d.only_b.length > 0 && <p><span className="label">Only B changes</span> <span className="mono">{d.only_b.join(", ")}</span></p>}
+    </div>
+  );
+}
+
 type LedgerEntry = {
   id: string;
   at: number;
@@ -331,6 +420,7 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [why2, setWhy2] = useState("");
+  const [replay, setReplay] = useState<{ job: string; run: string | null; status: string } | null>(null);
   const run = r.data && r.data.id === id ? r.data : undefined;
   useKey("j", () => next?.(), !!id);
   useKey("k", () => prev?.(), !!id);
@@ -338,7 +428,25 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
     setBusy(false);
     setRejecting(false);
     setWhy2("");
+    setReplay(null);
   }, [id]);
+
+  /** Runs the run's job again as a trial from the rows as they were before it, then compares the two. */
+  const replayRun = async () => {
+    if (!run) return;
+    setBusy(true);
+    try {
+      const job = await api(`/jobs/v1/replay?wait=30`, { method: "POST", body: { run: run.id } });
+      setReplay({ job: job.id, run: job.run ?? null, status: job.status });
+      if (job.status === "succeeded") toast.ok("Replayed; the comparison is below");
+      else if (job.status === "failed") toast.bad(`The replay failed: ${job.error ?? "see the job"}`);
+      else toast.ok(`Replay ${job.status}; check the job`);
+    } catch (e: any) {
+      toast.bad(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const act = async (verb: string, body?: any, done?: string) => {
     if (!run) return;
@@ -405,6 +513,8 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
   } else if (run?.status === "merged") {
     cliCmd = `POST /agents/v1/runs/${run.id}/undo`;
     actions = (
+      <>
+      <Btn icon="play" disabled={busy} onClick={() => void replayRun()}>Replay</Btn>
       <Btn
         kind="danger"
         icon="undo"
@@ -413,7 +523,11 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
       >
         Undo merge
       </Btn>
+      </>
     );
+  } else if (run) {
+    cliCmd = `POST /jobs/v1/replay {"run": "${run.id}"}`;
+    actions = <Btn icon="play" disabled={busy} onClick={() => void replayRun()}>Replay</Btn>;
   }
 
   const title = run?.status === "held" ? "Review run" : "Run";
@@ -487,6 +601,23 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
             </label>
           )}
           {!changesFirst && <Changes run={run} />}
+          {replay && (
+            <div className="stack">
+              <div className="sec-head">
+                <span className="label">Replay</span>
+                <span className="sp" />
+                <Link className="link" href={`/jobs/?id=${encodeURIComponent(replay.job)}`}>Job {replay.job}</Link>
+              </div>
+              {replay.run && replay.status === "succeeded" ? (
+                <CompareView a={run.id} b={replay.run} />
+              ) : (
+                <Callout tone={replay.status === "failed" ? "bad" : "info"} title={replay.status === "failed" ? "The replay failed" : `The replay is ${replay.status}`}>
+                  {replay.status === "failed" ? "Its job's output says why." : "Open the job to follow it."}
+                </Callout>
+              )}
+            </div>
+          )}
+          <SnapshotView run={run} />
           <Ledger run={run} />
         </>
       )}

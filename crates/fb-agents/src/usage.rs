@@ -196,6 +196,59 @@ impl Agents {
         Ok(spend_of(&r))
     }
 
+    /// `GET /spend?days=N`: what each agent spent on models a UTC day at a time over the last `days` days (today
+    /// included), beside its policy's budgets. Calls billed to no agent (the service key's runs) are `unattributed`.
+    pub async fn spend_by_agent(&self, days: i64) -> Res<Value> {
+        let days = days.clamp(1, 90);
+        let now = crate::now_ms();
+        let list: Vec<String> = (0..days).rev().map(|i| day_of(now - i * 86_400_000)).collect();
+        let c = self.db().conn().await?;
+        let rows = c
+            .query(
+                "select agent_id, day, coalesce(sum(calls), 0)::bigint, coalesce(sum(input_tokens + output_tokens), 0)::bigint, \
+                 coalesce(sum(cost_micros), 0)::bigint from gateway.usage where day >= $1 group by agent_id, day",
+                &[&list[0]],
+            )
+            .await?;
+        let agents = c.query("select id, name, policy, disabled from agents.agents order by name", &[]).await?;
+        drop(c);
+        // (agent, day) -> (calls, tokens, micros)
+        let mut by: std::collections::HashMap<(Option<String>, String), (i64, i64, i64)> = Default::default();
+        for r in &rows {
+            by.insert((r.get(0), r.get(1)), (r.get(2), r.get(3), r.get(4)));
+        }
+        let series = |agent: Option<&str>| -> (Vec<f64>, i64, i64, i64) {
+            let (mut per, mut calls, mut tokens, mut micros) = (vec![], 0, 0, 0);
+            for d in &list {
+                let (c, t, m) = by.get(&(agent.map(String::from), d.clone())).copied().unwrap_or_default();
+                per.push(usd(m));
+                (calls, tokens, micros) = (calls + c, tokens + t, micros + m);
+            }
+            (per, calls, tokens, micros)
+        };
+        let today = list.last().cloned().unwrap_or_default();
+        let mut out = vec![];
+        for a in &agents {
+            let (id, name, policy, disabled): (String, String, Option<String>, bool) = (a.get(0), a.get(1), a.get(2), a.get(3));
+            let (per, calls, tokens, micros) = series(Some(&id));
+            let (_, _, today_micros) = by.get(&(Some(id.clone()), today.clone())).copied().unwrap_or_default();
+            let rules = self.forkbase_rules_for(policy.as_deref());
+            out.push(json!({
+                "id": id, "name": name, "policy": policy.unwrap_or_else(|| self.cfg().default_policy.clone()), "disabled": disabled,
+                "calls": calls, "tokens": tokens, "cost_usd": usd(micros), "today_usd": usd(today_micros), "per_day": per,
+                "budget": {
+                    "daily_usd": rules.agent_daily_cost_usd, "run_usd": rules.max_cost_usd, "run_tokens": rules.max_tokens,
+                    "over_budget": format!("{:?}", rules.over_budget).to_lowercase(),
+                },
+            }));
+        }
+        let (per, calls, tokens, micros) = series(None);
+        Ok(json!({
+            "days": list, "agents": out,
+            "unattributed": { "calls": calls, "tokens": tokens, "cost_usd": usd(micros), "per_day": per },
+        }))
+    }
+
     /// Adds a call's spend to its run's (or, with no run, its agent's) total for today.
     pub async fn add_spend(&self, run: Option<&str>, agent: Option<&str>, s: &Spend) -> Res<()> {
         let scope = match (run, agent) {

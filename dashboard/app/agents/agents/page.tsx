@@ -8,7 +8,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
-import { agentColor, AgentName, AgentsOff } from "@/components/run";
+import { agentColor, AgentName, AgentsOff, usd } from "@/components/run";
 import { Btn, Callout, Cli, Copy, Empty, Failed, Icon, Kv, Menu, Num, Pill, SearchField, Secret, Select, Sheet, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
 import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
 import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
@@ -18,11 +18,45 @@ import { useApi, useQuery } from "@/lib/hooks";
 import { changedOf, ChangedCell, DayStack, downloadCsv } from "@/components/agents-adv";
 import { ago, num, when } from "@/lib/format";
 
+/** `GET /agents/v1/spend`: each agent's model spend a UTC day at a time, beside its policy's budgets. */
+type Spend = {
+  days: string[];
+  agents: { id: string; name: string; policy: string; calls: number; tokens: number; cost_usd: number; today_usd: number; per_day: number[]; budget: { daily_usd: number | null; run_usd: number | null; run_tokens: number | null; over_budget: string } }[];
+  unattributed: { calls: number; cost_usd: number; per_day: number[] };
+};
+type AgentSpend = Spend["agents"][number];
+
+/** Today's spend against the daily budget, as a bar that turns amber past 80% and red at the cap. */
+function Budget({ s }: { s: AgentSpend }) {
+  const cap = s.budget.daily_usd;
+  if (cap == null) return <span className="muted">no daily cap</span>;
+  const f = cap > 0 ? s.today_usd / cap : 1;
+  const tone = f >= 1 ? "bad" : f >= 0.8 ? "warn" : "";
+  return (
+    <span className={`bud ${tone}`} title={`${usd(s.today_usd)} of ${usd(cap)} today (UTC)`}>
+      <span className="bud-bar" role="meter" aria-valuemin={0} aria-valuemax={cap} aria-valuenow={s.today_usd} aria-label="Spent today of the daily cap">
+        <i style={{ width: `${Math.min(100, f * 100)}%` }} />
+      </span>
+      <span className="num">{usd(s.today_usd)} <span className="muted">of {usd(cap)}</span></span>
+    </span>
+  );
+}
+
 export default function Agents() {
   const { project } = useProject();
   const agents = useApi<{ agents: Agent[] }>(project.agents ? "/agents/v1/agents" : null);
   const policies = useApi<{ policies: any[]; default: string }>(project.agents ? "/agents/v1/policies" : null);
   const runs = useApi<{ runs: Run[] }>(project.agents ? `/agents/v1/runs?limit=${RUN_LIMIT}` : null, 30000);
+  const spend = useApi<Spend>(project.agents ? "/agents/v1/spend?days=14" : null, 60000);
+  const spendOf = useMemo(() => new Map((spend.data?.agents ?? []).map((s) => [s.id, s])), [spend.data]);
+  const spendDays = useMemo(() => {
+    const d = spend.data;
+    if (!d) return [];
+    return d.days.map((_, i) => d.agents.reduce((t, a) => t + (a.per_day[i] ?? 0), 0) + (d.unattributed.per_day[i] ?? 0));
+  }, [spend.data]);
+  const spendTotal = spendDays.reduce((x, y) => x + y, 0);
+  const spenders = (spend.data?.agents ?? []).filter((a) => a.cost_usd > 0).sort((x, y) => y.cost_usd - x.cost_usd);
+  const nearCap = (spend.data?.agents ?? []).filter((a) => a.budget.daily_usd != null && a.today_usd >= 0.8 * a.budget.daily_usd);
   const [making, setMaking] = useState(false);
   const [find, setFind] = useState("");
   const [show, setShow] = useState<"all" | "active" | "disabled">("all");
@@ -222,7 +256,16 @@ export default function Agents() {
         <Kpi label="Runs by agents, 14 days" value={runs.data ? <Num n={days.reduce((x, y) => x + y, 0)} /> : "—"} sub={runs.data ? `${num(days[days.length - 1])} today` : "…"} spark={<Spark values={days} />} href="/agents/runs/" />
         <Kpi label="Merge rate" value={pct(rate)} sub={runs.data ? `${capped ? `latest ${num(RUN_LIMIT)} runs` : `${num(allRuns.length)} runs`}` : "…"} />
         <Kpi label="Held now" tone={totals.held ? "warn" : undefined} value={runs.data ? <Num n={totals.held ?? 0} /> : "—"} sub="waiting for a person" href="/agents/approvals/" />
-        <Kpi label="Service key runs" value={runs.data ? <Num n={service} /> : "—"} sub="started without an agent" />
+        {!spend.data && <Kpi label="Service key runs" value={runs.data ? <Num n={service} /> : "—"} sub="started without an agent" />}
+        {spend.data && (
+          <Kpi
+            label="Model spend, 14 days"
+            value={usd(spendTotal)}
+            sub={nearCap.length ? `${num(nearCap.length)} near the daily cap` : `${usd(spendDays[spendDays.length - 1] ?? 0)} today`}
+            tone={nearCap.some((a) => a.today_usd >= (a.budget.daily_usd ?? Infinity)) ? "bad" : nearCap.length ? "warn" : undefined}
+            spark={<Spark values={spendDays} />}
+          />
+        )}
       </Kpis>
       <div className="apv-sum-grid">
         <Card title="Runs by agent" count={runs.data ? num(ranked.length) : undefined} flush>
@@ -249,6 +292,22 @@ export default function Agents() {
             <div className="ov-skel" style={{ height: 140 }} />
           )}
         </Card>
+        {spend.data && (
+          <Card title="Spend by agent" count={num(spenders.length)} info="Model calls through the model gateway or reported by runs, in UTC days. Daily caps come from each agent's policy (agent_daily_cost_usd)." flush>
+            {spenders.length || spend.data.unattributed.cost_usd > 0 ? (
+              <BarList
+                labelWidth="14ch"
+                fmt={usd}
+                rows={[
+                  ...spenders.slice(0, 8).map((a) => ({ key: a.id, label: <AgentName name={a.name} />, n: a.cost_usd, color: agentColor(a.name), href: `/agents/agents/?id=${encodeURIComponent(a.id)}` })),
+                  ...(spend.data.unattributed.cost_usd > 0 ? [{ key: "service", label: <AgentName name={null} />, n: spend.data.unattributed.cost_usd, color: "var(--fg-muted)" }] : []),
+                ]}
+              />
+            ) : (
+              <p className="muted ag-pad">No model calls in 14 days.</p>
+            )}
+          </Card>
+        )}
       </div>
     </Summary>
   );
@@ -287,6 +346,7 @@ export default function Agents() {
             <Card title="Runs, 14 days" flush>
               <div className="ag-pad"><DayStack runs={per.get(a.id) ?? []} height={96} /></div>
             </Card>
+            {spendOf.get(a.id) && <SpendCard s={spendOf.get(a.id)!} />}
             <Kv
               rows={[
                 ["Policy", <span key="p" className="mono">{a.policy ?? `${policies.data?.default ?? "default"} (the default)`}</span>],
@@ -331,6 +391,25 @@ export default function Agents() {
       {!wide && pane(false)}
       <NewAgent open={making} policies={policies.data?.policies ?? []} onClose={() => setMaking(false)} onDone={() => void agents.reload()} />
     </Frame>
+  );
+}
+
+function SpendCard({ s }: { s: AgentSpend }) {
+  const b = s.budget;
+  return (
+    <Card title="Model spend" info={<>From policy <code>{s.policy}</code>. Change the caps in its <code>[forkbase]</code> rules.</>} actions={<Link className="btn btn-sm" href={`/agents/policies/?edit=${encodeURIComponent(s.policy)}`}>Policy</Link>} flush>
+      <div className="ag-pad stack">
+        <Budget s={s} />
+        <div className="av-spark"><Spark values={s.per_day} /></div>
+      </div>
+      <Kv
+        rows={[
+          ["14 days", <span key="t" className="num">{usd(s.cost_usd)}, {num(s.calls)} {s.calls === 1 ? "call" : "calls"}, {num(s.tokens)} tokens</span>],
+          ["Per run", b.run_usd == null && b.run_tokens == null ? <span key="r" className="muted">no cap</span> : <span key="r" className="num">{[b.run_usd != null ? usd(b.run_usd) : null, b.run_tokens != null ? `${num(b.run_tokens)} tokens` : null].filter(Boolean).join(", ")}</span>],
+          ...(b.run_usd != null || b.run_tokens != null ? [["Past the cap", b.over_budget === "reject" ? "rejected" : b.over_budget === "allow" ? "allowed" : "held for a person"] as [string, React.ReactNode]] : []),
+        ]}
+      />
+    </Card>
   );
 }
 

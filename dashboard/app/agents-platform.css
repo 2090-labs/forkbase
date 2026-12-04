@@ -105,3 +105,10 @@
   .ap-tools .field{width:100%}
   .ap-table td .t{max-width:28ch}
 }
+/* today's model spend against an agent's daily cap */
+.bud{display:flex;align-items:center;gap:var(--space-3);font-size:var(--text-sm)}
+.bud-bar{flex:1;height:8px;border-radius:999px;background:var(--bg-surface-300);overflow:hidden}
+.bud-bar i{display:block;height:100%;border-radius:inherit;background:var(--violet)}
+.bud.warn .bud-bar i{background:var(--warning)}
+.bud.bad .bud-bar i{background:var(--destructive)}
+.av-spark{height:40px}

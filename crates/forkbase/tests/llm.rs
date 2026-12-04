@@ -349,6 +349,22 @@ async fn flow(mode: DbMode) {
     assert!((v["usage"]["cost_usd"].as_f64().unwrap() - 0.35).abs() < 1e-9, "{v}");
     assert_eq!(t.call(M::POST, &format!("/agents/v1/runs/{run4}/usage"), &tok4, Some(json!({ "model": "m", "input_tokens": -1 }))).await.0, 400);
 
+    // each agent's spend a day at a time, beside its policy's budgets (the service key only)
+    assert_eq!(t.call(M::GET, "/agents/v1/spend", &tok4, None).await.0, 403);
+    let (s, v) = t.svc(M::GET, "/agents/v1/spend?days=7", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["days"].as_array().map(Vec::len), Some(7), "{v}");
+    let agent = |n: &str| v["agents"].as_array().unwrap().iter().find(|a| a["name"] == n).cloned().unwrap_or_else(|| panic!("{n}: {v}"));
+    let free = agent("free");
+    assert!(free["today_usd"].as_f64().unwrap() >= 0.35 - 1e-9, "{free}");
+    assert!((free["cost_usd"].as_f64().unwrap() - free["per_day"].as_array().unwrap().iter().map(|d| d.as_f64().unwrap()).sum::<f64>()).abs() < 1e-9, "{free}");
+    assert_eq!(free["budget"]["run_usd"], Value::Null, "{free}");
+    let capped = agent("capped");
+    assert_eq!((capped["policy"].as_str(), capped["budget"]["run_usd"].as_f64()), (Some("capped"), Some(0.01)), "{capped}");
+    assert!(capped["cost_usd"].as_f64().unwrap() > 0.0, "{capped}");
+    let counted = agent("counted");
+    assert_eq!((counted["budget"]["run_tokens"].as_i64(), counted["budget"]["over_budget"].as_str()), (Some(1200), Some("reject")), "{counted}");
+
     // the counters
     let m = t.http.get(format!("{}/metrics", t.base)).send().await.unwrap().text().await.unwrap();
     assert!(m.contains("forkbase_llm_requests_total{model=\"claude-haiku-5-5\",status=\"ok\"}"), "{m}");

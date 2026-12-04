@@ -2,12 +2,13 @@
 
 import "../../agents-core.css";
 import "../../agents-adv.css";
+import "../../inbox.css";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
-import { AgentName, AgentsOff, RunPanel, RunSheet, usd, useAgents } from "@/components/run";
-import { Btn, Empty, Failed, Icon, Menu, SearchField, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
+import { AgentName, AgentsOff, CompareView, RunPanel, RunSheet, usd, useAgents } from "@/components/run";
+import { Btn, Empty, Failed, Icon, Menu, SearchField, Sheet, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
 import { ConsoleHead, Fact, pct } from "@/components/console";
 import { byStatus, cap, mergeRate, perDay, RUN_COLOR, RUN_LIMIT, RUN_ORDER } from "@/components/agents-core-kit";
 import { changedOf, ChangedCell, downloadCsv, eachOf, Left, SelBox, useSelection } from "@/components/agents-adv";
@@ -122,6 +123,9 @@ export default function Runs() {
   const pick = useSelection(useMemo(() => list.map((r) => r.id), [list]));
   const picked = list.filter((r) => pick.has(r.id));
   const live = picked.filter((r) => ALIVE.has(r.status));
+  // two runs picked: compare what they changed (both need a snapshot, kept when each was proposed)
+  const pair = pick.sel.size === 2 ? ([...pick.sel] as [string, string]).sort((x, y) => (all.find((r) => r.id === x)?.created_at ?? 0) - (all.find((r) => r.id === y)?.created_at ?? 0)) : null;
+  const [comparing, setComparing] = useState(false);
   const [closed, setClosed] = useState(false);
   const asked = q.get("id");
   const open = pick.sel.size ? null : asked ?? (wide && !closed ? list[0]?.id ?? null : null);
@@ -222,6 +226,7 @@ export default function Runs() {
           </div>
           <div className="apv-bulk-acts">
             <Btn icon="download" onClick={() => csv(picked)}>Export</Btn>
+            {!wide && <Btn icon="branch" disabled={!pair} onClick={() => setComparing(true)}>{pair ? "Compare" : "Pick 2 to compare"}</Btn>}
             <Btn kind="danger" disabled={!live.length} onClick={() => void discard()}>{live.length ? `Discard ${num(live.length)} open` : "None to discard"}</Btn>
           </div>
         </div>
@@ -322,10 +327,19 @@ export default function Runs() {
                 prev={idx > 0 ? () => go(list[idx - 1].id) : undefined}
                 next={idx >= 0 && idx < list.length - 1 ? () => go(list[idx + 1].id) : undefined}
               />
+            ) : pair ? (
+              <section className="review" aria-label="Compare two runs">
+                <header className="review-head">
+                  <h2>Compare runs</h2>
+                  <span className="sp" />
+                  <Btn kind="ghost" iconOnly icon="x" aria-label="Clear the selection" onClick={pick.clear} />
+                </header>
+                <div className="review-body"><CompareView a={pair[0]} b={pair[1]} /></div>
+              </section>
             ) : (
               <section className="apv-idle">
                 {pick.sel.size > 0 ? (
-                  <Empty icon="check" title={`${num(pick.sel.size)} ${pick.sel.size === 1 ? "run" : "runs"} selected`}>Export them, or discard the open ones, from the list.</Empty>
+                  <Empty icon="check" title={`${num(pick.sel.size)} ${pick.sel.size === 1 ? "run" : "runs"} selected`}>Export them or discard the open ones. Pick two to compare them.</Empty>
                 ) : (
                   <Empty icon="bot" title="Pick a run">Its rows, SQL and ledger open here.</Empty>
                 )}
@@ -333,6 +347,9 @@ export default function Runs() {
             ))}
         </div>
       </div>
+      <Sheet open={!wide && comparing && !!pair} onClose={() => setComparing(false)} wide title="Compare runs">
+        {pair && <CompareView a={pair[0]} b={pair[1]} />}
+      </Sheet>
       <RunSheet
         id={wide ? null : open}
         agents={agents}

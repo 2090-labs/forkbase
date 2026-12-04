@@ -2,6 +2,7 @@
 
 import "../../agents-core.css";
 import "../../agents-adv.css";
+import "../../inbox.css";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
