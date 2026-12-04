@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, apiBase, getKey, Project, setApiBase, setKey, Table } from "@/lib/api";
 import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
+import { RotatingText, RotatingTextContainer } from "@animate-ui/react/primitives/texts/rotating";
 import { Btn, Callout, Check, Icon, Lockup, Menu, Pill, Secret, Sheet, Tip, useReturnFocus } from "./ui";
 
 // ---- the project, once signed in ----
@@ -127,7 +128,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
   return (
     <main className="signin split">
       <section className="si-main">
-      <Lockup size={22} />
+      <Lockup size={23} />
       <form
         className="box"
         aria-busy={mode === "checking"}
@@ -230,7 +231,13 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
       <p className="si-foot">Built on the Chronos engine</p>
       </section>
       <aside className="si-aside" aria-hidden="true">
-        <h2>Every agent run works in a fork of your data.</h2>
+        <h2>
+          Every{" "}
+          <RotatingTextContainer text={["agent run", "dry run", "eval case", "replay"]} duration={2600} align="start" className="si-rot">
+            <RotatingText />
+          </RotatingTextContainer>{" "}
+          works in a fork of your data.
+        </h2>
         <p>Merge policies decide what reaches main. Anything they hold waits for you.</p>
       </aside>
     </main>
@@ -301,7 +308,7 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
       <nav className="side" id="fb-nav" aria-label="Products">
         <div className="side-brand">
           <Link href="/" aria-label="Forkbase home">
-            <Lockup size={22} />
+            <Lockup size={23} />
           </Link>
           <Tip label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
             <Btn kind="ghost" small iconOnly icon={collapsed ? "right" : "left"} className="side-collapse" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={fold} />

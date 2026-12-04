@@ -8,8 +8,8 @@ export type Series = { name: string; color: string };
 /** Time-bucketed values: `values[i]` belongs to `series[i]`; null is "no data", drawn as a gap. */
 export type Point = { at: number; values: (number | null)[] };
 
-const H = 152;
-const PAD = { top: 8, right: 8, bottom: 22, left: 42 };
+const H = 160;
+const PAD = { top: 8, right: 8, bottom: 22, left: 44 };
 
 function useWidth() {
   const ref = useRef<HTMLDivElement>(null);
@@ -58,7 +58,9 @@ export function TimeChart({
   kind = "bars",
   fmt = (n) => n.toLocaleString("en-US"),
   empty,
+  height = H,
 }: {
+  height?: number;
   title: string;
   points: Point[];
   series: Series[];
@@ -68,6 +70,7 @@ export function TimeChart({
   empty?: ReactNode;
 }) {
   const [ref, w] = useWidth();
+  const H = height;
   const [hover, setHover] = useState<number | null>(null);
   const iw = w - PAD.left - PAD.right;
   const ih = H - PAD.top - PAD.bottom;

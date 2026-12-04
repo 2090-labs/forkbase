@@ -1,20 +1,20 @@
 /* Forkbase dashboard tokens, design system v3 "Ember" (see design-system/MASTER.md).
-   Near-black ground, soft lit cards with 14px corners, one ember-orange accent and three supporting hues (violet,
+   Near-black ground, soft lit cards with 14.5px corners, one ember-orange accent and three supporting hues (violet,
    green, yellow) used for status and data. Inter for words, JetBrains Mono for code only. Dark is the default;
    light keeps the same hues darkened until text reads at 4.5:1. Components use these names, never raw colours. */
 :root{
-  --space-1:4px;--space-2:7px;--space-3:10px;--space-4:14px;--space-5:17px;--space-6:20px;--space-8:27px;--space-10:34px;--space-12:41px;--space-16:54px;
-  --radius-sm:5px;--radius:7px;--radius-md:7px;--radius-lg:10px;--radius-xl:12px;--radius-full:999px;
-  --text-2xs:11px;--text-xs:12px;--text-sm:12.5px;--text-base:13px;--text-lg:15px;--text-xl:17px;--text-2xl:20px;--text-title:27px;--text-stat:37px;
+  --space-1:4px;--space-2:7px;--space-3:10.5px;--space-4:15px;--space-5:18px;--space-6:21px;--space-8:28px;--space-10:36px;--space-12:43px;--space-16:57px;
+  --radius-sm:5px;--radius:7px;--radius-md:7px;--radius-lg:10.5px;--radius-xl:12.5px;--radius-full:999px;
+  --text-2xs:11.5px;--text-xs:12.5px;--text-sm:13px;--text-base:13.5px;--text-lg:16px;--text-xl:18px;--text-2xl:21px;--text-title:28px;--text-stat:39px;
   --font-sans:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
   --font-heading:var(--font-sans);
   --font-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
   --ease:cubic-bezier(0.22,1,0.36,1);
   --dur-fast:120ms;--dur:180ms;--dur-slow:280ms;
-  --topbar:54px;--sidebar:200px;--sidebar-collapsed:65px;--menu:208px;--sheet:650px;
-  --control-sm:28px;--control:34px;--control-lg:41px;--row:44px;--row-head:37px;
-  --icon:15px;--icon-nav:17px;--tile:34px;
-  --gap:17px;--page-pad:27px;--page-max:1200px;
+  --topbar:56px;--sidebar:210px;--sidebar-collapsed:68px;--menu:220px;--sheet:680px;
+  --control-sm:30px;--control:36px;--control-lg:44px;--row:46px;--row-head:40px;
+  --icon:16px;--icon-nav:18px;--tile:36px;
+  --gap:18px;--page-pad:28px;--page-max:1260px;
 }
 .dark{
   color-scheme:dark;
@@ -27,7 +27,7 @@
   --bg-hover:rgba(255,255,255,.05);
   --bg-active:rgba(255,255,255,.08);
   --bg-button:#1f1f1f;
-  --card:linear-gradient(180deg,#1d1d1d 0%,#161616 102px,#151515 100%);
+  --card:linear-gradient(180deg,#1d1d1d 0%,#161616 107px,#151515 100%);
   --card-edge:inset 0 1px 0 rgba(255,255,255,.06);
   --btn-edge:inset 0 1px 0 rgba(255,255,255,.08);
   --fg:#f5f5f4;
@@ -50,10 +50,10 @@
   --violet:#9780fe;--violet-light:#bbaeff;
   --scrim:rgba(0,0,0,.62);
   --shadow-card:var(--card-edge);
-  --shadow-sheet:-32px 0 54px rgba(0,0,0,.55);
-  --shadow-pop:0 0 0 1px rgba(255,255,255,.08),0 14px 27px rgba(0,0,0,.45),0 34px 68px rgba(0,0,0,.4);
+  --shadow-sheet:-32px 0 56.5px rgba(0,0,0,.55);
+  --shadow-pop:0 0 0 1px rgba(255,255,255,.08),0 14.5px 28.5px rgba(0,0,0,.45),0 35.5px 71.5px rgba(0,0,0,.4);
   --dots:radial-gradient(rgba(255,255,255,.09) 1px,transparent 1.2px);
-  --stripes:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 2px,transparent 2px 8px);
+  --stripes:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 2px,transparent 2px 8.5px);
   --mark-main:#f5f5f4;--mark-world:#fe4a23;
   --sql-kw:#bbaeff;--sql-str:#2cd88a;--sql-num:#fee142;--sql-cm:#6a6a68;
   --chart-1:#9780fe;--chart-2:#2cd88a;--chart-3:#fe6438;--chart-4:#fee142;--chart-5:#bbaeff;
@@ -92,13 +92,13 @@
   --violet:#7b61f5;--violet-light:#bbaeff;
   --scrim:rgba(20,20,19,.32);
   --shadow-card:var(--card-edge);
-  --shadow-sheet:-32px 0 54px rgba(0,0,0,.12);
-  --shadow-pop:0 0 0 1px rgba(0,0,0,.06),0 10px 20px rgba(0,0,0,.08),0 27px 54px rgba(0,0,0,.10);
+  --shadow-sheet:-32px 0 56.5px rgba(0,0,0,.12);
+  --shadow-pop:0 0 0 1px rgba(0,0,0,.06),0 10.5px 21px rgba(0,0,0,.08),0 28.5px 56.5px rgba(0,0,0,.10);
   --dots:radial-gradient(rgba(0,0,0,.10) 1px,transparent 1.2px);
-  --stripes:repeating-linear-gradient(135deg,rgba(0,0,0,.05) 0 2px,transparent 2px 8px);
+  --stripes:repeating-linear-gradient(135deg,rgba(0,0,0,.05) 0 2px,transparent 2px 8.5px);
   --mark-main:#141413;--mark-world:#fe4a23;
   --sql-kw:#5b3fe0;--sql-str:#0f7a4b;--sql-num:#866b00;--sql-cm:#8a8a86;
   --chart-1:#7b61f5;--chart-2:#16b873;--chart-3:#fe4a23;--chart-4:#e8c21a;--chart-5:#bbaeff;
 }
-@media (max-width:935px){:root{--page-pad:17px;--gap:14px}}
+@media (max-width:1100px){:root{--page-pad:18px;--gap:14.5px}}
 @media (prefers-reduced-motion:reduce){:root{--dur-fast:0ms;--dur:0ms;--dur-slow:0ms}}

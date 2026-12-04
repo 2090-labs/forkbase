@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AlertDialog as AD, Checkbox as CB, Dialog as D, DropdownMenu as DM, Select as SL, Switch as SW, Tabs as TB, Tooltip as TT } from "@animate-ui/react/primitives/radix-ui";
 import { AnimateUIProvider } from "@animate-ui/react/provider";
@@ -396,13 +396,117 @@ export function Menu({ trigger, items, align = "end", label }: { trigger: React.
 export function Tip({ label, side = "right", children }: { label: ReactNode; side?: "top" | "right" | "bottom" | "left"; children: React.ReactElement }) {
   return (
     <TT.Root>
-      <TT.Trigger asChild>{children}</TT.Trigger>
+      <TT.Trigger asChild data-radix-tip="">{children}</TT.Trigger>
       <TT.Portal>
         <TT.Content className="tip" side={side} sideOffset={8}>
           {label}
         </TT.Content>
       </TT.Portal>
     </TT.Root>
+  );
+}
+
+/** One tooltip for the whole app. Anything with a `title` or `data-tip`, an icon-only control named by `aria-label`,
+ *  and text cut off with an ellipsis shows its words on hover or keyboard focus. Native `title` popups are slow and
+ *  unstyled, so the title moves to `data-tip` the first time the pointer reaches it. Radix `Tip` triggers keep theirs. */
+function tipOf(start: EventTarget | null): { el: HTMLElement; text: string } | null {
+  let el = start instanceof Element ? (start as HTMLElement) : null;
+  for (let i = 0; el && i < 6; i++, el = el.parentElement) {
+    if (el.closest("[data-no-tip]")) return null;
+    if (el.hasAttribute("title")) {
+      const v = el.getAttribute("title") || "";
+      el.removeAttribute("title");
+      if (v) el.setAttribute("data-tip", v);
+    }
+    const tip = el.getAttribute("data-tip");
+    if (tip) return { el, text: tip };
+    const interactive = el.matches("button,a,[role=button],[role=tab],[role=menuitem],summary");
+    if (interactive) {
+      if (el.hasAttribute("data-radix-tip")) return null;
+      const label = el.getAttribute("aria-label");
+      const visible = (el.innerText || "").trim();
+      if (label && (!visible || visible.length <= 2)) return { el, text: label };
+    }
+    if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow === "ellipsis") {
+      const full = (el.innerText || "").trim();
+      if (full) return { el, text: full };
+    }
+    if (interactive) return null;
+  }
+  return null;
+}
+
+function TipLayer() {
+  const [tip, setTip] = useState<{ text: string; x: number; y: number; below: boolean } | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const cur = useRef<HTMLElement | null>(null);
+  const box = useRef<HTMLDivElement | null>(null);
+  const [left, setLeft] = useState<number | null>(null);
+  // keep the tip inside the window: centre it on the control, then slide it in from either edge
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !tip) return setLeft(null);
+    const w = el.offsetWidth;
+    setLeft(Math.min(Math.max(tip.x - w / 2, 8), window.innerWidth - w - 8));
+  }, [tip]);
+  useEffect(() => {
+    const hide = () => {
+      window.clearTimeout(timer.current);
+      cur.current = null;
+      setTip(null);
+    };
+    const show = (e: Event, delay: number) => {
+      const hit = tipOf(e.target);
+      if (!hit) return void (cur.current && !cur.current.contains(e.target as Node) && hide());
+      if (hit.el === cur.current) return;
+      hide();
+      cur.current = hit.el;
+      timer.current = window.setTimeout(() => {
+        if (cur.current !== hit.el || !hit.el.isConnected) return;
+        const r = hit.el.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        const below = r.top < 48;
+        setTip({ text: hit.text, x: r.left + r.width / 2, y: below ? r.bottom + 8 : r.top - 8, below });
+      }, delay);
+    };
+    const over = (e: PointerEvent) => e.pointerType !== "touch" && show(e, 350);
+    const focus = (e: FocusEvent) => (e.target as HTMLElement)?.matches?.(":focus-visible") && show(e, 0);
+    document.addEventListener("pointerover", over);
+    document.addEventListener("focusin", focus);
+    document.addEventListener("focusout", hide);
+    document.addEventListener("pointerdown", hide, true);
+    document.addEventListener("keydown", hide, true);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("blur", hide);
+    return () => {
+      document.removeEventListener("pointerover", over);
+      document.removeEventListener("focusin", focus);
+      document.removeEventListener("focusout", hide);
+      document.removeEventListener("pointerdown", hide, true);
+      document.removeEventListener("keydown", hide, true);
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("blur", hide);
+      window.clearTimeout(timer.current);
+    };
+  }, []);
+  return (
+    <AnimatePresence>
+      {tip && (
+        <motion.div
+          key={tip.text + tip.x + tip.y}
+          className="tip tip-float"
+          ref={box}
+          role="tooltip"
+          style={{ left: left ?? 0, visibility: left === null ? "hidden" : undefined, ...(tip.below ? { top: tip.y } : { bottom: window.innerHeight - tip.y }) }}
+          initial={{ opacity: 0, y: tip.below ? -3 : 3 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, transition: { duration: 0.08 } }}
+          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+        >
+          {tip.text}
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -588,6 +692,7 @@ export function Providers({ children }: { children: ReactNode }) {
         )}
         </AnimatePresence>
         </div>
+        <TipLayer />
       </ConfirmCtx.Provider>
     </ToastCtx.Provider>
     </TT.Provider>
