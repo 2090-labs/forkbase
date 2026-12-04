@@ -2,14 +2,16 @@
 
 import { Branded } from "@/components/logos";
 import "../../admin.css";
+import "../../agents-core.css";
 import Link from "next/link";
 import { useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { SettingsMenu } from "@/components/menus";
-import { Btn, Callout, Copy, Empty, Failed, LoadingRows, Num, Pill, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Copy, Empty, Failed, Kv, Num, Pill, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Inbox, Item, Pane, Queue, Summary, useSteps, useWide } from "@/components/inbox";
 import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis, SegBar } from "@/components/console";
 import { api } from "@/lib/api";
-import { useApi } from "@/lib/hooks";
+import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
 type LinkedUser = { slack_user: string; team_id: string; linked_at: number; email: string | null; role: string | null; disabled: boolean | null };
@@ -138,8 +140,17 @@ export default function SlackSettings() {
   const msgs = s?.messages ?? [];
   const mc = { waiting: 0, decided: 0, failed: 0 };
   for (const m of msgs) mc[msgKind(m)]++;
-  return (
-    <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />}>
+  const [q, setQ] = useQuery();
+  const tab = q.get("tab") === "users" ? "users" : "messages";
+  const open = q.get("id");
+  const wide = useWide();
+  const ids = tab === "users" ? (s?.users ?? []).map((u) => u.slack_user) : msgs.map((m) => m.run);
+  const go = (id: string) => setQ({ id }, false);
+  const steps = useSteps(ids, open, go);
+  const msgPill = (m: Message) => (m.status === "failed" ? <Pill tone="bad-p">failed</Pill> : m.status === "final" ? <Pill tone="ok-p">decided</Pill> : <Pill tone="held">{m.status === "posted" ? "waiting" : m.status}</Pill>);
+
+  const head = (
+    <>
       <ConsoleHead
         title="Slack"
         info="Held runs go to a channel with Approve and Reject. A click decides as the linked team member, with the same checks and audit log as this dashboard. Refreshes every 10s."
@@ -156,98 +167,154 @@ export default function SlackSettings() {
       >
         {admin && <Link className="btn" href="/settings/connections/">Connections</Link>}
       </ConsoleHead>
-      {!admin ? (
+      {admin && <Failed error={status.error} what="the Slack app" />}
+    </>
+  );
+
+  if (!admin)
+    return (
+      <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />}>
+        {head}
         <LinkMine />
-      ) : (
+      </Frame>
+    );
+
+  const queue = (
+    <Queue
+      label={tab === "users" ? "Linked accounts" : "Recent messages"}
+      head={
+        <div className="rn-tabs">
+          <Tabs
+            small
+            label="Show"
+            value={tab}
+            onChange={(t) => setQ({ tab: t === "messages" ? null : t, id: null }, false)}
+            tabs={[
+              { id: "messages", label: "Messages", n: s ? msgs.length : null },
+              { id: "users", label: "Linked accounts", n: s ? s.users.length : null },
+            ]}
+          />
+        </div>
+      }
+      loading={!s && !status.error}
+      empty={
+        status.error ? (
+          <Empty icon="check" title="Nothing to show">This server has no Slack app.</Empty>
+        ) : s && tab === "messages" && !msgs.length ? (
+          <Empty icon="check" title="Nothing posted yet">A run its merge policy holds is posted here once the app is set up.</Empty>
+        ) : s && tab === "users" && !s.users.length ? (
+          <Empty icon="users" title="No linked accounts">Each member links their own, from this page.</Empty>
+        ) : null
+      }
+      foot={<><span>{tab === "users" ? `${num(s?.users.length ?? 0)} linked` : `${num(msgs.length)} recent messages`}</span><span className="sp" /><span><kbd>J</kbd> <kbd>K</kbd> move</span></>}
+    >
+      {tab === "messages"
+        ? msgs.map((m) => (
+            <Item
+              key={m.run}
+              on={open === m.run}
+              onOpen={() => go(m.run)}
+              mono
+              title={m.run}
+              meta={<>{msgPill(m)}<span className="mono muted">{m.channel}</span>{m.error && <span className="bad ellipsis" title={m.error}>{m.error}</span>}</>}
+              aside={<span className="muted num" title={when(m.updated_at)}>{ago(m.updated_at)}</span>}
+            />
+          ))
+        : (s?.users ?? []).map((u) => (
+            <Item
+              key={u.slack_user}
+              on={open === u.slack_user}
+              onOpen={() => go(u.slack_user)}
+              title={u.email ?? <span className="muted">removed member</span>}
+              meta={<><span className="mono muted">{u.slack_user}</span>{u.disabled ? <Pill>turned off</Pill> : u.role && <Pill>{u.role}</Pill>}</>}
+              aside={<span className="muted num" title={when(u.linked_at)}>{ago(u.linked_at)}</span>}
+            />
+          ))}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
+      <Kpis label="Slack">
+        <Kpi label="Linked accounts" value={s ? <Num n={s.users.length} /> : "—"} sub={s ? `${num(s.users.filter((u) => u.disabled || !u.email).length)} without an active member` : "…"} />
+        <Kpi label="Waiting in Slack" tone={mc.waiting ? "warn" : undefined} value={s ? <Num n={mc.waiting} /> : "—"} sub="of recent messages" href="/agents/approvals/" />
+        <Kpi label="Decided" value={s ? <Num n={mc.decided} /> : "—"} sub="of recent messages" />
+        <Kpi label="Failed to post" tone={mc.failed ? "bad" : undefined} value={s ? <Num n={mc.failed} /> : "—"} sub="of recent messages" />
+      </Kpis>
+      <Setup s={s} reload={status.reload} />
+      <div className="apv-sum-grid">
+        <Card title="The app" actions={st?.pill} flush>
+          {!s ? (
+            status.error ? <p className="muted ag-pad">Not available on this server.</p> : <div className="ov-card-b"><div className="ov-skel" style={{ height: 96 }} /></div>
+          ) : (
+            <KeyList
+              rows={[
+                { k: "Connection", v: s.connection ? <Link href={`/settings/connections/?name=${encodeURIComponent(s.connection)}`}>{s.connection}</Link> : <span className="muted">none</span> },
+                { k: "Channel", v: s.channel ?? <span className="muted">none</span> },
+                { k: "Socket Mode", v: s.socket_mode ? "on" : "off: no app-level token", plain: true },
+                { k: "Socket", v: !s.socket_mode ? "not used" : s.connected ? "open" : "connecting", plain: true },
+              ]}
+            />
+          )}
+        </Card>
+        <Card title="Messages by state" count={s ? num(msgs.length) : undefined}>
+          <SegBar
+            parts={[
+              { key: "waiting", label: "Waiting", n: mc.waiting, color: "var(--warning)" },
+              { key: "decided", label: "Decided", n: mc.decided, color: "var(--success)" },
+              { key: "failed", label: "Failed", n: mc.failed, color: "var(--destructive)" },
+            ]}
+          />
+        </Card>
+      </div>
+      <LinkMine />
+    </Summary>
+  );
+
+  const msg = tab === "messages" ? msgs.find((m) => m.run === open) ?? null : null;
+  const user = tab === "users" ? s?.users.find((u) => u.slack_user === open) ?? null : null;
+  const pane = (w: boolean) => (
+    <Pane
+      open={!!(msg || user)}
+      wide={w}
+      onClose={() => setQ({ id: null }, false)}
+      title={msg ? "Message" : user ? user.email ?? user.slack_user : ""}
+      head={msg ? msgPill(msg) : user?.disabled ? <Pill>turned off</Pill> : null}
+      foot={
+        msg ? (
+          <><span className="sp" /><Link className="btn btn-primary" href={`/agents/runs/?id=${msg.run}`}>Open the run</Link></>
+        ) : user ? (
+          <><span className="sp" /><Btn kind="danger" onClick={() => void unlink(user)}>Unlink</Btn></>
+        ) : undefined
+      }
+      {...steps}
+    >
+      {msg && (
         <>
-          <Failed error={status.error} what="the Slack app" />
-          <Kpis label="Slack">
-            <Kpi label="Linked accounts" value={s ? <Num n={s.users.length} /> : "—"} sub={s ? `${num(s.users.filter((u) => u.disabled || !u.email).length)} without an active member` : "…"} />
-            <Kpi label="Waiting in Slack" tone={mc.waiting ? "warn" : undefined} value={s ? <Num n={mc.waiting} /> : "—"} sub="of recent messages" href="/agents/approvals/" />
-            <Kpi label="Decided" value={s ? <Num n={mc.decided} /> : "—"} sub="of recent messages" />
-            <Kpi label="Failed to post" tone={mc.failed ? "bad" : undefined} value={s ? <Num n={mc.failed} /> : "—"} sub="of recent messages" />
-          </Kpis>
-          <div className="ov-grid">
-            <Setup s={s} reload={status.reload} />
-            <div className="ad-side">
-              <Card title="The app" actions={st?.pill} flush>
-                {!s ? (
-                  <div className="ov-card-b"><div className="ov-skel" style={{ height: 96 }} /></div>
-                ) : (
-                  <KeyList
-                    rows={[
-                      { k: "Connection", v: s.connection ? <Link href="/settings/connections/">{s.connection}</Link> : <span className="muted">none</span> },
-                      { k: "Channel", v: s.channel ?? <span className="muted">none</span> },
-                      { k: "Socket Mode", v: s.socket_mode ? "on" : "off: no app-level token", plain: true },
-                      { k: "Socket", v: !s.socket_mode ? "not used" : s.connected ? "open" : "connecting", plain: true },
-                    ]}
-                  />
-                )}
-              </Card>
-              <LinkMine />
-            </div>
-          </div>
-          <div className="ov-grid">
-            <Card title="Recent messages" count={s ? num(msgs.length) : undefined} flush>
-              <div className="scroll" tabIndex={0} role="region" aria-label="Recent Slack messages">
-                <table className="ov-table ad-table">
-                  <thead><tr><th>Run</th><th>Channel</th><th className="right">Updated</th><th className="right">State</th></tr></thead>
-                  {!s ? <LoadingRows cols={4} /> : (
-                    <tbody>
-                      {msgs.map((m) => (
-                        <tr key={m.run}>
-                          <td>
-                            <Link className="mono" href={`/agents/runs/?id=${m.run}`}>{m.run}</Link>
-                            {m.error && <div className="sub" title={m.error}>{m.error}</div>}
-                          </td>
-                          <td className="mono muted">{m.channel}</td>
-                          <td className="right muted num" title={when(m.updated_at)}>{ago(m.updated_at)}</td>
-                          <td className="right">
-                            {m.status === "failed" ? <span title={m.error ?? ""}><Pill tone="bad-p">failed</Pill></span> : m.status === "final" ? <Pill tone="ok-p">decided</Pill> : <Pill tone="held">{m.status === "posted" ? "waiting" : m.status}</Pill>}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  )}
-                </table>
-                {s && !msgs.length && <Empty icon="check" title="Nothing posted yet">A run its merge policy holds is posted here once the app is set up.</Empty>}
-              </div>
-            </Card>
-            <Card title="Messages by state" count={s ? num(msgs.length) : undefined}>
-              <SegBar
-                parts={[
-                  { key: "waiting", label: "Waiting", n: mc.waiting, color: "var(--warning)" },
-                  { key: "decided", label: "Decided", n: mc.decided, color: "var(--success)" },
-                  { key: "failed", label: "Failed", n: mc.failed, color: "var(--destructive)" },
-                ]}
-              />
-            </Card>
-          </div>
-          <Card title="Linked accounts" count={s ? num(s.users.length) : undefined} flush>
-            <div className="scroll" tabIndex={0} role="region" aria-label="Linked Slack accounts">
-              <table className="ov-table ad-table">
-                <thead><tr><th>Slack account</th><th>Team member</th><th className="right">Linked</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
-                {!s ? <LoadingRows cols={4} /> : (
-                  <tbody>
-                    {s.users.map((u) => (
-                      <tr key={u.slack_user}>
-                        <td><div className="t mono">{u.slack_user}</div><div className="sub mono">{u.team_id}</div></td>
-                        <td>
-                          <div className="t">{u.email ?? <span className="muted">removed member</span>}</div>
-                          <div className="sub">{u.disabled ? "turned off" : u.role}</div>
-                        </td>
-                        <td className="right muted num" title={when(u.linked_at)}>{ago(u.linked_at)}</td>
-                        <td className="right"><Btn small kind="ghost" onClick={() => unlink(u)}>Unlink</Btn></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                )}
-              </table>
-              {s && !s.users.length && <Empty icon="users" title="No linked accounts">Each member links their own, from this page.</Empty>}
-            </div>
-          </Card>
+          {msg.error && <Callout tone="bad" title="Not posted">{msg.error}</Callout>}
+          <Kv rows={[["Run", <Link key="r" className="mono" href={`/agents/runs/?id=${msg.run}`}>{msg.run}</Link>], ["Channel", <span key="c" className="mono">{msg.channel}</span>], ["Updated", <span key="u" title={when(msg.updated_at)}>{ago(msg.updated_at)}</span>]]} />
         </>
       )}
+      {user && (
+        <Kv
+          rows={[
+            ["Slack account", <span key="s" className="mono">{user.slack_user}</span>],
+            ["Workspace", <span key="t" className="mono">{user.team_id}</span>],
+            ["Team member", user.email ?? <span className="muted">removed member</span>],
+            ["Role", user.disabled ? "turned off" : user.role ?? "none"],
+            ["Linked", <span key="l" title={when(user.linked_at)}>{ago(user.linked_at)}</span>],
+          ]}
+        />
+      )}
+    </Pane>
+  );
+
+  return (
+    <Frame section="settings" menuTitle="Project settings" menu={<SettingsMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {msg || user ? pane(true) : summary}
+      </Inbox>
+      {!wide && pane(false)}
     </Frame>
   );
 }
