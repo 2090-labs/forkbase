@@ -15,7 +15,7 @@ type Draft = Record<string, any>;
 const TITLES: Record<Tab, [string, string]> = {
   methods: ["Sign-in methods", "How people sign up and sign in to your app."],
   urls: ["URLs", "Where emailed links and social sign-ins may send people back to, and which sites may call the auth API."],
-  providers: ["Google and GitHub", "Sign-in with an account people already have. Each needs an OAuth app made at the provider."],
+  providers: ["Third-party sign-in", "Sign-in with a Google or GitHub account people already have. Each needs an OAuth app made at the provider."],
   email: ["Email", "How sign-in emails go out: verification, sign-in links and codes, password resets, invitations."],
   templates: ["Email templates", "The words of each sign-in email. The link and the six-digit code are added for you."],
 };
@@ -78,6 +78,7 @@ export default function AuthSettingsPage() {
     <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />}>
       <ConsoleHead
         title={TITLES[tab]?.[0] ?? "Auth settings"}
+        info={TITLES[tab]?.[1]}
         facts={
           data ? (
             <>
@@ -91,7 +92,6 @@ export default function AuthSettingsPage() {
           ) : undefined
         }
       />
-      <p className="pa-lede">{TITLES[tab]?.[1]}</p>
       <Failed error={res.error} what="the auth settings" />
       {err && <Callout tone="bad" title="Not saved">{err}</Callout>}
       {!data ? (

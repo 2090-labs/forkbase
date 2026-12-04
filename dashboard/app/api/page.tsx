@@ -537,7 +537,7 @@ function AuthDocs({ s }: { s: S }) {
       title: "Sign in with Google or GitHub",
       method: "GET",
       path: "/auth/v1/authorize?provider=…",
-      body: <>Set up the providers&apos; apps under <Link href="/auth/settings/?tab=providers" style={{ textDecoration: "underline" }}>Google and GitHub</Link>.</>,
+      body: <>Set up the providers&apos; apps under <Link href="/auth/settings/?tab=providers" style={{ textDecoration: "underline" }}>Third-party sign-in</Link>.</>,
       code: {
         js: `await forkbase.auth.signInWithOAuth({\n  provider: 'github',\n  options: { redirectTo: 'https://app.example.com/welcome' },\n})`,
         py: `forkbase.auth.sign_in_with_oauth({"provider": "github"})`,

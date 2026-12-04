@@ -548,7 +548,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Row level security policies", href: "/auth/policies/", g: "Auth" },
   { label: "Sign-in methods", href: "/auth/settings/", g: "Auth" },
   { label: "Redirect URLs", href: "/auth/settings/?tab=urls", g: "Auth" },
-  { label: "Google and GitHub sign-in", href: "/auth/settings/?tab=providers", g: "Auth" },
+  { label: "Third-party sign-in (Google, GitHub)", href: "/auth/settings/?tab=providers", g: "Auth" },
   { label: "Email and SMTP", href: "/auth/settings/?tab=email", g: "Auth" },
   { label: "Email templates", href: "/auth/settings/?tab=templates", g: "Auth" },
   { label: "API docs", href: "/api/", g: "Page" },
