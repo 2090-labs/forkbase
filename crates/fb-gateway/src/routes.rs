@@ -25,6 +25,11 @@ pub fn router(g: Gateway) -> Router {
         .route(&format!("{p}/slack/link"), post(slack_link))
         .route(&format!("{p}/slack/test"), post(slack_test))
         .route(&format!("{p}/slack/users/{{id}}"), axum::routing::delete(slack_unlink))
+        .route(&format!("{p}/mcp-servers"), get(mcp_servers))
+        .route(&format!("{p}/mcp-servers/{{name}}/sync"), post(mcp_sync))
+        .route(&format!("{p}/tools"), get(tools_list))
+        .route(&format!("{p}/tools/{{id}}"), get(tool_show).patch(tool_patch))
+        .route(&format!("{p}/agents/{{name}}/tools"), get(agent_tools).put(agent_tools_put))
         .with_state(g)
 }
 
@@ -169,4 +174,40 @@ async fn slack_test(State(g): State<Gateway>, h: HeaderMap) -> Out {
 async fn slack_unlink(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>) -> Out {
     g.service(&h).await?;
     Ok(Json(g.slack_unlink(&id).await?).into_response())
+}
+
+async fn mcp_servers(State(g): State<Gateway>, h: HeaderMap) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.tools().servers().await?).into_response())
+}
+
+async fn mcp_sync(State(g): State<Gateway>, h: HeaderMap, Path(name): Path<String>) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.tools().sync(&name).await?).into_response())
+}
+
+async fn tools_list(State(g): State<Gateway>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.tools().list(q.get("server").map(String::as_str)).await?).into_response())
+}
+
+async fn tool_show(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.tools().show(&id).await?).into_response())
+}
+
+async fn tool_patch(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
+    g.service(&h).await?;
+    let by = member_email(&h).unwrap_or_else(|| "service".into());
+    Ok(Json(g.tools().patch(&id, &body(&b)?, &by).await?).into_response())
+}
+
+async fn agent_tools(State(g): State<Gateway>, h: HeaderMap, Path(name): Path<String>) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.tools().assigned(&name).await?).into_response())
+}
+
+async fn agent_tools_put(State(g): State<Gateway>, h: HeaderMap, Path(name): Path<String>, b: axum::body::Bytes) -> Out {
+    g.service(&h).await?;
+    Ok(Json(g.tools().assign(&name, &body(&b)?).await?).into_response())
 }

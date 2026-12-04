@@ -316,6 +316,8 @@ impl Agents {
         match self.inner.actions.as_str() {
             "on" => Ok(true),
             "off" => Ok(false),
+            // a write tool is called by Forkbase or by nobody: a webhook can't call it
+            _ if actions::tool_channel(channel).is_some() => Ok(true),
             _ => {
                 let c = self.db().conn().await?;
                 let kind = format!("effect.{channel}");

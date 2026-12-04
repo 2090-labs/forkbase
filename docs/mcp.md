@@ -64,6 +64,10 @@ With the `jobs` scope, also:
 | `get_job` | `id` | status, result, attempts, steps |
 | `list_jobs` | `function`, `status?`, `limit?` | a function's jobs |
 
+The tools of other MCP servers given to the agent (the [tool gateway](gateway.md#tools)) are listed too, as
+`<server>__<tool>`; with more than 20 of them, `search_tools` and `call_tool` stand in. A write tool takes the
+agent's open run as `forkbase_run` and is called only after that run merges.
+
 Nothing an agent does over MCP approves, rejects or undoes. A held proposal comes back as
 `{"status": "held", "reasons": [...]}` for a person to review in the dashboard.
 

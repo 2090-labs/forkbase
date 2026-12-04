@@ -159,7 +159,8 @@ impl Jobs {
     fn converse<'a>(&'a self, cx: &'a mut Cx<'_>, d: &'a Def, input: &'a Value, journal: bool) -> std::pin::Pin<Box<dyn Future<Output = Result<Value, Stop>> + Send + 'a>> {
         Box::pin(async move {
             let format = self.format_of(&d.model).await;
-            let tools = self.tool_defs(d, journal);
+            let mut tools = self.tool_defs(d, journal);
+            tools.extend(self.gateway_defs(d, journal).await?);
             if !d.read.is_empty() {
                 let agents = self.agents().ok_or_else(|| Stop::Fatal("agents are off on this server".into()))?;
                 agents.tool_grants(&cx.run, &d.role(), &d.read, &d.write).await.map_err(|e| Stop::Retry(format!("setting up its tables' grants: {}", e.message)))?;
@@ -361,6 +362,36 @@ impl Jobs {
         out
     }
 
+    /// The tool gateway's tools `d` may call (its `tools.mcp`, of those assigned to its agent): a sub-agent gets the
+    /// read ones only. The run is passed by the loop, so `forkbase_run` isn't asked of the model.
+    async fn gateway_defs(&self, d: &Def, top: bool) -> Result<Vec<(String, String, Value)>, Stop> {
+        if d.mcp.is_empty() {
+            return Ok(vec![]);
+        }
+        let agents = self.agents().ok_or_else(|| Stop::Fatal("agents are off on this server".into()))?;
+        let fb_agents::Who::Agent(row) = agents.as_agent(&d.agent).await.map_err(|e| Stop::Fatal(e.message))? else { return Ok(vec![]) };
+        let list = self.tools().available(agents, &row, Some(&d.mcp)).await.map_err(|e| Stop::Retry(e.message))?;
+        let run_arg = fb_gateway::tools::RUN_ARG;
+        Ok(list
+            .into_iter()
+            .filter(|t| top || t["annotations"]["readOnlyHint"] == true)
+            .map(|t| {
+                let mut schema = t["inputSchema"].clone();
+                if let Some(p) = schema["properties"].as_object_mut() {
+                    p.remove(run_arg);
+                }
+                if let Some(r) = schema["required"].as_array_mut() {
+                    r.retain(|x| x != run_arg);
+                }
+                let write = t["annotations"]["readOnlyHint"] != true;
+                let base = t["description"].as_str().unwrap_or_default();
+                let base = base.split("\n\n(Forkbase:").next().unwrap_or(base);
+                let description = if write { format!("{base}\n\nThis is made only once your changes are merged (never if they are rejected).") } else { base.to_string() };
+                (t["name"].as_str().unwrap_or_default().to_string(), description, schema)
+            })
+            .collect())
+    }
+
     /// One model call: its reply, as `{"message": <the assistant message, in the provider's format>, "stop": ...}`.
     async fn model_turn(&self, cx: &Cx<'_>, d: &Def, format: Format, tools: &[(String, String, Value)], messages: &[Value]) -> Result<Value, Stop> {
         let (path, body) = match format {
@@ -498,6 +529,21 @@ impl Jobs {
                     Ok(v) => Ok(v.to_string()),
                     Err(Stop::Fatal(e)) | Err(Stop::Retry(e)) => Err(ToolErr::Model(format!("{name} couldn't answer: {e}"))),
                     Err(Stop::Canceled) => Err(ToolErr::Stop(Stop::Canceled)),
+                }
+            }
+            n if n.contains("__") && !d.mcp.is_empty() => {
+                let fb_agents::Who::Agent(row) = agents.as_agent(&d.agent).await.map_err(|e| ToolErr::Stop(Stop::Fatal(e.message)))? else {
+                    return Err(ToolErr::Model(format!("there is no tool {n}")));
+                };
+                let mut args = if call.input.is_object() { call.input.clone() } else { json!({}) };
+                if top {
+                    args[fb_gateway::tools::RUN_ARG] = json!(cx.run);
+                }
+                let who = fb_agents::Who::Run(cx.run.clone());
+                match self.tools().call(agents, &who, &row, Some(&d.mcp), n, &args).await {
+                    Ok(v) if v["staged"] == true => Ok(json!({ "queued": true, "tool": n, "runs": "after the merge" }).to_string()),
+                    Ok(v) => Ok(clip(&fb_gateway::tools::result_text(&v), MAX_RESULT_BYTES)),
+                    Err(e) => Err(ToolErr::Model(e.message)),
                 }
             }
             n => Err(ToolErr::Model(format!("there is no tool {n}"))),

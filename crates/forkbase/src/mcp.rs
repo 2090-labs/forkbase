@@ -184,6 +184,10 @@ async fn one(app: &App, who: &Granted, m: Value) -> Option<Value> {
                     json!({ "tool": name, "via": "mcp" }),
                 );
             }
+            // an upstream tool's own result goes back as it came (its content, structured content, isError)
+            if ok && (name.contains("__") || name == "call_tool") && value["content"].is_array() {
+                return Some(rpc_ok(id, value));
+            }
             let text = if ok { serde_json::to_string_pretty(&value).unwrap_or_default() } else { value["message"].as_str().unwrap_or("failed").to_string() };
             let mut result = json!({ "content": [{ "type": "text", "text": text }], "isError": !ok });
             if ok && value.is_object() {
@@ -211,8 +215,24 @@ fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&s
 async fn tools(app: &App, who: &Granted) -> Vec<Value> {
     match &who.member {
         Some(m) => member_tools(app, m).await,
-        None => agent_tools(who),
+        None => {
+            let mut list = agent_tools(who);
+            let more = gateway_tools(app, who).await;
+            if more.len() > fb_gateway::tools::LIST_MAX {
+                list.extend(fb_gateway::tools::search_and_call());
+            } else {
+                list.extend(more);
+            }
+            list
+        }
     }
+}
+
+/// The tool gateway's tools the agent may call now (upstream MCP servers' tools, approved and assigned to it).
+async fn gateway_tools(app: &App, who: &Granted) -> Vec<Value> {
+    let Some(agents) = &app.agents else { return vec![] };
+    let Ok(Who::Agent(row)) = agents.as_agent(&who.agent).await else { return vec![] };
+    app.gateway.tools().available(agents, &row, None).await.unwrap_or_default()
 }
 
 /// The tools an agent's scopes allow.
@@ -342,6 +362,22 @@ async fn call(app: &App, who: &Granted, name: &str, args: &Value) -> Result<Valu
     }
     let agents = app.agents.as_ref().ok_or_else(|| failed("agents_off", "agents are off on this server (no chronos engine)", None))?;
     let me = agents.as_agent(&who.agent).await.map_err(from_agents)?;
+    // the tool gateway's tools: `<connection>__<tool>`, or found with search_tools and called with call_tool
+    if let Who::Agent(row) = &me {
+        let gw = app.gateway.tools();
+        match name {
+            "search_tools" => {
+                let q = args["query"].as_str().unwrap_or_default();
+                return Ok(json!({ "tools": fb_gateway::tools::search(&gateway_tools(app, who).await, q) }));
+            }
+            "call_tool" => {
+                let target = args["name"].as_str().ok_or_else(|| failed("bad_request", "name: the tool's name, from search_tools", None))?;
+                return gw.call(agents, &me, row, None, target, &args["arguments"]).await.map_err(from_agents);
+            }
+            n if n.contains("__") => return gw.call(agents, &me, row, None, n, args).await.map_err(from_agents),
+            _ => {}
+        }
+    }
     match name {
         "start_run" => {
             let intent = args["intent"].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| failed("bad_request", "intent: what you are going to do", None))?;

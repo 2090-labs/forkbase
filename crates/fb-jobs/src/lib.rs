@@ -58,6 +58,8 @@ struct Inner {
     sealer: Sealer,
     /// The gateway's connections a function is bound to, given to its attempts.
     connections: fb_gateway::Connections,
+    /// The tool gateway, for declared agents' `tools.mcp`.
+    tools: fb_gateway::Tools,
     /// This process, as a job's `worker`.
     worker: String,
     /// Where a job's process reaches this server.
@@ -100,6 +102,7 @@ impl Jobs {
         let slots = Arc::new(tokio::sync::Semaphore::new(s.cfg.workers));
         let trial_slots = Arc::new(tokio::sync::Semaphore::new(s.cfg.trial_workers.max(1)));
         let connections = fb_gateway::Connections::new(db.clone(), &s.secret, false);
+        let tools = fb_gateway::Tools::new(db.clone(), connections.clone());
         Jobs {
             inner: Arc::new(Inner {
                 db,
@@ -107,6 +110,7 @@ impl Jobs {
                 agents,
                 realtime,
                 sealer: Sealer::from_secret(&format!("{}:jobs", s.secret)),
+                tools,
                 connections,
                 worker: fb_core::id("wrk_"),
                 base_url: s.base_url.trim_end_matches('/').to_string(),
@@ -134,6 +138,9 @@ impl Jobs {
     }
     pub(crate) fn sealer(&self) -> &Sealer {
         &self.inner.sealer
+    }
+    pub(crate) fn tools(&self) -> &fb_gateway::Tools {
+        &self.inner.tools
     }
     pub(crate) fn connections(&self) -> &fb_gateway::Connections {
         &self.inner.connections
