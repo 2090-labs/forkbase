@@ -7,7 +7,7 @@ import { AnimateUIProvider } from "@animate-ui/react/provider";
 import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number";
 import { ApiError } from "@/lib/api";
 
-// ---- icons (1.6 stroke, 24 grid, as Studio's lucide set) ----
+// ---- icons (1.75 stroke, 24 grid, lucide-style) ----
 const P: Record<string, ReactNode> = {
   home: <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
   table: (<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 10v10" /></>),
@@ -31,6 +31,7 @@ const P: Record<string, ReactNode> = {
   down: <path d="m6 9 6 6 6-6" />,
   more: (<><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>),
   right: <path d="m9 6 6 6-6 6" />,
+  left: <path d="m15 6-6 6 6 6" />,
   copy: (<><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a1 1 0 0 1 1-1h10" /></>),
   check: <path d="M20 6 9 17l-5-5" />,
   checkc: (<><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></>),

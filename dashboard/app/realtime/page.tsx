@@ -76,7 +76,7 @@ export default function Realtime() {
                         </td>
                         <td>
                           {s.topics.length ? s.topics.map((t) => (
-                            <div key={t.name} className="mono" style={{ fontSize: 12 }}>
+                            <div key={t.name} className="mono" style={{ fontSize: 13 }}>
                               <b>{t.name.replace(/^realtime:/, "")}</b>{" "}
                               <span className="muted">{t.listens.length ? t.listens.map((l) => `${l.event} ${l.schema}.${l.table ?? "*"}${l.filter ? ` ${l.filter}` : ""}`).join("; ") : "broadcast"}</span>
                             </div>

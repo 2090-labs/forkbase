@@ -8,8 +8,8 @@ export type Series = { name: string; color: string };
 /** Time-bucketed values: `values[i]` belongs to `series[i]`; null is "no data", drawn as a gap. */
 export type Point = { at: number; values: (number | null)[] };
 
-const H = 132;
-const PAD = { top: 8, right: 8, bottom: 20, left: 40 };
+const H = 152;
+const PAD = { top: 8, right: 8, bottom: 22, left: 42 };
 
 function useWidth() {
   const ref = useRef<HTMLDivElement>(null);
@@ -126,7 +126,7 @@ export function TimeChart({
                       base += v;
                       // a 2px surface gap between stacked segments, rounded only where the stack ends
                       const gap = k > 0 ? 1 : 0;
-                      return <rect key={k} x={x(i) - bw / 2} y={top} width={bw} height={Math.max(1, bottom - top - gap)} rx={Math.min(2, bw / 2)} fill={series[k].color} />;
+                      return <rect key={k} x={x(i) - bw / 2} y={top} width={bw} height={Math.max(1, bottom - top - gap)} rx={Math.min(4, bw / 2)} fill={series[k].color} />;
                     })}
                   </g>
                 );

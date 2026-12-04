@@ -151,7 +151,7 @@ export default function Policies() {
               <section key={key(r)} className="card" aria-label={`Policies of ${key(r)}`}>
                 <div className="card-head">
                   <Icon name={r.schema === "storage" ? "folder" : "table"} size={14} style={{ color: "var(--fg-lighter)" }} />
-                  <h2 className="mono" style={{ fontSize: 14 }}>{r.schema === "public" ? r.name : key(r)}</h2>
+                  <h2 className="mono" style={{ fontSize: 15 }}>{r.schema === "public" ? r.name : key(r)}</h2>
                   {r.schema === "storage" && <span className="muted">files in every bucket</span>}
                   {r.rls ? <Pill tone="ok-p">RLS on</Pill> : <Pill tone={r.api ? "bad-p" : "warn-p"}>RLS off</Pill>}
                   {!r.api && r.schema !== "storage" && (
@@ -174,7 +174,7 @@ export default function Policies() {
                           <tr key={p.name} tabIndex={0} onClick={() => setSheet({ rel: r, policy: p })} onKeyDown={(e) => e.key === "Enter" && setSheet({ rel: r, policy: p })}>
                             <td>
                               <div className="t">{p.name}</div>
-                              {!p.permissive && <span className="muted" style={{ fontSize: 12 }}>restrictive</span>}
+                              {!p.permissive && <span className="muted" style={{ fontSize: 13 }}>restrictive</span>}
                             </td>
                             <td><Pill>{p.cmd}</Pill></td>
                             <td className="mono muted">{p.roles.join(", ") || "public"}</td>

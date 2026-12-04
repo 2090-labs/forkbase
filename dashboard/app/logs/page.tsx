@@ -170,8 +170,8 @@ function ApiLog() {
           title={`Requests by ${h.step >= 60_000 ? `${h.step / 60_000} min` : `${h.step / 1000} s`}`}
           stepMs={h.step}
           series={[
-            { name: "2xx", color: "var(--brand)" },
-            { name: "3xx", color: "var(--info)" },
+            { name: "2xx", color: "var(--violet)" },
+            { name: "3xx", color: "var(--success)" },
             { name: "4xx", color: "var(--warning)" },
             { name: "5xx", color: "var(--destructive)" },
           ]}
@@ -256,7 +256,7 @@ function AuthLog() {
       </div>
       <Failed error={ev.error} what="auth events" />
       <div className="panel">
-        <TimeChart title="Auth events" stepMs={h.step} series={[{ name: "ok", color: "var(--brand)" }, { name: "failed or refused", color: "var(--warning)" }]} points={h.points} />
+        <TimeChart title="Auth events" stepMs={h.step} series={[{ name: "ok", color: "var(--violet)" }, { name: "failed or refused", color: "var(--warning)" }]} points={h.points} />
       </div>
       <div className="card">
         <div className="scroll" tabIndex={0} role="region" aria-label="Auth events">

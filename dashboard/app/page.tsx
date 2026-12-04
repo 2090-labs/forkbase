@@ -31,21 +31,25 @@ export default function Home() {
       />
       <section className="stats" aria-label="Project">
         <div className="stat">
+          <span className="tile t-info"><Icon name="table" /></span>
           <span className="label">Tables</span>
           <span className="v"><Num n={c.tables} /></span>
           <span className="s">in {project.schemas.join(", ")}</span>
         </div>
         <div className="stat">
+          <span className="tile t-ok"><Icon name="users" /></span>
           <span className="label">Users</span>
           <span className="v"><Num n={c.users} /></span>
           <span className="s">auth.users</span>
         </div>
         <div className="stat">
+          <span className="tile t-warn"><Icon name="folder" /></span>
           <span className="label">Buckets</span>
           <span className="v"><Num n={c.buckets} /></span>
           <span className="s">storage</span>
         </div>
         <div className="stat">
+          <span className="tile t-brand"><Icon name="bot" /></span>
           <span className="label">Waiting</span>
           <span className="v">{project.agents ? <Num n={c.held} /> : "—"}</span>
           <span className={`s ${c.held ? "warn" : ""}`}>{project.agents ? c.held ? <b>held for review</b> : "no runs held" : "agents are off"}</span>
@@ -69,15 +73,15 @@ export default function Home() {
 
       <div className="cols3">
         <Link className="panel" href="/tables/">
-          <div className="gap2"><Icon name="table" /><h2>Table editor</h2></div>
+          <h2>Table editor</h2>
           <p>Browse and edit rows in {num(c.tables)} {c.tables === 1 ? "table" : "tables"}.</p>
         </Link>
         <Link className="panel" href="/sql/">
-          <div className="gap2"><Icon name="sql" /><h2>SQL editor</h2></div>
+          <h2>SQL editor</h2>
           <p>Run SQL on <span className="mono">main</span> as the database&apos;s owner. <kbd>⌘</kbd> <kbd>↵</kbd> runs.</p>
         </Link>
         <Link className="panel" href="/agents/runs/">
-          <div className="gap2"><Icon name="bot" /><h2>Agent runs</h2></div>
+          <h2>Agent runs</h2>
           <p>Every run works in a world of its own and merges by policy, or by you.</p>
         </Link>
       </div>
@@ -203,7 +207,7 @@ function Metrics({ agents }: { agents: boolean }) {
               title="Requests"
               stepMs={d.step_ms}
               series={[
-                { name: "OK", color: "var(--brand)" },
+                { name: "OK", color: "var(--violet)" },
                 { name: "Refused (4xx)", color: "var(--warning)" },
                 { name: "Errors (5xx)", color: "var(--destructive)" },
               ]}
@@ -218,8 +222,8 @@ function Metrics({ agents }: { agents: boolean }) {
               stepMs={d.step_ms}
               fmt={ms}
               series={[
-                { name: "median", color: "var(--brand)" },
-                { name: "p95", color: "var(--info)" },
+                { name: "median", color: "var(--violet)" },
+                { name: "p95", color: "var(--brand-fill)" },
               ]}
               points={d.series.map((x) => ({ at: x.at, values: [x.p50, x.p95] }))}
               empty="No requests in this range."
@@ -234,7 +238,7 @@ function Metrics({ agents }: { agents: boolean }) {
                   { name: "merged", color: "var(--success)" },
                   { name: "held", color: "var(--warning)" },
                   { name: "rejected", color: "var(--destructive)" },
-                  { name: "undone", color: "var(--info)" },
+                  { name: "undone", color: "var(--violet)" },
                 ]}
                 points={d.runs.map((r, i) => ({ at: d.series[i]?.at ?? 0, values: [r.merged, r.held, r.rejected, r.undone] }))}
                 empty="No runs decided in this range."

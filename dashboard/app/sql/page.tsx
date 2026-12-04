@@ -191,7 +191,7 @@ export default function Sql() {
           ) : (
             <span className="t">Untitled query</span>
           )}
-          <span className="muted hide-sm" style={{ fontSize: 12 }}>
+          <span className="muted hide-sm" style={{ fontSize: 13 }}>
             on <span className="mono">main</span> as the database owner
           </span>
           <span className="sp" />

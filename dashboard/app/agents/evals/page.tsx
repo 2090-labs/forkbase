@@ -347,7 +347,7 @@ function RunView({ id, toSuite }: { id: string; toSuite: (name: string) => void 
             <div className="panel"><div className="label">Took</div><div className="num big">{secs(((run.ended_at ?? Date.now()) - run.started_at) / 1000)}</div></div>
           </div>
           {live(run.status) && (
-            <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={done} aria-label="Cases done" style={{ height: 4, background: "var(--line)", borderRadius: 2, marginBottom: 16 }}>
+            <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={done} aria-label="Cases done" style={{ height: 4, background: "var(--bg-surface-300)", borderRadius: 4, marginBottom: 16 }}>
               <div style={{ width: `${run.total ? (done / run.total) * 100 : 0}%`, height: "100%", background: "var(--accent)", borderRadius: 2, transition: "width .3s" }} />
             </div>
           )}

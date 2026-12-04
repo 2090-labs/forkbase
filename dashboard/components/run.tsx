@@ -87,7 +87,7 @@ export function RowsView({ changes }: { changes: Change[] }) {
   if (!changes.length) return <Empty icon="check" title="No changes">This world is the same as main.</Empty>;
   return (
     <div className="stack">
-      <label className="check" style={{ fontSize: 12, alignSelf: "flex-start" }}>
+      <label className="check" style={{ fontSize: 13, alignSelf: "flex-start" }}>
         <Check checked={onlyChanged} onChange={setOnlyChanged} label="Only the columns that change" />
         Only the columns that change
       </label>

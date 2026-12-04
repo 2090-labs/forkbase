@@ -242,7 +242,7 @@ function Providers(p: P & { data: AuthSettings }) {
     return (
       <div key={id} style={{ borderBottom: "1px solid var(--border)" }}>
         <div className="card-head" style={{ borderBottom: 0 }}>
-          <h2 style={{ fontSize: 15 }}>{name}</h2>
+          <h2>{name}</h2>
           {on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}
           <span className="muted">On once it has a client id and a secret.</span>
         </div>
@@ -340,7 +340,7 @@ function Templates(p: P) {
       <Text {...p} name={f("button")} title="Button" />
       <Row title="Preview" desc={kind === "magic" ? "The six-digit code is added under the button." : "The link goes on the button."}>
         <div className="mail-prev">
-          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>Subject: <b>{words.subject}</b></div>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>Subject: <b>{words.subject}</b></div>
           <div style={{ fontWeight: 600, fontSize: 18, marginBottom: 6 }}>{words.subject}</div>
           <p style={{ margin: "0 0 14px", whiteSpace: "pre-wrap" }}>{words.body}</p>
           <span className="mail-btn">{words.button}</span>

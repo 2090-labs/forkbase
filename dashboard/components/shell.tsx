@@ -127,7 +127,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
   return (
     <main className="signin split">
       <section className="si-main">
-      <Lockup size={26} />
+      <Lockup size={22} />
       <form
         className="box"
         aria-busy={mode === "checking"}
@@ -209,7 +209,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           type="submit"
           kind="primary"
           disabled={busy || mode === "checking" || (mode === "password" ? !email.trim() || !password : !k.trim())}
-          style={{ height: 32, justifyContent: "center" }}
+          style={{ justifyContent: "center" }}
         >
           {busy ? "Checking…" : "Sign in"}
         </Btn>
@@ -230,54 +230,8 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
       <p className="si-foot">Built on the Chronos engine</p>
       </section>
       <aside className="si-aside" aria-hidden="true">
-        <h2>
-          Every agent run works in <em>a fork</em> of your data. <span>Policy merges the rest, or holds it for you.</span>
-        </h2>
-        <div className="si-demo">
-          <div className="si-bar">
-            <span className="ok" />
-            <span>
-              main · runs · <b>1 held</b>
-            </span>
-            <span className="sp" />
-            <span>today</span>
-          </div>
-          <div className="si-run">
-            <i className="sq" />
-            <div>
-              <b>claude/</b>pricing-fix<small>14 rows in prices</small>
-            </div>
-            <em>Merged by policy</em>
-          </div>
-          <div className="si-run">
-            <i className="sq" />
-            <div>
-              <b>scout/</b>add-index<small>index on orders (customer_id)</small>
-            </div>
-            <em>Merged by policy</em>
-          </div>
-          <div className="si-held">
-            <div className="si-run">
-              <i className="sq w" />
-              <div>
-                <b>cursor/</b>cleanup
-              </div>
-            </div>
-            <p>Held for you: deletes 657 rows (policy allows 0)</p>
-            <div className="si-meter">
-              <span>rows</span>
-              <i style={{ ["--n" as string]: 0.66 }} />
-              <span>657 / 1,000</span>
-              <span>deletes</span>
-              <i className="bad" style={{ ["--n" as string]: 1 }} />
-              <span>657 / 0</span>
-            </div>
-            <div className="gap2">
-              <span className="btn btn-primary">Merge</span>
-              <span className="btn">Discard</span>
-            </div>
-          </div>
-        </div>
+        <h2>Every agent run works in a fork of your data.</h2>
+        <p>Merge policies decide what reaches main. Anything they hold waits for you.</p>
       </aside>
     </main>
   );
@@ -285,18 +239,34 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 
 // ---- frame ----
 type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "api" | "settings";
-const RAIL: { s: Section; href: string; icon: string; label: string; split?: boolean }[] = [
-  { s: "home", href: "/", icon: "home", label: "Project overview" },
-  { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
-  { s: "sql", href: "/sql/", icon: "sql", label: "SQL editor" },
-  { s: "database", href: "/database/", icon: "db", label: "Database", split: true },
-  { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
-  { s: "storage", href: "/storage/", icon: "folder", label: "Storage" },
-  { s: "realtime", href: "/realtime/", icon: "radio", label: "Realtime" },
-  { s: "agents", href: "/agents/approvals/", icon: "bot", label: "Agents" },
-  { s: "jobs", href: "/jobs/", icon: "zap", label: "Jobs" },
-  { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
-  { s: "api", href: "/api/", icon: "code", label: "API docs" },
+type NavItem = { s: Section; href: string; icon: string; label: string };
+const NAV: { label?: string; items: NavItem[] }[] = [
+  { items: [{ s: "home", href: "/", icon: "home", label: "Overview" }] },
+  {
+    label: "Data",
+    items: [
+      { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
+      { s: "sql", href: "/sql/", icon: "sql", label: "SQL editor" },
+      { s: "database", href: "/database/", icon: "db", label: "Database" },
+      { s: "storage", href: "/storage/", icon: "folder", label: "Storage" },
+      { s: "realtime", href: "/realtime/", icon: "radio", label: "Realtime" },
+    ],
+  },
+  {
+    label: "Agents",
+    items: [
+      { s: "agents", href: "/agents/approvals/", icon: "bot", label: "Agents" },
+      { s: "jobs", href: "/jobs/", icon: "zap", label: "Jobs" },
+    ],
+  },
+  {
+    label: "Platform",
+    items: [
+      { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
+      { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
+      { s: "api", href: "/api/", icon: "code", label: "API docs" },
+    ],
+  },
 ];
 
 export function Frame({ section, menu, menuTitle, children, full, wide }: { section: Section; menu?: ReactNode; menuTitle?: ReactNode; children: ReactNode; full?: boolean; wide?: boolean }) {
@@ -304,9 +274,11 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
   const [connect, setConnect] = useState(false);
   const [palette, setPalette] = useState(false);
   const [nav, setNav] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const path = usePathname();
   const search = useSearchParams();
   useEffect(() => setNav(false), [path, search]);
+  useEffect(() => setCollapsed(localStorage.getItem("fb.side") === "collapsed"), []);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -318,29 +290,51 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
     document.addEventListener("keydown", k);
     return () => document.removeEventListener("keydown", k);
   }, []);
+  const fold = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    localStorage.setItem("fb.side", next ? "collapsed" : "open");
+  };
   const held = project.counts.held ?? 0;
   return (
-    <div className="app">
-      <TopBar onConnect={() => setConnect(true)} onSearch={() => setPalette(true)} nav={nav} onNav={() => setNav(!nav)} />
-      <div className={`body ${menu ? "" : "nomenu"} ${nav ? "nav-open" : ""}`}>
-        {nav && <div className="scrim nav-scrim" onClick={() => setNav(false)} aria-hidden="true" />}
-        <nav className="rail" id="fb-nav" aria-label="Products">
-          {RAIL.map((r) => (
-            <RailLink key={r.s} r={r} on={r.s === section} badge={r.s === "agents" && held > 0 ? held : 0} />
-          ))}
-          <span className="sp" />
-          <RailLink r={{ href: "/settings/", icon: "settings", label: "Project settings" }} on={section === "settings"} badge={0} />
-        </nav>
-        {menu && (
-          <aside className="menu" aria-label={`${typeof menuTitle === "string" ? menuTitle : section} menu`}>
-            <div className="menu-head">{menuTitle}</div>
-            {menu}
-            <ModeCard />
-          </aside>
-        )}
-        <main className="page">
-          <div className={`wrap ${full ? "full" : ""} ${wide ? "wide" : ""}`}>{children}</div>
-        </main>
+    <div className={`app ${collapsed ? "collapsed" : ""} ${nav ? "nav-open" : ""}`}>
+      <nav className="side" id="fb-nav" aria-label="Products">
+        <div className="side-brand">
+          <Link href="/" aria-label="Forkbase home">
+            <Lockup size={22} />
+          </Link>
+          <Tip label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+            <Btn kind="ghost" small iconOnly icon={collapsed ? "right" : "left"} className="side-collapse" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={fold} />
+          </Tip>
+        </div>
+        {NAV.map((g, i) => (
+          <div className="side-group" key={i}>
+            {g.label && <h6>{g.label}</h6>}
+            {g.items.map((r) => (
+              <SideLink key={r.s} r={r} on={r.s === section} count={r.s === "agents" ? held : 0} collapsed={collapsed} />
+            ))}
+          </div>
+        ))}
+        <span className="sp" />
+        <div className="side-foot">
+          <SideLink r={{ s: "settings", href: "/settings/", icon: "settings", label: "Settings" }} on={section === "settings"} count={0} collapsed={collapsed} />
+          <ModeCard />
+        </div>
+      </nav>
+      {nav && <div className="scrim nav-scrim" onClick={() => setNav(false)} aria-hidden="true" />}
+      <div className="main">
+        <TopBar onConnect={() => setConnect(true)} onSearch={() => setPalette(true)} nav={nav} onNav={() => setNav(!nav)} />
+        <div className={`body ${menu ? "" : "nomenu"} ${nav ? "nav-open" : ""}`}>
+          {menu && (
+            <aside className="menu" aria-label={`${typeof menuTitle === "string" ? menuTitle : section} menu`}>
+              <div className="menu-head">{menuTitle}</div>
+              {menu}
+            </aside>
+          )}
+          <main className="page">
+            <div className={`wrap ${full ? "full" : ""} ${wide ? "wide" : ""}`}>{children}</div>
+          </main>
+        </div>
       </div>
       <ConnectSheet open={connect} onClose={() => setConnect(false)} />
       <Palette open={palette} onClose={() => setPalette(false)} />
@@ -348,18 +342,15 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
   );
 }
 
-function RailLink({ r, on, badge }: { r: { href: string; icon: string; label: string; split?: boolean }; on: boolean; badge: number }) {
-  return (
-    <>
-      <Tip label={r.label}>
-        <Link href={r.href} aria-label={badge ? `${r.label}, ${badge} waiting` : r.label} aria-current={on ? "page" : undefined}>
-          <Icon name={r.icon} />
-          {badge > 0 && <span className="badge" />}
-        </Link>
-      </Tip>
-      {r.split && <hr />}
-    </>
+function SideLink({ r, on, count, collapsed }: { r: NavItem; on: boolean; count: number; collapsed: boolean }) {
+  const link = (
+    <Link className="nav" href={r.href} aria-label={count ? `${r.label}, ${count} waiting` : r.label} aria-current={on ? "page" : undefined}>
+      <Icon name={r.icon} />
+      <span className="tx">{r.label}</span>
+      {count > 0 && <span className="count">{count}</span>}
+    </Link>
   );
+  return collapsed ? <Tip label={r.label}>{link}</Tip> : link;
 }
 
 function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; onSearch: () => void; nav: boolean; onNav: () => void }) {
@@ -382,32 +373,30 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: () => void; on
   return (
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
-      <Link href="/" className="brand" aria-label="Forkbase home">
-        <Lockup size={22} />
-      </Link>
       <nav className="crumb" aria-label="Project">
-        <span className="slash hide-sm" aria-hidden="true">/</span>
-        <Link href="/settings/" className="hide-sm" style={{ display: "flex", alignItems: "center", gap: 8, height: 26, padding: "0 8px", borderRadius: 6 }}>
-          <span className="world" style={{ fontFamily: "var(--font-sans)", fontSize: 13 }}>{host}</span>
+        <Link href="/settings/" className="hide-sm">
+          <span className="host">{host}</span>
           <Pill>{project.mode}</Pill>
         </Link>
-        <span className="slash" aria-hidden="true">/</span>
-        <Link href="/agents/worlds/" style={{ display: "flex", alignItems: "center", gap: 8, height: 26, padding: "0 8px", borderRadius: 6, minWidth: 0 }} aria-label="World: main">
-          <Icon name="branch" size={14} style={{ color: "var(--fg-lighter)" }} />
+        <span className="slash hide-sm" aria-hidden="true">/</span>
+        <Link href="/agents/worlds/" aria-label="World: main">
+          <Icon name="branch" style={{ color: "var(--fg-lighter)" }} />
           <span className="world">main</span>
-          <span className="pill brand hide-sm">Production</span>
         </Link>
       </nav>
-      <Btn kind="ghost" icon="plug" className="hide-sm" style={{ marginLeft: 8 }} onClick={onConnect}>
-        Connect
-      </Btn>
       <span className="sp" />
       {me.kind === "member" && me.role !== "admin" && <span className="pill hide-sm" title="What your role lets you do: Project settings, Team">{me.role}</span>}
       <button className="search" aria-label="Search (Command K)" onClick={onSearch}>
         <Icon name="search" size={14} />
-        <span>Search…</span>
+        <span>Search pages and tables…</span>
         <kbd>⌘K</kbd>
       </button>
+      <Btn icon="plug" className="hide-sm" onClick={onConnect}>
+        Connect
+      </Btn>
+      <Tip label={dark ? "Light theme" : "Dark theme"}>
+        <Btn iconOnly icon={dark ? "sun" : "moon"} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"} onClick={flip} />
+      </Tip>
       <Menu
         label="Account"
         trigger={

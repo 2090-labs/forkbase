@@ -357,10 +357,10 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
                         onClick={() => setOrder(order?.col === c.name ? { col: c.name, asc: !order.asc } : { col: c.name, asc: true })}
                         aria-label={`Sort by ${c.name}`}
                       >
-                        {c.pk && <Icon name="key2" size={12} className="key" />}
+                        {c.pk && <Icon name="key2" size={14} className="key" />}
                         {c.name}
                         <span className="ty">{c.type}</span>
-                        {order?.col === c.name && <Icon name={order.asc ? "up" : "down"} size={12} />}
+                        {order?.col === c.name && <Icon name={order.asc ? "up" : "down"} size={14} />}
                       </button>
                       <span
                         className="col-resize"
@@ -452,7 +452,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
                                 title={`${fk.schema}.${fk.table} where ${fk.ref_column} = ${cell(v)}`}
                                 onClick={() => router.push(`/tables/?t=${encodeURIComponent(`${fk.schema}.${fk.table}`)}&f=${encodeURIComponent(JSON.stringify([{ col: fk.ref_column, op: "eq", val: asText(v) }]))}`)}
                               >
-                                <Icon name="right" size={12} />
+                                <Icon name="right" size={14} />
                               </button>
                             </span>
                           ) : (
@@ -672,7 +672,7 @@ function RowSheet({ table, row, onClose, onSaved, prof, path, match }: { table: 
               />
             )}
             {c.nullable && (
-              <label className="check" style={{ fontSize: 12 }}>
+              <label className="check" style={{ fontSize: 13 }}>
                 <Check checked={!!nulls[c.name]} onChange={(v) => setNulls({ ...nulls, [c.name]: v })} label={`${c.name} is NULL`} />
                 NULL
               </label>
@@ -761,7 +761,7 @@ function Definition({ table, tables, onSchema, onGone, onRenamed }: { table: Tab
         <div className="gap2" style={{ alignItems: "center" }}>
           {info.rls ? <Pill tone="ok-p">RLS on · {info.policies} {info.policies === 1 ? "policy" : "policies"}</Pill> : <Pill tone="warn-p">RLS off</Pill>}
           <Pill tone={open ? "" : "warn-p"}>{open ? "API: open" : "API: service key only"}</Pill>
-          <span className="muted mono" style={{ fontSize: 12 }} title="What each role may do, before policies">anon: {accessText(info.anon)} · authenticated: {accessText(info.authenticated)}</span>
+          <span className="muted mono" style={{ fontSize: 13 }} title="What each role may do, before policies">anon: {accessText(info.anon)} · authenticated: {accessText(info.authenticated)}</span>
           {info.comment && <span className="muted">{info.comment}</span>}
           <span className="sp" style={{ flex: 1 }} />
           <Btn icon="plus" kind="primary" onClick={() => setCol("new")}>Add column</Btn>
@@ -788,7 +788,7 @@ function Definition({ table, tables, onSchema, onGone, onRenamed }: { table: Tab
               const cons = (info?.cons ?? []).filter((k) => k.cols.includes(c.name));
               return (
                 <tr key={c.name}>
-                  <td className="mono">{c.name}{c.comment && <div className="muted" style={{ fontFamily: "var(--font-sans)", fontSize: 12 }}>{c.comment}</div>}</td>
+                  <td className="mono">{c.name}{c.comment && <div className="muted" style={{ fontFamily: "var(--font-sans)", fontSize: 13 }}>{c.comment}</div>}</td>
                   <td className="mono muted">{c.type}</td>
                   <td className="mono muted">{c.identity ? "identity" : c.def ?? "—"}</td>
                   <td>

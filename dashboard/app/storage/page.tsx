@@ -29,7 +29,7 @@ export default function Storage() {
           <a key={b.id} href={`?b=${b.id}`} aria-current={cur?.id === b.id ? "page" : undefined} onClick={(e) => { e.preventDefault(); setQ({ b: b.id, p: null }); }}>
             <Icon name="folder" size={14} style={{ color: "var(--fg-lighter)" }} />
             <span className="tx mono">{b.name}</span>
-            {b.public && <span className="ext" style={{ fontSize: 11 }}>public</span>}
+            {b.public && <span className="ext" style={{ fontSize: 13 }}>public</span>}
           </a>
         ))}
       </MenuSec>
