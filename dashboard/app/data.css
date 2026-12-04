@@ -1,0 +1,84 @@
+/* Data area: table editor, SQL editor, database, connection, backups. Classes are prefixed dt-. */
+
+/* ---- shared ---- */
+.dt-page{display:flex;flex-direction:column;gap:var(--gap)}
+.dt-side{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
+.dt-tools{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.dt-tools .field{min-width:220px}
+.dt-sizes a,.dt-sizes .q-row{grid-template-columns:var(--qlw,12ch) 1fr 9ch}
+.dt-foot{min-height:46px;display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-5);border-top:1px solid var(--border);color:var(--fg-lighter);font-size:var(--text-sm)}
+.dt-foot .sp{flex:1}
+.dt-th-btn{display:inline-flex;align-items:center;gap:var(--space-1);font:inherit;color:inherit;text-transform:inherit;letter-spacing:inherit}
+.dt-th-btn:hover{color:var(--fg)}
+.dt-tabs{padding:0 var(--space-5);border-bottom:1px solid var(--border)}
+.dt-tabs .tabs{border-bottom:0}
+.dt-table td{height:48px}
+.dt-table tbody tr:last-child td{border-bottom:0}
+.dt-table td .t{font-size:var(--text-sm)}
+.dt-table td .sub{font-size:var(--text-2xs);color:var(--fg-muted);max-width:64ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dt-empty{padding:var(--space-8) var(--space-5);color:var(--fg-lighter);font-size:var(--text-sm);text-align:center}
+
+/* ---- connection ---- */
+.dt-url{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3) var(--space-3) var(--space-3) var(--space-4);border:1px solid var(--border-control);border-radius:var(--radius-md);background:var(--bg-field)}
+.dt-url code{flex:1;min-width:0;font:400 var(--text-xs)/1.6 var(--font-mono);color:var(--fg);overflow-wrap:anywhere}
+.dt-note{font-size:var(--text-xs);color:var(--fg-lighter)}
+.dt-keys .eps li{grid-template-columns:14ch minmax(0,1fr) auto}
+.dt-keys .secret{min-width:0}
+.dt-snip pre.code{margin:0}
+
+/* ---- backups ---- */
+.dt-tl{list-style:none;margin:0;padding:var(--space-2) 0;position:relative}
+.dt-tl li{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr) auto auto;align-items:center;gap:var(--space-3);min-height:50px;padding:0 var(--space-5)}
+.dt-tl li:hover{background:var(--bg-hover)}
+.dt-tl li::before{content:"";position:absolute;left:calc(var(--space-5) + 8px);top:0;bottom:0;width:1px;background:var(--border-strong)}
+.dt-tl li:first-child::before{top:50%}
+.dt-tl li:last-child::before{bottom:50%}
+.dt-tl li:only-child::before{display:none}
+.dt-tl i.dt-dot{position:relative;z-index:1;width:9px;height:9px;margin-left:4px;border-radius:50%;background:var(--bg-surface-100);border:2px solid var(--violet)}
+.dt-tl li:first-child i.dt-dot{background:var(--violet)}
+.dt-tl .n{font:500 var(--text-sm) var(--font-mono);color:var(--fg)}
+.dt-tl .w{font-size:var(--text-2xs);color:var(--fg-muted)}
+.dt-mark{display:flex;gap:var(--space-2);padding:var(--space-3) var(--space-5);border-bottom:1px solid var(--border)}
+.dt-mark .in{flex:1;min-width:0}
+.dt-bar{display:flex;align-items:center;gap:var(--space-3);justify-content:flex-end}
+.dt-bar .q-bar{width:90px;flex:none}
+
+/* ---- SQL editor ---- */
+.dt-sql{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;height:100%;min-height:0}
+.dt-sql.with-schema{grid-template-columns:minmax(0,1fr) 260px}
+.dt-schema{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--border);background:var(--bg-surface-100)}
+.dt-schema-h{height:46px;flex:none;display:flex;align-items:center;gap:var(--space-2);padding:0 var(--space-3) 0 var(--space-4);border-bottom:1px solid var(--border);font-size:var(--text-sm);font-weight:500}
+.dt-schema-h .sp{flex:1}
+.dt-schema-f{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border)}
+.dt-schema-f .in{width:100%;height:var(--control-sm)}
+.dt-schema ul{list-style:none;margin:0;padding:var(--space-1) 0;overflow:auto;flex:1;min-height:0}
+.dt-trow{display:flex;align-items:center}
+.dt-trow .dt-tog{flex:none;width:28px;height:30px;display:grid;place-items:center;padding:0 0 0 var(--space-2);color:var(--fg-muted)}
+.dt-trow .dt-tog:hover{color:var(--fg)}
+.dt-schema .dt-trow>button:not(.dt-tog),.dt-schema li li>button{width:100%;display:flex;align-items:center;gap:var(--space-2);height:30px;padding:0 var(--space-4);font:400 var(--text-xs) var(--font-mono);color:var(--fg-light);text-align:left}
+.dt-schema .dt-trow>button:not(.dt-tog):hover,.dt-schema li li>button:hover{background:var(--bg-hover);color:var(--fg)}
+.dt-schema button .ellipsis{flex:1;min-width:0}
+.dt-schema button .ty{color:var(--fg-muted);font-size:var(--text-2xs)}
+.dt-schema li ul{padding:0 0 var(--space-1);overflow:visible;flex:none}
+.dt-schema .dt-trow>button:not(.dt-tog){flex:1;min-width:0;padding-left:var(--space-1)}
+.dt-schema li li>button{padding-left:calc(var(--space-4) + 20px);height:26px}
+.dt-schema .pk{color:var(--warning)}
+.dt-meta{display:inline-flex;align-items:center;gap:var(--space-3);font-size:var(--text-xs);color:var(--fg-lighter);white-space:nowrap}
+.dt-meta b{font-weight:500;color:var(--fg-light)}
+.dt-res-find{height:var(--control-sm);width:180px}
+.dt-rn{color:var(--fg-muted);text-align:right;font-size:var(--text-2xs);width:46px;min-width:46px}
+.ed-grid td.dt-rn,.ed-grid th.dt-rn{padding:0 var(--space-2)}
+.menu a.dt-hist{flex-direction:column;align-items:stretch;gap:2px;height:auto;padding-top:6px;padding-bottom:6px}
+.dt-hist .tx{font:400 var(--text-2xs)/1.4 var(--font-mono)}
+.dt-hist small{display:flex;gap:var(--space-2);font-size:var(--text-2xs);color:var(--fg-muted)}
+.dt-hist small .bad{color:var(--destructive)}
+.dt-ok{color:var(--success)}
+.dt-bad{color:var(--destructive)}
+
+/* ---- table editor ---- */
+.dt-count{margin-left:auto;font:400 var(--text-2xs) var(--font-sans);color:var(--fg-muted);font-variant-numeric:tabular-nums}
+.dt-sel{display:inline-flex;align-items:center;gap:var(--space-2);color:var(--fg)}
+.dt-pager{display:inline-flex;align-items:center;gap:var(--space-1)}
+.editor .ed-foot .sel-trig{height:var(--control-sm)}
+
+@media (max-width:900px){.dt-sql.with-schema{grid-template-columns:minmax(0,1fr)}.dt-sql.with-schema .dt-schema{display:none}}

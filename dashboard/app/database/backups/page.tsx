@@ -1,12 +1,14 @@
 "use client";
 
+import "../../data.css";
 import { useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Copy, Empty, Failed, Kv, LoadingRows, PageHead, Pill, Sheet, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Copy, Empty, Failed, LoadingRows, Num, Pill, Sheet, useToast } from "@/components/ui";
+import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis } from "@/components/console";
 import { api, apiBase, call } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
-import { ago, bytes, when } from "@/lib/format";
+import { ago, bytes, num, when } from "@/lib/format";
 
 type Chronos = {
   mode: "chronos";
@@ -20,23 +22,33 @@ type Postgres = { mode: "postgres"; pg_dump: { path: string; version: string | n
 export default function Backups() {
   const { project } = useProject();
   const b = useApi<Chronos | Postgres>("/platform/v1/backups");
+  const d = b.data;
+  const latest = d?.mode === "chronos" ? Math.max(0, ...d.backups.map((x) => x.at ?? 0)) : 0;
   return (
     <Frame section="database" menuTitle="Database" menu={<DatabaseMenu />}>
-      <PageHead
+      <ConsoleHead
         title="Backups"
-        sub={
-          project.mode === "chronos"
-            ? "Checkpoints mark main as it is, to restore later; a backup copies the engine's folder while it runs. Restoring to a time needs neither."
-            : "Postgres mode: your Postgres holds everything. Download a dump here, and keep backing it up the way you do now."
+        facts={
+          <>
+            <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
+            {d?.mode === "chronos" && (
+              <>
+                <Fact label="Checkpoints">{num(d.checkpoints.length)}</Fact>
+                <Fact label="Backups">{num(d.backups.length)}</Fact>
+                <Fact label="Last backup" tone={d.backups.length ? undefined : "warn"}>{latest ? ago(latest) : "never"}</Fact>
+              </>
+            )}
+            {d?.mode === "postgres" && <Health ok={d.pg_dump ? true : false} label="pg_dump" detail={d.pg_dump ? d.pg_dump.version ?? d.pg_dump.path : "not installed"} />}
+          </>
         }
       />
       <Failed error={b.error} what="backups" />
-      {!b.data ? (
-        <div className="card"><table><LoadingRows cols={3} /></table></div>
-      ) : b.data.mode === "chronos" ? (
-        <ChronosBackups d={b.data} reload={() => void b.reload()} />
+      {!d ? (
+        !b.error && <div className="card"><table><LoadingRows cols={3} /></table></div>
+      ) : d.mode === "chronos" ? (
+        <ChronosBackups d={d} reload={() => void b.reload()} />
       ) : (
-        <PostgresBackups d={b.data} />
+        <PostgresBackups d={d} />
       )}
     </Frame>
   );
@@ -49,6 +61,11 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
   const [mark, setMark] = useState("");
   const [restore, setRestore] = useState<{ checkpoint?: string; at?: string } | null>(null);
   const checkpoints = [...d.checkpoints].sort((a, b) => b.at - a.at);
+  const backups = [...d.backups].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  const total = d.backups.reduce((a, x) => a + x.bytes, 0);
+  const files = d.backups.reduce((a, x) => a + x.files, 0);
+  const biggest = Math.max(1, ...d.backups.map((x) => x.bytes));
+  const newest = backups[0];
   const backupNow = async () => {
     setBusy(true);
     try {
@@ -74,65 +91,86 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
   return (
     <>
       {!admin && <Callout tone="info" title="Admins make and restore backups">You can see them here.</Callout>}
-      <section className="stack">
-        <div className="sec-head">
-          <h2 className="sec">Point in time</h2>
-          <span className="sp" />
-          {admin && <Btn icon="undo" onClick={() => setRestore({ at: "" })}>Restore to a time</Btn>}
-        </div>
-        <p className="muted">main keeps its history, so it can go back to any moment the engine still keeps, or to a checkpoint. Restoring writes the old rows back as a new change: what it replaced stays in history, and you can restore forward again.</p>
-        <div className="card">
+      <Kpis label="Backups">
+        <Kpi label="Checkpoints" value={<Num n={checkpoints.length} />} sub={checkpoints[0] ? `latest ${checkpoints[0].name}, ${ago(checkpoints[0].at)}` : "none made"} />
+        <Kpi label="Backups" value={<Num n={backups.length} />} sub={newest ? `latest ${newest.at ? ago(newest.at) : newest.name}` : "none in the data folder"} tone={backups.length ? undefined : "warn"} />
+        <Kpi label="Backup size" value={bytes(total)} sub={`${num(files)} files in all`} />
+        <Kpi label="Newest backup" value={newest ? bytes(newest.bytes) : "—"} sub={newest ? `${num(newest.files)} files` : "back up to see one"} />
+      </Kpis>
+      <div className="ov-grid">
+        <Card
+          title="Checkpoints"
+          count={num(checkpoints.length)}
+          flush
+        >
           {admin && (
-            <form className="toolbar" style={{ padding: "10px 12px", borderBottom: "1px solid var(--border-muted)" }} onSubmit={(e) => { e.preventDefault(); void checkpoint(); }}>
-              <input className="in mono" value={mark} onChange={(e) => setMark(e.target.value)} placeholder="before-migration" aria-label="Checkpoint name" style={{ maxWidth: 280 }} />
+            <form className="dt-mark" onSubmit={(e) => { e.preventDefault(); void checkpoint(); }}>
+              <input className="in mono" value={mark} onChange={(e) => setMark(e.target.value)} placeholder="before-migration" aria-label="Checkpoint name" />
               <Btn type="submit" icon="plus" disabled={!mark.trim()}>Make a checkpoint</Btn>
             </form>
           )}
-          <div className="scroll" tabIndex={0} role="region" aria-label="Checkpoints">
-            <table>
-              <thead><tr><th>Checkpoint</th><th>Made</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
-              <tbody>
-                {checkpoints.map((c) => (
-                  <tr key={c.name}>
-                    <td className="t mono">{c.name}</td>
-                    <td className="muted num" title={when(c.at)}>{ago(c.at)}</td>
-                    <td className="right">{admin && <Btn small onClick={() => setRestore({ checkpoint: c.name })}>Restore main to it</Btn>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!checkpoints.length && <Empty icon="clock" title="No checkpoints yet">Make one before a migration or a big import, to come back to it by name.</Empty>}
-          </div>
+          {checkpoints.length ? (
+            <ol className="dt-tl" aria-label="Checkpoints, newest first">
+              {checkpoints.map((c) => (
+                <li key={c.name}>
+                  <i className="dt-dot" aria-hidden="true" />
+                  <span className="ellipsis">
+                    <span className="n">{c.name}</span>
+                    <span className="w"> · {when(c.at)}</span>
+                  </span>
+                  <span className="muted num" title={when(c.at)}>{ago(c.at)}</span>
+                  <span>{admin && <Btn small onClick={() => setRestore({ checkpoint: c.name })}>Restore main to it</Btn>}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <Empty icon="clock" title="No checkpoints yet">Make one before a migration or a big import, to come back to it by name.</Empty>
+          )}
+        </Card>
+        <div className="dt-side">
+          <Card title="Point in time">
+            <p className="muted">main keeps its history, so it can go back to any moment the engine still keeps, or to a checkpoint. Restoring writes the old rows back as a new change: what it replaced stays in history, and you can restore forward again.</p>
+            {admin && <div><Btn icon="undo" onClick={() => setRestore({ at: "" })}>Restore to a time</Btn></div>}
+          </Card>
+          <Card title="Start from a backup" actions={<Copy text={d.restore_from_backup.split("; ").join("\n")} label="the commands" show="Copy" />}>
+            <pre className="code" tabIndex={0}>{d.restore_from_backup.split("; ").join("\n")}</pre>
+          </Card>
         </div>
-      </section>
-      <section className="stack">
-        <div className="sec-head">
-          <h2 className="sec">Backups</h2>
-          <span className="sp" />
-          {admin && <Btn kind="primary" icon="archive" disabled={busy} onClick={() => void backupNow()}>{busy ? "Backing up…" : "Back up now"}</Btn>}
+      </div>
+      <Card
+        title="Backups"
+        count={num(backups.length)}
+        flush
+        actions={admin && <Btn kind="primary" small icon="archive" disabled={busy} onClick={() => void backupNow()}>{busy ? "Backing up…" : "Back up now"}</Btn>}
+      >
+        <div className="scroll" tabIndex={0} role="region" aria-label="Backups">
+          <table className="dt-table ov-table">
+            <thead><tr><th>Backup</th><th>Made</th><th className="right">Files</th><th className="right">Size</th></tr></thead>
+            <tbody>
+              {backups.map((x) => (
+                <tr key={x.name}>
+                  <td>
+                    <div className="t mono">{x.name}</div>
+                    <div className="sub mono">{d.folder}</div>
+                  </td>
+                  <td className="muted num" title={x.at ? when(x.at) : undefined}>{x.at ? ago(x.at) : "—"}</td>
+                  <td className="right num">{num(x.files)}</td>
+                  <td className="right">
+                    <span className="dt-bar">
+                      <span className="q-bar" aria-hidden="true"><i style={{ width: `${(x.bytes / biggest) * 100}%`, minWidth: x.bytes ? 3 : 0, background: "var(--violet)" }} /></span>
+                      <span className="num">{bytes(x.bytes)}</span>
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!backups.length && <Empty icon="archive" title="No backups in the data folder" />}
         </div>
-        <p className="muted">A full copy of the database folder, made while it serves, into <code className="inline">{d.folder}</code>. Copy that folder off the server too.</p>
-        <div className="card">
-          <div className="scroll" tabIndex={0} role="region" aria-label="Backups">
-            <table>
-              <thead><tr><th>Backup</th><th>Made</th><th className="right">Files</th><th className="right">Size</th></tr></thead>
-              <tbody>
-                {d.backups.map((x) => (
-                  <tr key={x.name}>
-                    <td className="t mono">{x.name}</td>
-                    <td className="muted num" title={x.at ? when(x.at) : undefined}>{x.at ? ago(x.at) : "—"}</td>
-                    <td className="right num">{x.files.toLocaleString("en-US")}</td>
-                    <td className="right num">{bytes(x.bytes)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!d.backups.length && <Empty icon="archive" title="No backups in the data folder" />}
-          </div>
+        <div className="dt-foot">
+          <span>A full copy of the database folder, made while it serves, into <code className="inline">{d.folder}</code>. Copy that folder off the server too.</span>
         </div>
-        <span className="label">Start from a backup</span>
-        <pre className="code" tabIndex={0}>{d.restore_from_backup.split("; ").join("\n")}</pre>
-      </section>
+      </Card>
       <RestoreSheet target={restore} onClose={() => setRestore(null)} onDone={reload} />
     </>
   );
@@ -220,29 +258,30 @@ function PostgresBackups({ d }: { d: Postgres }) {
       setBusy(false);
     }
   };
+  const restoreCmd = 'pg_restore --clean --if-exists --no-owner -d "$DATABASE_URL" forkbase.dump';
   const curl = `curl -o forkbase.dump ${apiBase()}/platform/v1/backups/dump \\\n  -H "apikey: $FORKBASE_SERVICE_ROLE_KEY"`;
   return (
-    <>
-      <Kv
-        rows={[
-          ["Database", <span key="v" className="mono">{d.server_version}</span>],
-          ["pg_dump", d.pg_dump ? <span key="p" className="mono">{d.pg_dump.version ?? d.pg_dump.path}</span> : <Pill key="p" tone="bad-p">not installed</Pill>],
-          ["Format", <span key="f">custom (<code className="inline">pg_restore</code> reads it)</span>],
-        ]}
-      />
-      {!d.pg_dump && <Callout tone="warn" title="pg_dump isn't on this server">Install the Postgres client tools (the same major version as the database or newer), or set <code className="inline">FORKBASE_PG_DUMP</code> to its path.</Callout>}
-      <div className="gap2">
-        <Btn kind="primary" icon="download" disabled={!admin || !d.pg_dump || busy} onClick={() => void download()}>{busy ? "Dumping…" : "Download a dump"}</Btn>
+    <div className="ov-grid">
+      <Card title="Dump" actions={<Btn kind="primary" small icon="download" disabled={!admin || !d.pg_dump || busy} onClick={() => void download()}>{busy ? "Dumping…" : "Download a dump"}</Btn>}>
+        <KeyList
+          rows={[
+            { k: "Database", v: d.server_version },
+            { k: "pg_dump", v: d.pg_dump ? d.pg_dump.version ?? d.pg_dump.path : <Pill tone="bad-p">not installed</Pill>, plain: !d.pg_dump },
+            { k: "Format", v: <span>custom (<code className="inline">pg_restore</code> reads it)</span>, plain: true },
+          ]}
+        />
+        {!d.pg_dump && <Callout tone="warn" title="pg_dump isn't on this server">Install the Postgres client tools (the same major version as the database or newer), or set <code className="inline">FORKBASE_PG_DUMP</code> to its path.</Callout>}
         {!admin && <span className="muted">Admins only.</span>}
+        <p className="muted">Postgres mode: your Postgres holds everything. For point-in-time recovery, use your Postgres host&apos;s backups (WAL archiving, your provider&apos;s PITR). Copy the data folder too: it holds the signing secret.</p>
+      </Card>
+      <div className="dt-side">
+        <Card title="From a script" actions={<Copy text={curl} label="the curl command" show="Copy curl" />}>
+          <pre className="code" tabIndex={0}>{curl}</pre>
+        </Card>
+        <Card title="Restore it" actions={<Copy text={restoreCmd} label="the restore command" show="Copy" />}>
+          <pre className="code" tabIndex={0}>{restoreCmd}</pre>
+        </Card>
       </div>
-      <div className="stack">
-        <span className="label">From a script</span>
-        <pre className="code" tabIndex={0}>{curl}</pre>
-        <span className="label">Restore it</span>
-        <pre className="code" tabIndex={0}>{"pg_restore --clean --if-exists --no-owner -d \"$DATABASE_URL\" forkbase.dump"}</pre>
-        <p className="muted">For point-in-time recovery, use your Postgres host&apos;s backups (WAL archiving, your provider&apos;s PITR). Copy the data folder too: it holds the signing secret.</p>
-        <Copy text={curl} label="the curl command" show="Copy curl" />
-      </div>
-    </>
+    </div>
   );
 }

@@ -1,9 +1,10 @@
 "use client";
 
+import "../platform-a.css";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Btn, Callout, Lockup, Select, Check, Tabs } from "@/components/ui";
+import { Btn, Callout, Copy, Lockup, Select, Check, Tabs } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 
@@ -70,7 +71,7 @@ export default function Consent() {
   const agentReady = d && d.agents_on && d.agents.length > 0 && !!agent;
   return (
     <main className="signin">
-      <div className="box">
+      <div className="box pa-consent">
         <Lockup size={26} />
         {!request && <Callout tone="bad" title="Nothing to approve">Open this page from the app that is connecting.</Callout>}
         {p.error && <Callout tone="bad" title="This request can't be approved">{p.error.message}</Callout>}
@@ -78,10 +79,26 @@ export default function Consent() {
           <>
             <div>
               <h1>{d.client.name} wants to connect</h1>
-              <p>
-                It returns to <code className="inline">{d.returns_to ?? d.redirect_uri}</code>. Only approve an app you started connecting yourself.
-              </p>
+              <p>Only approve an app you started connecting yourself.</p>
             </div>
+            <dl className="pa-req">
+              <div>
+                <dt>Returns to</dt>
+                <dd><code className="mono ellipsis" title={d.returns_to ?? d.redirect_uri}>{d.returns_to ?? d.redirect_uri}</code></dd>
+              </div>
+              <div>
+                <dt>Asks for</dt>
+                <dd className="pa-scopes">{d.scopes.length ? d.scopes.map((s) => <span key={s} className="mono">{s}</span>) : <span className="muted">no scopes</span>}</dd>
+              </div>
+              <div>
+                <dt>Signed in as</dt>
+                <dd>{d.me.email ?? (d.me.kind === "service" ? "the service key" : "the owner")} <span className="muted">· {d.me.role}</span></dd>
+              </div>
+              <div>
+                <dt>Client id</dt>
+                <dd><Copy text={d.client.id} label="the client id" /></dd>
+              </div>
+            </dl>
             {canAgent && (
               <Tabs
                 label="Works as"
@@ -100,7 +117,7 @@ export default function Consent() {
                   <span>Role it works with</span>
                   <Select value={role} onChange={(v) => setRole(v as Role)} options={ROLES.filter((r) => ROLES.indexOf(r) <= ROLES.indexOf(myRole)).map((r) => ({ value: r, label: r[0].toUpperCase() + r.slice(1) }))} />
                 </label>
-                <p className="muted" style={{ fontSize: "var(--text-sm)" }}>{ROLE_WORDS[role]}</p>
+                <p className="pa-small">{ROLE_WORDS[role]}</p>
                 <fieldset className="fl" style={{ border: 0, padding: 0, margin: 0 }}>
                   <span>It may</span>
                   <Check checked={readOnly} onChange={setReadOnly}>
@@ -112,7 +129,7 @@ export default function Consent() {
                     </Check>
                   )}
                 </fieldset>
-                <p className="muted" style={{ fontSize: "var(--text-sm)" }}>
+                <p className="pa-small">
                   It acts as {d.me.email ?? "the owner"}, never above your role, and its changes go in the audit log. If your role changes, so does what it can do.
                 </p>
               </>
@@ -136,13 +153,13 @@ export default function Consent() {
                     </Check>
                   ))}
                 </fieldset>
-                <p className="muted" style={{ fontSize: "var(--text-sm)" }}>
+                <p className="pa-small">
                   It can never approve, reject or undo a change. Disconnect it any time under Agents, Connected apps.
                 </p>
               </>
             )}
             {err && <Callout tone="bad" title="Couldn't answer">{err}</Callout>}
-            <div className="gap2" style={{ justifyContent: "flex-end" }}>
+            <div className="pa-decide">
               <Btn disabled={busy} onClick={() => void decide(false)}>Deny</Btn>
               <Btn kind="primary" disabled={busy || (mode === "agent" && !agentReady)} onClick={() => void decide(true)}>
                 {busy ? "Connecting…" : "Approve"}

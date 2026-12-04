@@ -1,14 +1,17 @@
 "use client";
 
+import "../../agents-platform.css";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentsOff, usd } from "@/components/run";
-import { Btn, Callout, Check, Empty, Failed, Kv, LoadingRows, PageHead, Pill, Sheet, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Check, Empty, Failed, Kv, LoadingRows, PageHead, Pill, SearchField, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Card, ConsoleHead, Fact, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
+import { Bars, CopyBtn, median, PassBar, useSlashFocus } from "@/components/agents-platform-kit";
 import { api } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
-import { ago, when } from "@/lib/format";
+import { ago, num, when } from "@/lib/format";
 
 type EvalRun = {
   id: string;
@@ -52,9 +55,27 @@ const TONE: Record<string, string> = {
   skipped: "",
   interrupted: "held",
 };
+const RUN_STATUS = [
+  { k: "passed", label: "Passed", color: "var(--success)" },
+  { k: "failed", label: "Failed", color: "var(--destructive)" },
+  { k: "error", label: "Error", color: "var(--destructive-border)" },
+  { k: "stopped", label: "Stopped", color: "var(--warning)" },
+  { k: "interrupted", label: "Cut short", color: "var(--fg-muted)" },
+  { k: "running", label: "Running", color: "var(--info)" },
+] as const;
+const CASE_STATUS = [
+  { k: "passed", label: "Passed", color: "var(--success)" },
+  { k: "failed", label: "Failed", color: "var(--destructive)" },
+  { k: "skipped", label: "Skipped", color: "var(--fg-muted)" },
+  { k: "running", label: "Running", color: "var(--info)" },
+  { k: "pending", label: "Pending", color: "var(--bg-surface-300)" },
+] as const;
 const live = (s: string) => s === "running" || s === "stopping";
 const secs = (n: number) => (n < 60 ? `${n.toFixed(1)}s` : `${Math.floor(n / 60)}m ${Math.round(n % 60)}s`);
 const signed = (n: number | null | undefined, f: (x: number) => string) => (n == null ? "" : n === 0 ? "same" : `${n > 0 ? "+" : "−"}${f(Math.abs(n))}`);
+const rate = (r: { passed: number; total: number }) => (r.total ? (r.passed / r.total) * 100 : null);
+const took = (r: EvalRun) => (r.ended_at ? (r.ended_at - r.started_at) / 1000 : null);
+const statusKey = (s: string) => (s === "stopping" ? "running" : s);
 
 const EXAMPLE = `function = "triage"
 ignore_columns = ["updated_at"]
@@ -73,16 +94,16 @@ setup.sql = ["insert into claims (id, amount, status) values (1, 40, 'new')"]
   would = "merge"
 `;
 
-/** The last runs of a suite, oldest first, as small bars: green passed, red failed, grey otherwise. */
+/** The last runs of a suite, oldest first, as small bars sized by pass rate: green passed, red failed, grey otherwise. */
 function History({ runs }: { runs: EvalRun[] }) {
   const list = [...runs].reverse();
   if (!list.length) return <span className="muted">Never run</span>;
   return (
-    <span style={{ display: "inline-flex", alignItems: "flex-end", gap: 2, height: 18 }} aria-label={`${list.filter((r) => r.status === "passed").length} of the last ${list.length} runs passed`} role="img">
+    <span className="ap-hist" aria-label={`${list.filter((r) => r.status === "passed").length} of the last ${list.length} runs passed`} role="img">
       {list.map((r) => {
-        const rate = r.total ? r.passed / r.total : 0;
-        const color = r.status === "passed" ? "var(--ok)" : r.status === "failed" || r.status === "error" ? "var(--bad)" : "var(--line-strong, #999)";
-        return <span key={r.id} title={`${r.passed}/${r.total} · ${r.status} · ${ago(r.started_at)}`} style={{ width: 5, height: `${Math.max(3, Math.round(rate * 18))}px`, borderRadius: 1, background: color }} />;
+        const p = r.total ? r.passed / r.total : 0;
+        const c = r.status === "passed" ? "ok" : r.status === "failed" || r.status === "error" ? "bad" : live(r.status) ? "live" : "";
+        return <i key={r.id} className={c} title={`${r.passed}/${r.total} · ${r.status} · ${ago(r.started_at)}`} style={{ height: `${Math.max(3, Math.round(p * 18))}px` }} />;
       })}
     </span>
   );
@@ -149,47 +170,179 @@ function SuiteSheet({ open, name, onClose, onSaved }: { open: boolean; name: str
   );
 }
 
-function Suites({ open }: { open: (name: string) => void }) {
+/** Pass rate, spend and time over a list of eval runs (newest first, as the server sends them). */
+function useRunStats(runs: EvalRun[]) {
+  return useMemo(() => {
+    const done = runs.filter((r) => !live(r.status));
+    const chrono = [...done].reverse();
+    const cases = done.reduce((a, r) => a + r.total, 0);
+    const passed = done.reduce((a, r) => a + r.passed, 0);
+    const cost = runs.reduce((a, r) => a + r.cost_usd, 0);
+    const times = done.map(took).filter((x): x is number => x !== null);
+    return {
+      done,
+      chrono,
+      running: runs.filter((r) => live(r.status)).length,
+      rate: cases ? (passed / cases) * 100 : null,
+      cost,
+      medianTook: median(times),
+      rates: chrono.map((r) => rate(r)),
+      costs: chrono.map((r) => r.cost_usd),
+      times: chrono.map((r) => took(r)),
+    };
+  }, [runs]);
+}
+
+function Suites({ open, openRun }: { open: (name: string) => void; openRun: (id: string) => void }) {
   const { admin } = useCan();
   const suites = useApi<{ suites: SuiteRow[] }>("/evals/v1/suites", 15000);
+  const recent = useApi<{ runs: EvalRun[] }>("/evals/v1/runs?limit=100", 10000);
   const [making, setMaking] = useState(false);
+  const [tab, setTab] = useState<"all" | "failing" | "passing" | "never">("all");
+  const [find, setFind] = useState("");
+  useSlashFocus(".ap-find-suites");
   const list = suites.data?.suites ?? [];
+  const runs = recent.data?.runs ?? [];
+  const st = useRunStats(runs);
+  const lastOf = (s: SuiteRow) => s.runs.find((r) => !live(r.status));
+  const failing = list.filter((s) => {
+    const l = lastOf(s);
+    return l && l.status !== "passed";
+  });
+  const passing = list.filter((s) => lastOf(s)?.status === "passed");
+  const never = list.filter((s) => !s.runs.length);
+  const f = find.trim().toLowerCase();
+  const rows = (tab === "failing" ? failing : tab === "passing" ? passing : tab === "never" ? never : list).filter(
+    (s) => !f || s.name.toLowerCase().includes(f) || s.function.toLowerCase().includes(f),
+  );
+  const cases = list.reduce((a, s) => a + s.cases, 0);
+  const counts: Record<string, number> = {};
+  for (const r of runs) counts[statusKey(r.status)] = (counts[statusKey(r.status)] ?? 0) + 1;
+  const spendBySuite = new Map<string, number>();
+  for (const r of runs) spendBySuite.set(r.suite, (spendBySuite.get(r.suite) ?? 0) + r.cost_usd);
   return (
     <>
-      <PageHead
+      <ConsoleHead
         title="Evals"
-        sub="Suites of cases an agent function must pass, each case a trial in a world of its own that never merges or sends anything. Run a suite against a version of the code, then compare two runs case by case."
+        facts={
+          suites.data ? (
+            <>
+              <Fact label="Suites">{num(list.length)}</Fact>
+              <Fact label="Cases">{num(cases)}</Fact>
+              <Fact label="Failing" tone={failing.length ? "bad" : undefined}>{num(failing.length)}</Fact>
+              {st.running > 0 && <Fact label="Running" tone="warn">{num(st.running)}</Fact>}
+            </>
+          ) : null
+        }
       >
         {admin && <Btn kind="primary" icon="plus" onClick={() => setMaking(true)}>New suite</Btn>}
-      </PageHead>
+      </ConsoleHead>
       <Failed error={suites.error} what="eval suites" />
-      <div className="card">
-        <div className="scroll" tabIndex={0} role="region" aria-label="Eval suites">
-          <table>
-            <thead><tr><th>Suite</th><th>Function</th><th className="right">Cases</th><th>Last runs</th><th>Last run</th><th className="right">Saved</th></tr></thead>
-            {!suites.data ? <LoadingRows cols={6} /> : (
-              <tbody>
-                {list.map((s) => {
-                  const last = s.runs[0];
-                  return (
-                    <tr key={s.name} className="click" tabIndex={0} onClick={() => open(s.name)} onKeyDown={(e) => e.key === "Enter" && open(s.name)}>
-                      <td><div className="t mono">{s.name}</div></td>
-                      <td className="mono">{s.function}</td>
-                      <td className="right num">{s.cases}</td>
-                      <td><History runs={s.runs} /></td>
-                      <td>{last ? <><Pill tone={TONE[last.status]}>{last.status}</Pill> <span className="muted">{last.passed}/{last.total}</span></> : <span className="muted">none</span>}</td>
-                      <td className="right muted" title={when(s.updated_at)}>{ago(s.updated_at)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+      <Failed error={recent.error} what="eval runs" />
+
+      <Kpis label={`The last ${runs.length} eval runs`}>
+        <Kpi label="Case pass rate" tone={st.rate !== null && st.rate < 100 ? "warn" : undefined} value={pct(st.rate)} sub={recent.data ? `over ${num(st.done.length)} finished runs` : "…"} spark={<Spark values={st.rates} color="var(--success)" />} />
+        <Kpi label="Eval runs" value={recent.data ? num(runs.length) : "—"} sub={recent.data ? `${num(counts.passed ?? 0)} passed, ${num((counts.failed ?? 0) + (counts.error ?? 0))} failed` : "…"} />
+        <Kpi label="Suites passing" tone={failing.length ? "bad" : undefined} value={suites.data ? `${num(passing.length)}/${num(list.length - never.length)}` : "—"} sub={never.length ? `${num(never.length)} never run` : "by their last run"} />
+        <Kpi label="Eval spend" value={recent.data ? usd(st.cost) : "—"} sub={st.done.length ? `${usd(st.cost / Math.max(1, runs.length))} a run` : "no runs yet"} spark={<Spark values={st.costs} color="var(--brand-fill)" />} />
+        <Kpi label="Median run time" value={st.medianTook !== null ? secs(st.medianTook) : "—"} sub={st.running ? `${num(st.running)} running now` : "finished runs"} spark={<Spark values={st.times} color="var(--violet)" />} />
+      </Kpis>
+
+      <div className="ov-grid">
+        <Card title="Suites" count={suites.data ? num(list.length) : undefined} flush>
+          <div className="ap-tools">
+            <Tabs
+              small
+              label="Show suites"
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { id: "all", label: "All", n: list.length },
+                { id: "failing", label: "Failing", n: failing.length },
+                { id: "passing", label: "Passing", n: passing.length },
+                { id: "never", label: "Never run", n: never.length },
+              ]}
+            />
+            <span className="sp" />
+            <span className="ap-find-suites"><SearchField value={find} onChange={setFind} placeholder="Search suites  /" label="Search suites" /></span>
+          </div>
+          <div className="scroll" tabIndex={0} role="region" aria-label="Eval suites">
+            <table className="ap-table">
+              <thead>
+                <tr><th>Suite</th><th>Function</th><th className="right">Cases</th><th>Last runs</th><th>Last run</th><th className="right">Spend</th><th className="right">Saved</th></tr>
+              </thead>
+              {!suites.data ? (
+                <LoadingRows cols={7} />
+              ) : (
+                <tbody className="rows">
+                  {rows.map((s) => {
+                    const last = s.runs[0];
+                    return (
+                      <tr key={s.name} tabIndex={0} onClick={() => open(s.name)} onKeyDown={(e) => e.key === "Enter" && open(s.name)}>
+                        <td><div className="t mono">{s.name}</div>{s.updated_by && <div className="sub">saved by {s.updated_by}</div>}</td>
+                        <td className="mono muted">{s.function}</td>
+                        <td className="right num">{num(s.cases)}</td>
+                        <td><History runs={s.runs} /></td>
+                        <td>
+                          {last ? (
+                            <span className="ap-passn">
+                              <Pill tone={TONE[last.status]}>{last.status}</Pill>
+                              <PassBar passed={last.passed} failed={last.failed} skipped={last.skipped} total={last.total} />
+                              <span className="muted num">{last.passed}/{last.total}</span>
+                            </span>
+                          ) : (
+                            <span className="muted">none</span>
+                          )}
+                        </td>
+                        <td className="right num muted" title="Over the eval runs listed above">{spendBySuite.has(s.name) ? usd(spendBySuite.get(s.name)!) : "—"}</td>
+                        <td className="right muted num" title={when(s.updated_at)}>{ago(s.updated_at)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              )}
+            </table>
+            {suites.data && !list.length && (
+              <Empty icon="check" title="No suites">
+                Make one here, or save your <code className="inline">evals/*.toml</code> files with <code className="inline">forkbase eval --push</code>.
+              </Empty>
             )}
-          </table>
-          {suites.data && !list.length && (
-            <Empty icon="check" title="No suites">
-              Make one here, or save your <code className="inline">evals/*.toml</code> files with <code className="inline">forkbase eval --push</code>.
-            </Empty>
-          )}
+            {suites.data && !!list.length && !rows.length && <Empty icon="search" title="No suites match">Try another tab or search.</Empty>}
+          </div>
+        </Card>
+
+        <div className="ap-stack">
+          <Card title="Run outcomes" count={recent.data ? num(runs.length) : undefined}>
+            <SegBar parts={RUN_STATUS.map((s) => ({ key: s.k, label: s.label, n: counts[s.k] ?? 0, color: s.color }))} />
+          </Card>
+          <Card title="Recent runs" flush>
+            <div className="scroll" tabIndex={0} role="region" aria-label="Recent eval runs">
+              <table className="ap-table">
+                <thead><tr><th>Run</th><th>Passed</th><th className="right">Started</th></tr></thead>
+                {!recent.data ? (
+                  <LoadingRows cols={3} rows={4} />
+                ) : (
+                  <tbody className="rows">
+                    {runs.slice(0, 8).map((r) => (
+                      <tr key={r.id} tabIndex={0} onClick={() => openRun(r.id)} onKeyDown={(e) => e.key === "Enter" && openRun(r.id)}>
+                        <td><div className="t mono">{r.suite}</div><div className="sub mono">{r.id}</div></td>
+                        <td><span className="ap-passn"><PassBar passed={r.passed} failed={r.failed} skipped={r.skipped} total={r.total} /><span className="muted num">{r.passed}/{r.total}</span></span></td>
+                        <td className="right muted num" title={when(r.started_at)}>{ago(r.started_at)}</td>
+                      </tr>
+                    ))}
+                    {!runs.length && <tr><td colSpan={3} className="muted">No eval runs yet.</td></tr>}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          </Card>
+          <Card title="Spend by suite" flush>
+            <Bars
+              labelWidth="14ch"
+              empty="No eval runs yet."
+              rows={[...spendBySuite.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => ({ key: k, label: <span className="mono">{k}</span>, n: v, shown: usd(v), color: "var(--brand-fill)", onClick: () => open(k) }))}
+            />
+          </Card>
         </div>
       </div>
       <SuiteSheet open={making} name={null} onClose={() => setMaking(false)} onSaved={(n) => { setMaking(false); void suites.reload(); open(n); }} />
@@ -207,6 +360,7 @@ function SuiteView({ name, back, openRun, compare }: { name: string; back: () =>
   const toast = useToast();
   const confirm = useConfirm();
   const runs = s.data?.runs ?? [];
+  const st = useRunStats(runs);
   const run = async () => {
     setBusy(true);
     try {
@@ -232,90 +386,159 @@ function SuiteView({ name, back, openRun, compare }: { name: string; back: () =>
   };
   const pick = (id: string, on: boolean) => setPicked((p) => (on ? [...p.filter((x) => x !== id), id].slice(-2) : p.filter((x) => x !== id)));
   const versionOk = !version.trim() || /^[1-9][0-9]*$/.test(version.trim());
+  const lastDone = st.done[0];
+  const prevDone = st.done[1];
+  const best = st.rates.filter((x): x is number => x !== null);
+  const lastRate = lastDone ? rate(lastDone) : null;
+  const prevRate = prevDone ? rate(prevDone) : null;
+  const deltaRate = lastRate !== null && prevRate !== null ? lastRate - prevRate : null;
+  const versions = new Set(runs.map((r) => r.version ?? "deployed"));
   return (
     <>
-      <PageHead
+      <ConsoleHead
         title={name}
-        sub={s.data ? <>Runs <span className="mono">{s.data.function}</span> · {s.data.cases} {s.data.cases === 1 ? "case" : "cases"}{s.data.max_cost_usd != null ? ` · stops at ${usd(s.data.max_cost_usd)}` : ""}</> : " "}
+        facts={
+          s.data ? (
+            <>
+              <Fact label="Function"><span className="mono">{s.data.function}</span></Fact>
+              <Fact label="Cases">{num(s.data.cases)}</Fact>
+              {s.data.max_cost_usd != null && <Fact label="Stops at">{usd(s.data.max_cost_usd)}</Fact>}
+              {lastDone && <Fact label="Last run" tone={lastDone.status === "passed" ? "ok" : "bad"}>{lastDone.status}</Fact>}
+              {st.running > 0 && <Fact label="Running" tone="warn">{num(st.running)}</Fact>}
+              <span className="ov-meta">saved {ago(s.data.updated_at)}{s.data.updated_by ? ` by ${s.data.updated_by}` : ""}</span>
+            </>
+          ) : null
+        }
       >
         <Btn onClick={back}>Suites</Btn>
         {admin && <Btn onClick={() => setEditing(true)}>Edit</Btn>}
         {admin && <Btn kind="danger" onClick={() => void remove()}>Delete</Btn>}
-      </PageHead>
-      <Failed error={s.error} what="the suite" />
-      {operate && (
-        <section className="panel">
-          <h2>Run it</h2>
-          <p>Each case runs as trials of <span className="mono">{s.data?.function ?? "its function"}</span>, one case at a time, on this server. Leave the version empty for the deployed code.</p>
-          <div className="gap2">
-            <label className="fl" style={{ margin: 0 }}>
-              <span className="sr">Version</span>
-              <input className="in mono" style={{ width: 140 }} value={version} onChange={(e) => setVersion(e.target.value)} placeholder="deployed" aria-invalid={!versionOk} aria-label="Version" />
-            </label>
+        {operate && (
+          <span className="ap-run">
+            <label className="sr" htmlFor="ap-version">Version</label>
+            <input id="ap-version" className="in mono" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="deployed" aria-invalid={!versionOk} title="The function's version to run; empty: the deployed code" />
             <Btn kind="primary" icon="play" disabled={busy || !versionOk || !s.data} onClick={() => void run()}>{busy ? "Starting…" : "Run suite"}</Btn>
+          </span>
+        )}
+      </ConsoleHead>
+      <Failed error={s.error} what="the suite" />
+
+      <Kpis label="This suite's runs">
+        <Kpi
+          label="Last pass rate"
+          tone={lastRate !== null && lastRate < 100 ? "bad" : lastRate === 100 ? "ok" : undefined}
+          value={pct(lastRate)}
+          sub={lastDone ? <>{lastDone.passed}/{lastDone.total} cases{deltaRate !== null && deltaRate !== 0 ? <>, {deltaRate > 0 ? "+" : "−"}{Math.abs(deltaRate).toFixed(0)} pts on the one before</> : deltaRate === 0 ? ", same as the one before" : ""}</> : "not run yet"}
+          spark={<Spark values={st.rates} color="var(--success)" />}
+        />
+        <Kpi label="Runs" value={s.data ? num(runs.length) : "—"} sub={s.data ? `${num(st.done.filter((r) => r.status === "passed").length)} passed, ${num(versions.size)} ${versions.size === 1 ? "version" : "versions"}` : "…"} />
+        <Kpi label="Best and worst" value={best.length ? pct(Math.max(...best)) : "—"} sub={best.length ? `worst ${pct(Math.min(...best))}` : "no finished runs"} />
+        <Kpi label="Spend" value={s.data ? usd(st.cost) : "—"} sub={runs.length ? `${usd(st.cost / runs.length)} a run` : "…"} spark={<Spark values={st.costs} color="var(--brand-fill)" />} />
+        <Kpi label="Median run time" value={st.medianTook !== null ? secs(st.medianTook) : "—"} sub={lastDone && took(lastDone) !== null ? `last ${secs(took(lastDone)!)}` : "finished runs"} spark={<Spark values={st.times} color="var(--violet)" />} />
+      </Kpis>
+
+      <div className="ov-grid">
+        <Card
+          title="Runs"
+          count={s.data ? num(runs.length) : undefined}
+          flush
+          actions={
+            <>
+              <span className="muted">{picked.length === 2 ? "Two runs picked" : "Pick two to compare"}</span>
+              {prevDone && picked.length !== 2 && <Btn small onClick={() => compare(prevDone.id, lastDone.id)}>Compare last two</Btn>}
+              <Btn
+                small
+                kind={picked.length === 2 ? "primary" : "default"}
+                disabled={picked.length !== 2}
+                onClick={() => {
+                  const [x, y] = [...picked].sort((p, q) => (runs.find((r) => r.id === p)?.started_at ?? 0) - (runs.find((r) => r.id === q)?.started_at ?? 0));
+                  compare(x, y);
+                }}
+              >
+                Compare
+              </Btn>
+            </>
+          }
+        >
+          <div className="scroll" tabIndex={0} role="region" aria-label="Runs of the suite">
+            <table className="ap-table">
+              <thead>
+                <tr><th className="ap-pick"><span className="sr">Pick</span></th><th>Run</th><th>Status</th><th>Passed</th><th>Version</th><th className="right">Cost</th><th className="right">Took</th><th>By</th><th className="right">Started</th></tr>
+              </thead>
+              {!s.data ? (
+                <LoadingRows cols={9} />
+              ) : (
+                <tbody className="rows">
+                  {runs.map((r) => (
+                    <tr key={r.id} aria-selected={picked.includes(r.id)} onClick={() => openRun(r.id)}>
+                      <td className="ap-pick" onClick={(e) => e.stopPropagation()}><Check label={`Pick ${r.id}`} checked={picked.includes(r.id)} onChange={(on) => pick(r.id, on)} /></td>
+                      <td><span className="ap-id"><span className="mono">{r.id}</span><CopyBtn text={r.id} what={`the run id ${r.id}`} /></span></td>
+                      <td><Pill tone={TONE[r.status]}>{r.status}</Pill></td>
+                      <td>
+                        <span className="ap-passn">
+                          <PassBar passed={r.passed} failed={r.failed} skipped={r.skipped} total={r.total} />
+                          <span className="num">{r.passed}/{r.total}</span>
+                          {r.skipped ? <span className="muted num">{r.skipped} skipped</span> : null}
+                        </span>
+                      </td>
+                      <td className="mono muted">{r.version ?? "deployed"}</td>
+                      <td className="right num">{usd(r.cost_usd)}</td>
+                      <td className="right num muted">{took(r) !== null ? secs(took(r)!) : live(r.status) ? "running" : "—"}</td>
+                      <td className="muted ellipsis">{r.started_by ?? "service key"}</td>
+                      <td className="right muted num" title={when(r.started_at)}>{ago(r.started_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              )}
+            </table>
+            {s.data && !runs.length && <Empty icon="play" title="Not run yet">{operate ? "Run it with the button at the top." : "An operator or admin runs it."}</Empty>}
           </div>
-        </section>
-      )}
-      <div className="toolbar" style={{ marginTop: 16 }}>
-        <h2 className="sec" style={{ margin: 0 }}>Runs</h2>
-        <span className="sp" />
-        <span className="muted">{picked.length === 2 ? "Two runs picked" : "Pick two runs to compare"}</span>
-        <Btn disabled={picked.length !== 2} onClick={() => {
-          const [x, y] = [...picked].sort((p, q) => (runs.find((r) => r.id === p)?.started_at ?? 0) - (runs.find((r) => r.id === q)?.started_at ?? 0));
-          compare(x, y);
-        }}>Compare</Btn>
-      </div>
-      <div className="card">
-        <div className="scroll" tabIndex={0} role="region" aria-label="Runs of the suite">
-          <table>
-            <thead><tr><th style={{ width: 32 }}><span className="sr">Pick</span></th><th>Run</th><th>Status</th><th className="right">Passed</th><th>Version</th><th className="right">Cost</th><th>By</th><th className="right">Started</th></tr></thead>
-            {!s.data ? <LoadingRows cols={8} /> : (
-              <tbody>
-                {runs.map((r) => (
-                  <tr key={r.id} className="click" onClick={() => openRun(r.id)}>
-                    <td onClick={(e) => e.stopPropagation()}><Check label={`Pick ${r.id}`} checked={picked.includes(r.id)} onChange={(on) => pick(r.id, on)} /></td>
-                    <td className="mono">{r.id}</td>
-                    <td><Pill tone={TONE[r.status]}>{r.status}</Pill></td>
-                    <td className="right num">{r.passed}/{r.total}{r.skipped ? <span className="muted"> · {r.skipped} skipped</span> : null}</td>
-                    <td className="mono muted">{r.version ?? "deployed"}</td>
-                    <td className="right num">{usd(r.cost_usd)}</td>
-                    <td className="muted">{r.started_by ?? "service key"}</td>
-                    <td className="right muted" title={when(r.started_at)}>{ago(r.started_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
+        </Card>
+
+        <div className="ap-stack">
+          <Card title="Cases" count={s.data?.case_list ? num(s.data.case_list.length) : undefined} flush>
+            {!s.data ? (
+              <div className="ov-card-b"><div className="ov-skel" style={{ height: 120 }} /></div>
+            ) : !s.data.case_list?.length ? (
+              <p className="ap-none muted">The suite lists no cases.</p>
+            ) : (
+              <div className="scroll" tabIndex={0} role="region" aria-label="Cases of the suite">
+                <table className="ap-table">
+                  <thead><tr><th>Case</th><th className="right">Repeats</th><th className="right">Checks</th></tr></thead>
+                  <tbody>
+                    {s.data.case_list.map((c) => (
+                      <tr key={c.name}><td><div className="t ellipsis">{c.name}</div></td><td className="right num">{c.repeat}</td><td className="right num">{c.expect.length}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
-          </table>
-          {s.data && !runs.length && <Empty icon="play" title="Not run yet">{operate ? "Run it above." : "An operator or admin runs it."}</Empty>}
+          </Card>
+          <Card title="Run outcomes" count={s.data ? num(runs.length) : undefined}>
+            <SegBar
+              parts={RUN_STATUS.map((x) => ({ key: x.k, label: x.label, n: runs.filter((r) => statusKey(r.status) === x.k).length, color: x.color }))}
+            />
+          </Card>
         </div>
       </div>
-      {!!s.data?.case_list?.length && (
-        <>
-          <h2 className="sec" style={{ marginTop: 16 }}>Cases</h2>
-          <div className="card">
-            <table>
-              <thead><tr><th>Case</th><th className="right">Repeats</th><th className="right">Expectations</th></tr></thead>
-              <tbody>
-                {s.data.case_list.map((c) => (
-                  <tr key={c.name}><td>{c.name}</td><td className="right num">{c.repeat}</td><td className="right num">{c.expect.length}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
       <SuiteSheet open={editing} name={name} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); void s.reload(); }} />
     </>
   );
 }
 
-function RunView({ id, toSuite }: { id: string; toSuite: (name: string) => void }) {
+function RunView({ id, toSuite, compare }: { id: string; toSuite: (name: string) => void; compare: (a: string, b: string) => void }) {
   const { operate } = useCan();
   const r = useApi<EvalRun & { results: Result[] }>(`/evals/v1/runs/${encodeURIComponent(id)}`, 2000);
-  const [open, setOpen] = useState<number | null>(null);
-  const toast = useToast();
   const run = r.data;
+  const suite = useApi<SuiteFull>(run ? `/evals/v1/suites/${encodeURIComponent(run.suite)}` : null);
+  const [open, setOpen] = useState<number | null>(null);
+  const [tab, setTab] = useState<"all" | "failed" | "passed" | "other">("all");
+  const [find, setFind] = useState("");
+  useSlashFocus(".ap-find-cases");
+  const toast = useToast();
   const done = run ? run.passed + run.failed + run.skipped : 0;
+  const results = run?.results ?? [];
+  const prev = run ? (suite.data?.runs ?? []).find((x) => x.id !== run.id && x.started_at < run.started_at && !live(x.status)) : undefined;
   const stop = async () => {
     try {
       await api(`/evals/v1/runs/${encodeURIComponent(id)}/stop`, { method: "POST" });
@@ -325,57 +548,117 @@ function RunView({ id, toSuite }: { id: string; toSuite: (name: string) => void 
       toast.bad(e.message);
     }
   };
+  const failed = results.filter((c) => c.status === "failed");
+  const passed = results.filter((c) => c.status === "passed");
+  const other = results.filter((c) => c.status !== "failed" && c.status !== "passed");
+  const f = find.trim().toLowerCase();
+  const rows = (tab === "failed" ? failed : tab === "passed" ? passed : tab === "other" ? other : results).filter(
+    (c) => !f || c.name.toLowerCase().includes(f) || c.failures.some((x) => x.toLowerCase().includes(f)),
+  );
+  const trials = results.reduce((a, c) => a + c.runs.length, 0);
+  const caseTime = results.filter((c) => c.seconds).map((c) => c.seconds);
+  const tookS = run ? ((run.ended_at ?? Date.now()) - run.started_at) / 1000 : null;
+  const slow = [...results].filter((c) => c.seconds > 0).sort((a, b) => b.seconds - a.seconds).slice(0, 6);
+  const costly = [...results].filter((c) => c.cost_usd > 0).sort((a, b) => b.cost_usd - a.cost_usd).slice(0, 6);
   return (
     <>
-      <PageHead
+      <ConsoleHead
         title={run ? `${run.suite} · ${run.id}` : id}
-        sub={run ? <>Started {ago(run.started_at)} by {run.started_by ?? "the service key"} · <span className="mono">{run.function}</span> at {run.version != null ? `version ${run.version}` : "the deployed code"}</> : " "}
+        facts={
+          run ? (
+            <>
+              <Fact label="Status" tone={run.status === "passed" ? "ok" : run.status === "failed" || run.status === "error" ? "bad" : "warn"}>{run.status}</Fact>
+              <Fact label="Function"><span className="mono">{run.function}</span></Fact>
+              <Fact label="Code">{run.version != null ? `version ${run.version}` : "deployed"}</Fact>
+              <span className="ov-meta" title={when(run.started_at)}>started {ago(run.started_at)} by {run.started_by ?? "the service key"}</span>
+            </>
+          ) : null
+        }
       >
         {run && <Btn onClick={() => toSuite(run.suite)}>{run.suite}</Btn>}
+        {prev && run && <Btn onClick={() => compare(prev.id, run.id)}>Compare with the run before</Btn>}
         {run && run.status === "running" && operate && <Btn onClick={() => void stop()}>Stop</Btn>}
-      </PageHead>
+      </ConsoleHead>
       <Failed error={r.error} what="the eval run" />
       {run && (
         <>
           {run.status === "stopped" && <Callout tone="warn" title="Stopped early">{run.error ?? "Someone stopped it."} {run.skipped} {run.skipped === 1 ? "case was" : "cases were"} skipped.</Callout>}
           {run.status === "interrupted" && <Callout tone="warn" title="Cut short">The server stopped while it ran. Cases not finished show as they were; run the suite again.</Callout>}
           {run.status === "error" && <Callout tone="bad" title="It couldn't run">{run.error}</Callout>}
-          <div className="stats" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12, marginBottom: 16 }}>
-            <div className="panel"><div className="label">Status</div><Pill tone={TONE[run.status]}>{run.status}</Pill></div>
-            <div className="panel"><div className="label">Passed</div><div className="num big">{run.passed}/{run.total}</div></div>
-            <div className="panel"><div className="label">Cost</div><div className="num big">{usd(run.cost_usd)}</div></div>
-            <div className="panel"><div className="label">Took</div><div className="num big">{secs(((run.ended_at ?? Date.now()) - run.started_at) / 1000)}</div></div>
-          </div>
-          {live(run.status) && (
-            <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={done} aria-label="Cases done" style={{ height: 4, background: "var(--bg-surface-300)", borderRadius: 4, marginBottom: 16 }}>
-              <div style={{ width: `${run.total ? (done / run.total) * 100 : 0}%`, height: "100%", background: "var(--accent)", borderRadius: 2, transition: "width .3s" }} />
-            </div>
-          )}
         </>
       )}
-      <div className="card">
-        <div className="scroll" tabIndex={0} role="region" aria-label="Cases">
-          <table>
-            <thead><tr><th>Case</th><th>Status</th><th className="right">Runs passed</th><th className="right">Cost</th><th className="right">Took</th></tr></thead>
-            {!run ? <LoadingRows cols={5} /> : (
-              <tbody>
-                {run.results.map((c) => (
-                  <tr key={c.idx} className={c.failures.length || c.runs.length ? "click" : ""} onClick={() => setOpen(c.idx)}>
-                    <td>
-                      <div className="t">{c.name}</div>
-                      {c.failures[0] && <div className="sub bad">{c.failures[0]}{c.failures.length > 1 ? ` (+${c.failures.length - 1})` : ""}</div>}
-                    </td>
-                    <td><Pill tone={TONE[c.status]}>{c.status}</Pill></td>
-                    <td className="right num">{c.status === "pending" || c.status === "skipped" ? "" : `${c.passed}/${c.repeats}`}</td>
-                    <td className="right num">{c.status === "passed" || c.status === "failed" ? usd(c.cost_usd) : ""}</td>
-                    <td className="right num muted">{c.seconds ? secs(c.seconds) : ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            )}
-          </table>
+
+      <Kpis label="This eval run">
+        <Kpi label="Pass rate" tone={run && run.failed ? "bad" : run && !live(run.status) && run.passed === run.total ? "ok" : undefined} value={run ? pct(rate(run)) : "—"} sub={run ? `${run.passed}/${run.total} cases` : "…"} />
+        <Kpi label="Failed" tone={run?.failed ? "bad" : undefined} value={run ? num(run.failed) : "—"} sub={run ? `${num(run.skipped)} skipped` : "…"} />
+        <Kpi label="Cost" value={run ? usd(run.cost_usd) : "—"} sub={run && done ? `${usd(run.cost_usd / done)} a case` : "…"} />
+        <Kpi label="Took" value={tookS !== null ? secs(tookS) : "—"} sub={run && live(run.status) ? `${done} of ${run.total} done` : caseTime.length ? `median case ${secs(median(caseTime)!)}` : "…"} />
+        <Kpi label="Trials" value={run ? num(trials) : "—"} sub={run ? `${num(results.reduce((a, c) => a + c.repeats, 0))} repeats asked` : "…"} />
+      </Kpis>
+      {run && live(run.status) && (
+        <div className="ap-prog" role="progressbar" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={done} aria-label="Cases done">
+          <i style={{ width: `${run.total ? (done / run.total) * 100 : 0}%` }} />
+        </div>
+      )}
+
+      <div className="ov-grid">
+        <Card title="Cases" count={run ? num(results.length) : undefined} flush>
+          <div className="ap-tools">
+            <Tabs
+              small
+              label="Show cases"
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { id: "all", label: "All", n: results.length },
+                { id: "failed", label: "Failed", n: failed.length },
+                { id: "passed", label: "Passed", n: passed.length },
+                { id: "other", label: "Other", n: other.length },
+              ]}
+            />
+            <span className="sp" />
+            <span className="ap-find-cases"><SearchField value={find} onChange={setFind} placeholder="Search cases  /" label="Search cases and failures" /></span>
+          </div>
+          <div className="scroll" tabIndex={0} role="region" aria-label="Cases">
+            <table className="ap-table">
+              <thead><tr><th>Case</th><th>Status</th><th className="right">Trials passed</th><th className="right">Cost</th><th className="right">Took</th></tr></thead>
+              {!run ? (
+                <LoadingRows cols={5} />
+              ) : (
+                <tbody className="rows">
+                  {rows.map((c) => (
+                    <tr key={c.idx} tabIndex={0} onClick={() => setOpen(c.idx)} onKeyDown={(e) => e.key === "Enter" && setOpen(c.idx)}>
+                      <td>
+                        <div className="t">{c.name}</div>
+                        {c.failures[0] && <div className="sub bad" title={c.failures[0]}>{c.failures[0]}{c.failures.length > 1 ? ` (+${c.failures.length - 1})` : ""}</div>}
+                      </td>
+                      <td><Pill tone={TONE[c.status]}>{c.status}</Pill></td>
+                      <td className="right num">{c.status === "pending" || c.status === "skipped" ? "" : `${c.passed}/${c.repeats}`}</td>
+                      <td className="right num">{c.status === "passed" || c.status === "failed" ? usd(c.cost_usd) : ""}</td>
+                      <td className="right num muted">{c.seconds ? secs(c.seconds) : ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              )}
+            </table>
+            {run && !rows.length && <Empty icon="check" title={tab === "failed" && !f ? "No case failed" : "No cases match"}>{tab === "failed" && !f ? "Every finished case passed." : "Try another tab or search."}</Empty>}
+          </div>
+        </Card>
+        <div className="ap-stack">
+          <Card title="Case outcomes" count={run ? num(results.length) : undefined}>
+            <SegBar parts={CASE_STATUS.map((x) => ({ key: x.k, label: x.label, n: results.filter((c) => c.status === x.k).length, color: x.color }))} />
+          </Card>
+          <Card title="Slowest cases" flush>
+            <Bars labelWidth="16ch" empty="No case has finished yet." rows={slow.map((c) => ({ key: String(c.idx), label: c.name, title: c.name, n: c.seconds, shown: secs(c.seconds), color: "var(--violet)", onClick: () => setOpen(c.idx) }))} />
+          </Card>
+          {costly.length > 0 && (
+            <Card title="Costliest cases" flush>
+              <Bars labelWidth="16ch" rows={costly.map((c) => ({ key: String(c.idx), label: c.name, title: c.name, n: c.cost_usd, shown: usd(c.cost_usd), color: "var(--brand-fill)", onClick: () => setOpen(c.idx) }))} />
+            </Card>
+          )}
         </div>
       </div>
+
       <Sheet open={open !== null} onClose={() => setOpen(null)} title={run?.results.find((c) => c.idx === open)?.name ?? ""} wide>
         {(() => {
           const c = run?.results.find((x) => x.idx === open);
@@ -391,7 +674,7 @@ function RunView({ id, toSuite }: { id: string; toSuite: (name: string) => void 
               {c.failures.length > 0 && (
                 <div>
                   <h2 className="sec" style={{ marginBottom: 8 }}>What failed</h2>
-                  <ul className="stack" style={{ paddingLeft: 18 }}>{c.failures.map((f, i) => <li key={i} className="mono" style={{ whiteSpace: "pre-wrap" }}>{f}</li>)}</ul>
+                  <ul className="ap-fails">{c.failures.map((x, i) => <li key={i}>{x}</li>)}</ul>
                 </div>
               )}
               {c.runs.length > 0 && (
@@ -448,57 +731,111 @@ function Diff({ o }: { o: Outcome }) {
   );
 }
 
-function CompareView({ a, b, toSuite }: { a: string; b: string; toSuite: (n: string) => void }) {
+type Group = "broken" | "fixed" | "status" | "outcome" | "same";
+const GROUPS: { k: Group; label: string; tone: string }[] = [
+  { k: "broken", label: "Now failing", tone: "bad" },
+  { k: "fixed", label: "Now passing", tone: "ok" },
+  { k: "status", label: "Other status change", tone: "warn" },
+  { k: "outcome", label: "Same status, different outcome", tone: "warn" },
+  { k: "same", label: "Unchanged", tone: "" },
+];
+const groupOf = (x: CompareCase): Group => {
+  const a = x.a?.status;
+  const b = x.b?.status;
+  if (a === "passed" && b === "failed") return "broken";
+  if (a === "failed" && b === "passed") return "fixed";
+  if (!x.same_status) return "status";
+  if (x.same_outcome === false) return "outcome";
+  return "same";
+};
+
+function CompareView({ a, b, toSuite, openRun, swap }: { a: string; b: string; toSuite: (n: string) => void; openRun: (id: string) => void; swap: () => void }) {
   const c = useApi<Compared>(`/evals/v1/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
   const [onlyChanged, setOnlyChanged] = useState(true);
   const [open, setOpen] = useState<string | null>(null);
   const d = c.data;
-  const rows = useMemo(() => (d?.cases ?? []).filter((x) => !onlyChanged || !x.same_status || x.same_outcome === false), [d, onlyChanged]);
+  const grouped = useMemo(() => {
+    const m: Record<Group, CompareCase[]> = { broken: [], fixed: [], status: [], outcome: [], same: [] };
+    for (const x of d?.cases ?? []) m[groupOf(x)].push(x);
+    return m;
+  }, [d]);
+  const shown = GROUPS.filter((g) => grouped[g.k].length && (!onlyChanged || g.k !== "same"));
   const label = (r: EvalRun) => `${r.id} · ${r.version != null ? `v${r.version}` : "deployed"} · ${ago(r.started_at)}`;
-  const side = (s: Side) => (s ? <><Pill tone={TONE[s.status]}>{s.status}</Pill> <span className="muted num">{s.passed}/{s.repeats}</span></> : <span className="muted">not in it</span>);
+  const side = (s: Side) => (s ? <span className="ap-vs"><Pill tone={TONE[s.status]}>{s.status}</Pill> <span className="muted num">{s.passed}/{s.repeats}</span></span> : <span className="muted">not in it</span>);
+  const ta = d ? took(d.a) : null;
+  const tb = d ? took(d.b) : null;
   return (
     <>
-      <PageHead
+      <ConsoleHead
         title="Compare eval runs"
-        sub={d ? <>A: <span className="mono">{label(d.a)}</span> · B: <span className="mono">{label(d.b)}</span>{d.ignore.length ? <> · ignoring {d.ignore.join(", ")}</> : null}</> : " "}
+        facts={
+          d ? (
+            <>
+              <Fact label="A"><span className="mono">{label(d.a)}</span></Fact>
+              <Fact label="B"><span className="mono">{label(d.b)}</span></Fact>
+              {d.ignore.length > 0 && <span className="ov-meta">ignoring <span className="mono">{d.ignore.join(", ")}</span></span>}
+            </>
+          ) : null
+        }
       >
         {d && <Btn onClick={() => toSuite(d.b.suite)}>{d.b.suite}</Btn>}
-      </PageHead>
+        <Btn onClick={swap}>Swap A and B</Btn>
+        {d && <Btn onClick={() => openRun(d.a.id)}>Run A</Btn>}
+        {d && <Btn onClick={() => openRun(d.b.id)}>Run B</Btn>}
+      </ConsoleHead>
       <Failed error={c.error} what="the comparison" />
-      {d && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12, marginBottom: 16 }}>
-          <div className="panel"><div className="label">Passed</div><div className="num big">{d.a.passed} → {d.b.passed} <span className="muted">of {d.summary.cases}</span></div></div>
-          <div className="panel"><div className="label">Now failing</div><div className={`num big ${d.summary.broken ? "bad" : ""}`}>{d.summary.broken}</div></div>
-          <div className="panel"><div className="label">Now passing</div><div className="num big">{d.summary.fixed}</div></div>
-          <div className="panel"><div className="label">Different outcome</div><div className="num big">{d.summary.changed_outcomes}</div></div>
-          <div className="panel"><div className="label">Cost</div><div className="num big">{usd(d.a.cost_usd)} → {usd(d.b.cost_usd)}</div></div>
-        </div>
-      )}
-      <div className="toolbar">
-        <Check checked={onlyChanged} onChange={setOnlyChanged}>Only cases that differ</Check>
-      </div>
-      <div className="card">
+
+      <Kpis label="A against B">
+        <Kpi
+          label="Passed in B"
+          tone={d && d.b.passed < d.a.passed ? "bad" : undefined}
+          value={d ? <>{d.b.passed}<span className="muted">/{d.summary.cases}</span></> : "—"}
+          sub={d ? <>{d.a.passed} in A{d.b.passed !== d.a.passed ? `, ${signed(d.b.passed - d.a.passed, String)}` : ""}</> : "…"}
+        />
+        <Kpi label="Now failing" tone={d?.summary.broken ? "bad" : undefined} value={d ? num(d.summary.broken) : "—"} sub="passed in A, failed in B" />
+        <Kpi label="Now passing" tone={d?.summary.fixed ? "ok" : undefined} value={d ? num(d.summary.fixed) : "—"} sub="failed in A, passed in B" />
+        <Kpi label="Different outcome" tone={d?.summary.changed_outcomes ? "warn" : undefined} value={d ? num(d.summary.changed_outcomes) : "—"} sub="rows, effects or verdict" />
+        <Kpi label="Cost of B" value={d ? usd(d.b.cost_usd) : "—"} sub={d ? <>{usd(d.a.cost_usd)} in A{d.b.cost_usd !== d.a.cost_usd ? `, ${signed(d.b.cost_usd - d.a.cost_usd, usd)}` : ""}</> : "…"} />
+        <Kpi label="B took" value={tb !== null ? secs(tb) : "—"} sub={ta !== null ? <>{secs(ta)} in A{tb !== null ? `, ${signed(tb - ta, secs)}` : ""}</> : "…"} />
+      </Kpis>
+
+      <Card
+        title="Cases"
+        count={d ? num(d.cases.length) : undefined}
+        flush
+        actions={<Check checked={onlyChanged} onChange={setOnlyChanged}>Only cases that differ{d ? ` (${num(d.cases.length - grouped.same.length)})` : ""}</Check>}
+      >
         <div className="scroll" tabIndex={0} role="region" aria-label="Cases compared">
-          <table>
-            <thead><tr><th>Case</th><th>A</th><th>B</th><th>Outcome</th><th className="right">Cost</th><th className="right">Time</th></tr></thead>
-            {!d ? <LoadingRows cols={6} /> : (
-              <tbody>
-                {rows.map((x) => (
-                  <tr key={x.name} className="click" onClick={() => setOpen(x.name)}>
-                    <td><div className="t">{x.name}</div></td>
-                    <td>{side(x.a)}</td>
-                    <td>{side(x.b)}</td>
-                    <td>{x.same_outcome === null ? <span className="muted">no trial</span> : x.same_outcome ? <span className="muted">same</span> : <Pill tone="held">differs</Pill>}</td>
-                    <td className="right num">{signed(x.cost_delta_usd, usd)}</td>
-                    <td className="right num muted">{signed(x.seconds_delta, secs)}</td>
-                  </tr>
-                ))}
-              </tbody>
+          <table className="ap-table">
+            <thead><tr><th>Case</th><th>A</th><th>B</th><th>Outcome</th><th className="right">B cost</th><th className="right">Cost change</th><th className="right">Time change</th></tr></thead>
+            {!d ? (
+              <LoadingRows cols={7} />
+            ) : (
+              shown.map((g) => (
+                <tbody key={g.k} className="rows">
+                  <tr className={`ap-group ${g.tone}`}><td colSpan={7}><b className="num">{grouped[g.k].length}</b>{g.label}</td></tr>
+                  {grouped[g.k].map((x) => (
+                    <tr key={x.name} tabIndex={0} onClick={() => setOpen(x.name)} onKeyDown={(e) => e.key === "Enter" && setOpen(x.name)}>
+                      <td>
+                        <div className="t">{x.name}</div>
+                        {g.k === "broken" && x.b?.failures[0] && <div className="sub bad" title={x.b.failures[0]}>{x.b.failures[0]}</div>}
+                      </td>
+                      <td>{side(x.a)}</td>
+                      <td>{side(x.b)}</td>
+                      <td>{x.same_outcome === null ? <span className="muted">no trial</span> : x.same_outcome ? <span className="muted">same</span> : <Pill tone="held">differs</Pill>}</td>
+                      <td className="right num muted">{x.b ? usd(x.b.cost_usd) : ""}</td>
+                      <td className="right num">{signed(x.cost_delta_usd, usd)}</td>
+                      <td className="right num muted">{signed(x.seconds_delta, secs)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              ))
             )}
           </table>
-          {d && !rows.length && <Empty icon="check" title="No differences">Every case has the same status and the same outcome in both runs.</Empty>}
+          {d && !shown.length && <Empty icon="check" title="No differences">Every case has the same status and the same outcome in both runs.</Empty>}
         </div>
-      </div>
+      </Card>
+
       <Sheet open={!!open} onClose={() => setOpen(null)} title={open ?? ""} wide>
         {(() => {
           const x = d?.cases.find((y) => y.name === open);
@@ -509,7 +846,7 @@ function CompareView({ a, b, toSuite }: { a: string; b: string; toSuite: (n: str
               {(["a", "b"] as const).map((k) => x[k]?.failures.length ? (
                 <div key={k}>
                   <h2 className="sec">What failed in {k.toUpperCase()}</h2>
-                  <ul style={{ paddingLeft: 18 }}>{x[k]!.failures.map((f, i) => <li key={i} className="mono" style={{ whiteSpace: "pre-wrap" }}>{f}</li>)}</ul>
+                  <ul className="ap-fails">{x[k]!.failures.map((f, i) => <li key={i}>{f}</li>)}</ul>
                 </div>
               ) : null)}
               <h2 className="sec">First trial of each</h2>
@@ -542,13 +879,13 @@ export default function EvalsPage() {
           <div className="card"><AgentsOff /></div>
         </>
       ) : a && b ? (
-        <CompareView a={a} b={b} toSuite={(n) => go({ suite: n })} />
+        <CompareView a={a} b={b} toSuite={(n) => go({ suite: n })} openRun={(id) => go({ run: id })} swap={() => go({ a: b, b: a })} />
       ) : run ? (
-        <RunView id={run} toSuite={(n) => go({ suite: n })} />
+        <RunView id={run} toSuite={(n) => go({ suite: n })} compare={(x, y) => go({ a: x, b: y })} />
       ) : suite ? (
         <SuiteView name={suite} back={() => go({})} openRun={(id) => go({ run: id })} compare={(x, y) => go({ a: x, b: y })} />
       ) : (
-        <Suites open={(n) => go({ suite: n })} />
+        <Suites open={(n) => go({ suite: n })} openRun={(id) => go({ run: id })} />
       )}
     </Frame>
   );

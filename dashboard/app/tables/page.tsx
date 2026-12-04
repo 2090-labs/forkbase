@@ -1,5 +1,6 @@
 "use client";
 
+import "../data.css";
 import { Popover as PO } from "@animate-ui/react/primitives/radix-ui";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -13,7 +14,7 @@ import { CsvImportSheet, download, JsonSheet, toCsv } from "@/components/grid";
 import { cell, num } from "@/lib/format";
 import { useRouter } from "next/navigation";
 
-const PAGE = 100;
+const SIZES = [25, 50, 100, 250, 500];
 
 export default function Tables() {
   const tables = useApi<{ tables: Table[] }>("/platform/v1/tables");
@@ -36,7 +37,7 @@ export default function Tables() {
         </Btn>
         <SearchField value={find} onChange={setFind} placeholder="Search tables" label="Search tables" />
       </MenuSec>
-      <MenuSec label={`Tables · ${list.length}`}>
+      <MenuSec label={`Tables · ${list.filter((t) => !t.view).length}${list.some((t) => t.view) ? ` · views ${list.filter((t) => t.view).length}` : ""}`}>
         {tables.loading && !list.length && <div className="menu-empty">Loading…</div>}
         {!tables.loading && !list.length && <div className="menu-empty">No tables yet.</div>}
         {shown.map((t) => {
@@ -46,6 +47,7 @@ export default function Tables() {
             <a key={id} href={`?t=${encodeURIComponent(id)}`} aria-current={on ? "page" : undefined} onClick={(e) => { e.preventDefault(); setQ({ t: id, f: null }); }}>
               <Icon name={t.view ? "eye" : "table"} size={14} style={{ color: "var(--fg-lighter)" }} />
               <span className="tx mono">{t.schema === "public" ? t.name : id}</span>
+              <span className="dt-count" title={`${t.columns.length} columns`}>{t.columns.length}</span>
             </a>
           );
         })}
@@ -129,6 +131,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
   const [total, setTotal] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [page, setPage] = useState(0);
+  const [PAGE, setPageSize] = useStored<number>("fb.tables.pagesize", 100);
   const [order, setOrder] = useState<{ col: string; asc: boolean } | null>(table.pk[0] ? { col: table.pk[0], asc: true } : null);
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [edit, setEdit] = useState<Row | "new" | null>(null);
@@ -175,7 +178,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, order, filterQs, rev]);
+  }, [page, order, filterQs, rev, PAGE]);
 
   const match = (r: Row) => table.pk.map((k) => `${encodeURIComponent(k)}=eq.${encodeURIComponent(quoted(cell(r[k])))}`).join("&");
   const remove = async () => {
@@ -235,6 +238,18 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
     }
   };
 
+  const picked = () => [...sel].sort((a, b) => a - b).map((i) => rows![i]).filter(Boolean);
+  const copySelected = () => {
+    const p = picked();
+    void navigator.clipboard?.writeText(JSON.stringify(p, null, 2));
+    toast.ok(`Copied ${num(p.length)} ${p.length === 1 ? "row" : "rows"} as JSON`);
+  };
+  const exportSelected = () => {
+    const p = picked();
+    download(`${table.name}-selected.csv`, toCsv(table.columns.map((c) => c.name), p));
+    toast.ok(`Exported ${num(p.length)} ${p.length === 1 ? "row" : "rows"}`);
+  };
+
   /** Drag a header's right edge to size its column; double-click the edge to size it back. */
   const resize = (col: string, startX: number, startW: number) => {
     const move = (ev: MouseEvent) => setWidths({ ...widths, [col]: Math.min(WMAX, Math.max(WMIN, Math.round(startW + ev.clientX - startX))) });
@@ -260,6 +275,12 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
         <Icon name={ro ? "eye" : "table"} size={14} style={{ color: "var(--fg-lighter)" }} />
         <span className="t">{table.schema}.{table.name}</span>
         {ro && <Pill>view</Pill>}
+        <span className="dt-meta hide-sm">
+          <span><b className="num">{num(table.columns.length)}</b> {table.columns.length === 1 ? "column" : "columns"}</span>
+          {total !== null && !filters.length && <span><b className="num">{num(total)}</b> {total === 1 ? "row" : "rows"}</span>}
+          {table.fks.length > 0 && <span><b className="num">{num(table.fks.length)}</b> {table.fks.length === 1 ? "foreign key" : "foreign keys"}</span>}
+          {!ro && !table.pk.length && <span className="dt-bad">no primary key</span>}
+        </span>
         <div style={{ marginLeft: 12 }}>
           <Tabs small label="Table view" value={tab} onChange={setTab} tabs={[{ id: "data", label: "Data" }, { id: "definition", label: "Structure" }]} />
         </div>
@@ -472,13 +493,32 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
             )}
           </div>
           <div className="ed-foot">
-            <Btn small iconOnly icon="up" style={{ transform: "rotate(-90deg)" }} aria-label="Previous page" disabled={page === 0} onClick={() => setPage(page - 1)} />
+            <span className="dt-pager">
+              <Btn small iconOnly icon="left" aria-label="First page" disabled={page === 0} onClick={() => setPage(0)} />
+              <Btn small iconOnly icon="up" style={{ transform: "rotate(-90deg)" }} aria-label="Previous page" disabled={page === 0} onClick={() => setPage(page - 1)} />
+            </span>
             <span className="num">
               {rows ? `${num(from)}–${num(to)}` : "…"} of {total === null ? "…" : num(total)} {total === 1 ? "row" : "rows"}
+              {filters.length > 0 && <span className="muted"> matching</span>}
             </span>
-            <Btn small iconOnly icon="up" style={{ transform: "rotate(90deg)" }} aria-label="Next page" disabled={page >= last} onClick={() => setPage(page + 1)} />
+            <span className="dt-pager">
+              <Btn small iconOnly icon="up" style={{ transform: "rotate(90deg)" }} aria-label="Next page" disabled={page >= last} onClick={() => setPage(page + 1)} />
+              <Btn small iconOnly icon="right" aria-label="Last page" disabled={page >= last} onClick={() => setPage(last)} />
+            </span>
+            <span className="muted num hide-sm">page {num(page + 1)} of {num(last + 1)}</span>
+            <Select label="Rows a page" value={String(PAGE)} onChange={(v) => { setPageSize(Number(v)); setPage(0); }} options={SIZES.map((n) => ({ value: String(n), label: `${n} a page` }))} width={130} />
+            {order && <span className="muted hide-sm">sorted by <span className="mono">{order.col}</span> {order.asc ? "asc" : "desc"}</span>}
             <span className="sp" />
-            <span className="hide-sm">{ro ? "A view: read only" : table.pk.length ? "Double-click a cell to edit it · Enter saves, Esc cancels" : "No primary key: rows can't be edited here"}</span>
+            {sel.size > 0 ? (
+              <span className="dt-sel">
+                <b className="num">{num(sel.size)}</b> selected
+                <Btn small kind="ghost" icon="copy" onClick={copySelected}>Copy JSON</Btn>
+                <Btn small kind="ghost" icon="download" onClick={exportSelected}>CSV</Btn>
+                <Btn small kind="ghost" onClick={() => setSel(new Set())}>Clear</Btn>
+              </span>
+            ) : (
+              <span className="hide-sm">{ro ? "A view: read only" : table.pk.length ? "Double-click a cell to edit it · Enter saves, Esc cancels" : "No primary key: rows can't be edited here"}</span>
+            )}
           </div>
         </>
       )}

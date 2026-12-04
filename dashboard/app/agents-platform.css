@@ -1,0 +1,107 @@
+/* ---- agents platform: policies, tools, models, evals (prefix ap-) ---- */
+
+/* layout */
+.ap-stack{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
+.ap-tools{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-3) var(--space-5);border-bottom:1px solid var(--border)}
+.ap-tools .field{width:240px}
+.ap-tools .sp{flex:1}
+.ap-tools .sh-tabs{border-bottom:0}
+.ap-none{padding:var(--space-5);font-size:var(--text-sm);margin:0}
+.ap-foot{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-3) var(--space-5);border-top:1px solid var(--border);font-size:var(--text-xs);color:var(--fg-lighter)}
+.ap-foot .sp{flex:1}
+.ap-run{display:flex;align-items:center;gap:var(--space-2)}
+.ap-run .in{width:120px}
+
+/* tables */
+.ap-table th,.ap-table td{padding:0 var(--space-4)}
+.ap-table th:first-child,.ap-table td:first-child{padding-left:var(--space-5)}
+.ap-table th:last-child,.ap-table td:last-child{padding-right:var(--space-5)}
+.ap-table td{height:48px;font-size:var(--text-sm)}
+.ap-table td .t{max-width:46ch;font-size:var(--text-sm)}
+.ap-table td .sub{font-size:var(--text-2xs);color:var(--fg-muted);max-width:60ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ap-table td .sub.bad{color:var(--destructive)}
+.ap-table tbody tr:last-child td{border-bottom:0}
+.ap-table .ap-id{display:inline-flex;align-items:center;gap:var(--space-1)}
+.ap-table .ap-id .btn{opacity:0;transition:opacity var(--dur-fast) var(--ease)}
+.ap-table tr:hover .ap-id .btn,.ap-table .ap-id .btn:focus-visible{opacity:1}
+.ap-table td.ap-w{width:1%;white-space:nowrap}
+.ap-table td.ap-pick{width:36px}
+.ap-group td{height:34px;background:var(--bg-surface-100);font-size:var(--text-xs);color:var(--fg-lighter);font-weight:500;cursor:default}
+.ap-group td b{font-weight:600;margin-right:var(--space-2)}
+.ap-group.bad td b{color:var(--destructive)}
+.ap-group.ok td b{color:var(--success)}
+.ap-group.warn td b{color:var(--warning)}
+.rows tr.ap-group:hover td{background:var(--bg-surface-100)}
+.ap-sort{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:3px;color:inherit;font:inherit}
+.ap-sort:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:var(--radius-sm)}
+.ap-sort.on{color:var(--fg)}
+.ap-sort-i{display:inline-block;width:1ch;font-size:var(--text-2xs)}
+.ap-delta{font-size:var(--text-2xs);margin-left:var(--space-1)}
+.ap-delta.up{color:var(--destructive)}
+.ap-delta.down{color:var(--success)}
+
+/* pass bar: one run's cases */
+.ap-pass{display:inline-flex;width:84px;height:6px;border-radius:var(--radius-full);overflow:hidden;background:var(--bg-surface-300);vertical-align:middle;gap:1px}
+.ap-pass i{display:block;height:100%}
+.ap-pass .ok{background:var(--success)}
+.ap-pass .bad{background:var(--destructive)}
+.ap-pass .skip{background:var(--fg-muted)}
+.ap-pass .rest{background:var(--bg-surface-300)}
+.ap-passn{display:inline-flex;align-items:center;gap:var(--space-2)}
+
+/* history: a suite's last runs, oldest first */
+.ap-hist{display:inline-flex;align-items:flex-end;gap:2px;height:18px;vertical-align:middle}
+.ap-hist i{width:5px;border-radius:1px;background:var(--fg-muted)}
+.ap-hist i.ok{background:var(--success)}
+.ap-hist i.bad{background:var(--destructive)}
+.ap-hist i.live{background:var(--info)}
+
+/* progress of a live run */
+.ap-prog{height:4px;border-radius:var(--radius-full);background:var(--bg-surface-300);overflow:hidden}
+.ap-prog i{display:block;height:100%;background:var(--brand-fill);transition:width var(--dur-slow) var(--ease)}
+
+/* bars with formatted values */
+.ap-bars{list-style:none;margin:0;padding:var(--space-2) 0;flex:1}
+.ap-bars a,.ap-bars button,.ap-bars div{display:grid;grid-template-columns:var(--aplw,12ch) 1fr auto;align-items:center;gap:var(--space-3);width:100%;height:40px;padding:0 var(--space-5);font-size:var(--text-sm);color:var(--fg-light);text-align:left;background:none;border:0;font-family:inherit}
+.ap-bars button{cursor:pointer}
+.ap-bars a:hover,.ap-bars button:hover{background:var(--bg-hover);color:var(--fg)}
+.ap-bars button:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.ap-bars b{text-align:right;font-weight:500;color:var(--fg);min-width:6ch}
+.ap-bl{min-width:0}
+
+/* policies */
+.ap-chips{display:flex;flex-wrap:wrap;gap:var(--space-1)}
+.ap-chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 7px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-surface-100);font:400 var(--text-2xs)/1 var(--font-mono);color:var(--fg-light);max-width:34ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ap-chip b{font-weight:500;color:var(--fg)}
+.ap-rules{display:flex;flex-direction:column;margin:0;padding:var(--space-2) 0}
+.ap-rules div{display:grid;grid-template-columns:13ch 1fr;gap:var(--space-3);padding:var(--space-2) var(--space-5);font-size:var(--text-sm);border-bottom:1px solid var(--border)}
+.ap-rules div:last-child{border-bottom:0}
+.ap-rules dt{font:400 var(--text-xs)/1.6 var(--font-mono);color:var(--fg)}
+.ap-rules dd{margin:0;color:var(--fg-light)}
+.ap-check{display:flex;flex-direction:column;gap:var(--space-3)}
+.ap-check .gap2{flex-wrap:nowrap}
+.ap-verdict{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-3) var(--space-4);border-radius:var(--radius-md);border:1px solid var(--border);font-size:var(--text-sm)}
+.ap-verdict.ok{border-color:var(--success-border);background:var(--success-soft)}
+.ap-verdict.warn{border-color:var(--warning-border);background:var(--warning-soft)}
+.ap-verdict b{font-weight:500}
+.ap-verdict ul{margin:0;padding-left:18px;color:var(--fg-light)}
+
+/* tools: servers */
+.ap-srv td .mono{font-size:var(--text-xs)}
+.ap-srv .ap-url{display:inline-flex;align-items:center;gap:var(--space-1);max-width:40ch}
+.ap-srv .ap-url span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ap-grants{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:var(--space-1) var(--space-4)}
+
+/* models */
+.ap-conn li{grid-template-columns:auto 1fr auto}
+
+/* evals: compare and results */
+.ap-fails{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:var(--space-2)}
+.ap-fails li{font:400 var(--text-xs)/1.5 var(--font-mono);white-space:pre-wrap;color:var(--fg-light)}
+.ap-vs{display:inline-flex;align-items:center;gap:var(--space-2)}
+.ap-vs .muted{font-size:var(--text-xs)}
+
+@media (max-width:720px){
+  .ap-tools .field{width:100%}
+  .ap-table td .t{max-width:28ch}
+}

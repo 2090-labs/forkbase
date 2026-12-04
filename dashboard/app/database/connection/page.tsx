@@ -1,9 +1,13 @@
 "use client";
 
+import "../../data.css";
+import Link from "next/link";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu } from "@/components/menus";
-import { Callout, Copy, Failed, Kv, LoadingRows, PageHead, Pill, Secret } from "@/components/ui";
-import { useApi } from "@/lib/hooks";
+import { Btn, Callout, Failed, LoadingRows, Pill, Secret, Tabs, useToast } from "@/components/ui";
+import { Card, ConsoleHead, Fact, Health, KeyList } from "@/components/console";
+import { useApi, useStored } from "@/lib/hooks";
+import { num } from "@/lib/format";
 
 type Conn = {
   mode: "postgres" | "chronos";
@@ -28,55 +32,107 @@ type Conn = {
 export default function Connection() {
   const { project } = useProject();
   const { admin } = useCan();
+  const toast = useToast();
   const c = useApi<Conn>("/platform/v1/connection");
   const d = c.data?.database;
+  const [snip, setSnip] = useStored<"psql" | "env">("fb.conn.snip", "psql");
+  const copy = (v: string, what: string) => (
+    <Btn
+      kind="ghost"
+      iconOnly
+      small
+      icon="copy"
+      aria-label={`Copy the ${what}`}
+      onClick={() => {
+        void navigator.clipboard?.writeText(v);
+        toast.ok(`Copied the ${what}`);
+      }}
+    />
+  );
+  const secretName = c.data?.mode === "chronos" ? "ENGINE_TOKEN" : "PASSWORD";
+  const snippet = !c.data || !d ? "" : snip === "psql" ? `psql "${d.url}"` : [`DATABASE_URL="${d.url}"`, `FORKBASE_URL="${c.data.api}"`, `FORKBASE_ANON_KEY="${project.keys.anon}"`].join("\n");
   return (
     <Frame section="database" menuTitle="Database" menu={<DatabaseMenu />}>
-      <PageHead title="Connection" sub="Where apps reach this project: over HTTP, or straight to the database. Passwords are never shown here; it says where they are." />
+      <ConsoleHead
+        title="Connection"
+        facts={
+          <>
+            <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
+            {c.data && <Fact label="Mode">{c.data.mode}</Fact>}
+            {d && <Fact label="Pooler">{d.pooler ? "yes" : "no"}</Fact>}
+            {d && <Fact label="Own pool">{num(d.pool_size)}</Fact>}
+            {d?.sslmode && <Fact label="SSL">{d.sslmode}</Fact>}
+          </>
+        }
+      />
       <Failed error={c.error} what="the connection" />
       {!c.data || !d ? (
-        <div className="card"><table><LoadingRows cols={2} /></table></div>
+        !c.error && <div className="card"><table><LoadingRows cols={2} /></table></div>
       ) : (
         <>
-          <section className="stack">
-            <div className="sec-head"><h2 className="sec">Database</h2><Pill>{c.data.mode} mode</Pill>{d.pooler && <Pill tone="brand">pooler</Pill>}</div>
-            <div className="panel">
-              <span className="label">Connection string</span>
-              <div className="gap2">
-                <code className="inline mono" style={{ flex: 1, overflowWrap: "anywhere" }}>{d.url}</code>
-                <Copy text={d.url} label="the connection string" />
+          <div className="ov-grid">
+            <Card title="Database" actions={<>{d.pooler && <Pill tone="brand">pooler</Pill>}<Pill>{c.data.mode} mode</Pill></>}>
+              <div className="dt-url">
+                <code>{d.url}</code>
+                {copy(d.url, "connection string")}
               </div>
-              <small className="muted">Replace <b className="mono">{c.data.mode === "chronos" ? "ENGINE_TOKEN" : "PASSWORD"}</b> with {d.password}.</small>
+              <span className="dt-note">Replace <b className="mono">{secretName}</b> with {d.password}. Passwords are never shown here.</span>
+              <div className="dt-keys">
+                <KeyList
+                  rows={[
+                    { k: "Host", v: d.host, action: copy(d.host, "host") },
+                    { k: "Port", v: String(d.port), action: copy(String(d.port), "port") },
+                    { k: "Database", v: d.database, action: copy(d.database, "database name") },
+                    { k: "User", v: d.user, action: copy(d.user, "user") },
+                    ...(d.sslmode ? [{ k: "SSL", v: `sslmode=${d.sslmode}` }] : []),
+                    { k: "Forkbase's pool", v: `${num(d.pool_size)} connections`, plain: true },
+                  ]}
+                />
+              </div>
+              {c.data.mode === "chronos" ? (
+                <Callout tone="info" title="Agents get their own URL">{d.worlds}. Its rows are a fork of main; a merge policy decides what reaches main.</Callout>
+              ) : d.pooler ? (
+                <Callout tone="info" title="This URL goes through a pooler">Session features (LISTEN, prepared statements across transactions) may not work through a transaction pooler: realtime needs a direct connection for LISTEN.</Callout>
+              ) : null}
+            </Card>
+            <div className="dt-side">
+              <Card title="HTTP" flush>
+                <div className="dt-keys">
+                  <KeyList
+                    rows={[
+                      { k: "Project URL", v: c.data.api, action: copy(c.data.api, "project URL") },
+                      { k: "REST", v: c.data.rest, action: copy(c.data.rest, "REST URL") },
+                      { k: "Realtime", v: c.data.realtime, action: copy(c.data.realtime, "realtime URL") },
+                      { k: "MCP", v: c.data.mcp, action: copy(c.data.mcp, "MCP URL") },
+                    ]}
+                  />
+                </div>
+              </Card>
+              <Card title="Keys" flush actions={<Link className="btn btn-sm" href="/settings/">Settings</Link>}>
+                <div className="dt-keys">
+                  <KeyList
+                    rows={[
+                      { k: "Anon key", v: <Secret value={project.keys.anon} label="the anon key" />, plain: true },
+                      { k: "Service role", v: admin && project.keys.service_role ? <Secret value={project.keys.service_role} label="the service_role key" /> : <span className="muted">Admins only</span>, plain: true },
+                    ]}
+                  />
+                </div>
+              </Card>
             </div>
-            <Kv
-              rows={[
-                ["Host", <span key="h" className="mono">{d.host}</span>],
-                ["Port", <span key="p" className="mono">{d.port}</span>],
-                ["Database", <span key="d" className="mono">{d.database}</span>],
-                ["User", <span key="u" className="mono">{d.user}</span>],
-                ...(d.sslmode ? [["SSL", <span key="s" className="mono">sslmode={d.sslmode}</span>] as [string, React.ReactNode]] : []),
-                ["Forkbase's own pool", <span key="pool" className="num">{d.pool_size} connections</span>],
-              ]}
-            />
-            {c.data.mode === "chronos" ? (
-              <Callout tone="info" title="Agents get their own URL">{d.worlds}. Its rows are a fork of main; a merge policy decides what reaches main.</Callout>
-            ) : d.pooler ? (
-              <Callout tone="info" title="This URL goes through a pooler">Session features (LISTEN, prepared statements across transactions) may not work through a transaction pooler: realtime needs a direct connection for LISTEN.</Callout>
-            ) : null}
-          </section>
-          <section className="stack">
-            <h2 className="sec">HTTP</h2>
-            <Kv
-              rows={[
-                ["Project URL", <Copy key="a" text={c.data.api} label="the project URL" show={c.data.api} />],
-                ["REST", <Copy key="r" text={c.data.rest} label="the REST URL" show={c.data.rest} />],
-                ["Realtime", <Copy key="w" text={c.data.realtime} label="the realtime URL" show={c.data.realtime} />],
-                ["MCP", <Copy key="m" text={c.data.mcp} label="the MCP URL" show={c.data.mcp} />],
-                ["Anon key", <Secret key="k" value={project.keys.anon} label="the anon key" />],
-                ["Service role key", admin && project.keys.service_role ? <Secret key="s" value={project.keys.service_role} label="the service_role key" /> : <span key="s" className="muted">Admins only</span>],
-              ]}
-            />
-          </section>
+          </div>
+          <Card
+            title="Connect"
+            className="dt-snip"
+            actions={
+              <>
+                <Tabs small label="Snippet" value={snip} onChange={setSnip} tabs={[{ id: "psql", label: "psql" }, { id: "env", label: ".env" }]} />
+                {copy(snippet, snip === "psql" ? "psql command" : ".env lines")}
+              </>
+            }
+          >
+            <pre className="code" tabIndex={0}>{snippet}</pre>
+            <span className="dt-note">Replace <b className="mono">{secretName}</b> before running it.</span>
+          </Card>
         </>
       )}
     </Frame>

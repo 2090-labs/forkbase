@@ -1,9 +1,11 @@
 "use client";
 
+import "../../platform-a.css";
 import { useEffect, useMemo, useState } from "react";
 import { Frame } from "@/components/shell";
 import { AuthMenu } from "@/components/menus";
-import { Btn, Callout, Copy, Failed, LoadingRows, PageHead, Pill, Select, Tabs, Toggle, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Copy, Failed, Pill, Select, Tabs, Toggle, useConfirm, useToast } from "@/components/ui";
+import { Card, ConsoleHead, Fact, Health } from "@/components/console";
 import { api, AuthSettings, Setting } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 
@@ -33,9 +35,6 @@ export default function AuthSettingsPage() {
   const toast = useToast();
   const confirm = useConfirm();
   const data = res.data;
-  useEffect(() => {
-    document.title = `${TITLES[tab]?.[0] ?? "Auth settings"} · Forkbase`;
-  }, [tab]);
   const changes = Object.keys(draft).length;
   // leaving with unsaved changes asks first
   useEffect(() => {
@@ -76,19 +75,36 @@ export default function AuthSettingsPage() {
 
   return (
     <Frame section="auth" menuTitle="Authentication" menu={<AuthMenu />}>
-      <PageHead title={TITLES[tab]?.[0] ?? "Auth settings"} sub={TITLES[tab]?.[1]} />
+      <ConsoleHead
+        title={TITLES[tab]?.[0] ?? "Auth settings"}
+        facts={
+          data ? (
+            <>
+              <Fact label="Sign-ups" tone={value("signups") ? undefined : "warn"}>{value("signups") ? "open" : "closed"}</Fact>
+              <Health ok={data.email_on} label="Email" detail={String(value("email.mode") ?? "")} />
+              <Health ok={data.google_on ? true : null} label="Google" />
+              <Health ok={data.github_on ? true : null} label="GitHub" />
+              <Fact label="Session">{ttlLabel(Number(value("access_ttl_s") ?? 3600))}</Fact>
+              {changes > 0 && <Fact label="Unsaved" tone="warn">{changes}</Fact>}
+            </>
+          ) : undefined
+        }
+      />
+      <p className="pa-lede">{TITLES[tab]?.[1]}</p>
       <Failed error={res.error} what="the auth settings" />
       {err && <Callout tone="bad" title="Not saved">{err}</Callout>}
       {!data ? (
-        <div className="card"><table><LoadingRows cols={2} rows={4} /></table></div>
+        !res.error && (
+          <div className="card" aria-busy="true"><div className="ov-card-b"><div className="ov-skel" style={{ height: 220 }} /></div></div>
+        )
       ) : (
-        <div className="card">
+        <div className="pa-sections">
           {tab === "methods" && <Methods {...p} data={data} />}
           {tab === "urls" && <Urls {...p} data={data} />}
           {tab === "providers" && <Providers {...p} data={data} />}
           {tab === "email" && <Email {...p} data={data} dirty={changes > 0} />}
           {tab === "templates" && <Templates {...p} />}
-          <div className="set-bar">
+          <div className={`card pa-savebar${changes ? " dirty" : ""}`} role="region" aria-label="Save changes">
             <span className="muted">
               {changes ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : "Settings set here win over forkbase.toml, and take effect without a restart."}
             </span>
@@ -119,14 +135,16 @@ function Source({ name, st, set, draft }: P & { name: string }) {
   );
 }
 
+const ttlLabel = (s: number) => (s < 3600 ? `${s / 60} minutes` : s === 3600 ? "1 hour" : s < 86400 ? `${s / 3600} hours` : s === 86400 ? "1 day" : `${Math.round(s / 3600)} hours`);
+
 function Row({ title, desc, children }: { title: string; desc?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div className="set-row">
+    <div className="set-row pa-row">
       <div>
         <b>{title}</b>
         {desc && <p>{desc}</p>}
       </div>
-      <div className="stack" style={{ gap: 6 }}>{children}</div>
+      <div className="pa-ctl">{children}</div>
     </div>
   );
 }
@@ -201,24 +219,28 @@ function Methods(p: P & { data: AuthSettings }) {
   const noMail = !p.data.email_on;
   return (
     <>
-      <Bool {...p} name="signups" title="Sign-ups" label="New people may sign up" desc="Off: only people you make or invite under Users can sign in." />
-      <Bool {...p} name="passwords" title="Email and password" label="Sign in with a password" />
-      <Bool {...p} name="magic_links" title="Email links and codes" label="Email a sign-in link and a six-digit code" desc={noMail ? "Email is off on this server, so none go out: set it up under Email." : undefined} />
-      <Bool {...p} name="require_verified" title="Verified addresses" label="A password sign-in waits until the address is verified" desc={noMail ? "Needs email, which is off." : undefined} />
-      <Row title="Session length" desc="How long an access token lives before the app refreshes it. Shorter ends a removed person's access sooner.">
-        <div style={{ width: 240 }}>
-          <Select
-            label="Session length"
-            value={String(ttl)}
-            onChange={(v) => p.set("access_ttl_s", Number(v))}
-            options={[300, 900, 1800, 3600, 7200, 21600, 43200, 86400, ...([300, 900, 1800, 3600, 7200, 21600, 43200, 86400].includes(ttl) ? [] : [ttl])].map((s) => ({
-              value: String(s),
-              label: s < 3600 ? `${s / 60} minutes` : s === 3600 ? "1 hour" : s < 86400 ? `${s / 3600} hours` : s === 86400 ? "1 day" : `${Math.round(s / 3600)} hours`,
-            }))}
-          />
-        </div>
-        <Source {...p} name="access_ttl_s" />
-      </Row>
+      <Card title="Sign-in" flush>
+        <Bool {...p} name="signups" title="Sign-ups" label="New people may sign up" desc="Off: only people you make or invite under Users can sign in." />
+        <Bool {...p} name="passwords" title="Email and password" label="Sign in with a password" />
+        <Bool {...p} name="magic_links" title="Email links and codes" label="Email a sign-in link and a six-digit code" desc={noMail ? "Email is off on this server, so none go out: set it up under Email." : undefined} />
+        <Bool {...p} name="require_verified" title="Verified addresses" label="A password sign-in waits until the address is verified" desc={noMail ? "Needs email, which is off." : undefined} />
+      </Card>
+      <Card title="Sessions" flush>
+        <Row title="Session length" desc="How long an access token lives before the app refreshes it. Shorter ends a removed person's access sooner.">
+          <div style={{ width: 240 }}>
+            <Select
+              label="Session length"
+              value={String(ttl)}
+              onChange={(v) => p.set("access_ttl_s", Number(v))}
+              options={[300, 900, 1800, 3600, 7200, 21600, 43200, 86400, ...([300, 900, 1800, 3600, 7200, 21600, 43200, 86400].includes(ttl) ? [] : [ttl])].map((s) => ({
+                value: String(s),
+                label: ttlLabel(s),
+              }))}
+            />
+          </div>
+          <Source {...p} name="access_ttl_s" />
+        </Row>
+      </Card>
     </>
   );
 }
@@ -226,12 +248,18 @@ function Methods(p: P & { data: AuthSettings }) {
 function Urls(p: P & { data: AuthSettings }) {
   return (
     <>
-      <Text {...p} name="site_url" title="Site URL" mono placeholder="https://app.example.com" desc="Your app's address: where people land after an emailed link when the app names no other. Always allowed." />
-      <List {...p} name="redirect_urls" title="Redirect URLs" placeholder="https://app.example.com/welcome" desc="Other places redirect_to may send people. A URL allows itself and the paths under it." />
-      <List {...p} name="origins" title="Allowed origins" placeholder="https://admin.example.com" desc="Sites whose pages may call /auth/v1 from the browser (CORS). The site URL's and redirect URLs' origins are in already." />
-      <Row title="This server" desc="Tokens name it as their issuer and emailed links point at it. Set in forkbase.toml (auth.external_url), since changing it signs everyone out.">
-        <div className="gap2"><code className="inline">{p.data.external_url}</code><Copy text={p.data.external_url} label="Copy the server's URL" /></div>
-      </Row>
+      <Card title="Where people return" flush>
+        <Text {...p} name="site_url" title="Site URL" mono placeholder="https://app.example.com" desc="Your app's address: where people land after an emailed link when the app names no other. Always allowed." />
+        <List {...p} name="redirect_urls" title="Redirect URLs" placeholder="https://app.example.com/welcome" desc="Other places redirect_to may send people. A URL allows itself and the paths under it." />
+      </Card>
+      <Card title="Browser access" flush>
+        <List {...p} name="origins" title="Allowed origins" placeholder="https://admin.example.com" desc="Sites whose pages may call /auth/v1 from the browser (CORS). The site URL's and redirect URLs' origins are in already." />
+      </Card>
+      <Card title="This server" flush>
+        <Row title="Issuer URL" desc="Tokens name it as their issuer and emailed links point at it. Set in forkbase.toml (auth.external_url), since changing it signs everyone out.">
+          <div className="gap2"><code className="inline">{p.data.external_url}</code><Copy text={p.data.external_url} label="Copy the server's URL" /></div>
+        </Row>
+      </Card>
     </>
   );
 }
@@ -240,18 +268,13 @@ function Providers(p: P & { data: AuthSettings }) {
   const one = (id: "google" | "github", name: string, where: React.ReactNode) => {
     const on = id === "google" ? p.data.google_on : p.data.github_on;
     return (
-      <div key={id} style={{ borderBottom: "1px solid var(--border)" }}>
-        <div className="card-head" style={{ borderBottom: 0 }}>
-          <h2>{name}</h2>
-          {on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}
-          <span className="muted">On once it has a client id and a secret.</span>
-        </div>
+      <Card key={id} title={name} flush actions={<>{!on && <span className="muted pa-hint">On once it has a client id and a secret</span>}{on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}</>}>
         <Row title="Callback URL" desc={where}>
           <div className="gap2" style={{ flexWrap: "nowrap" }}><code className="inline ellipsis">{p.data.callbacks[id]}</code><Copy text={p.data.callbacks[id]} label={`Copy the ${name} callback URL`} /></div>
         </Row>
         <Text {...p} name={`${id}.client_id`} title="Client id" mono />
         <Secret {...p} name={`${id}.client_secret`} title="Client secret" />
-      </div>
+      </Card>
     );
   };
   return (
@@ -286,42 +309,46 @@ function Email(p: P & { data: AuthSettings; dirty: boolean }) {
   ];
   return (
     <>
-      <Row title="Delivery" desc={mode === "log" ? "Emails, links included, go to the log only: fine on your machine, not for real people." : undefined}>
-        <div style={{ maxWidth: 360 }}><Select label="Delivery" value={mode} onChange={(v) => p.set("email.mode", v)} options={modes} /></div>
-        <Source {...p} name="email.mode" />
-      </Row>
-      {mode === "smtp" && (
-        <>
-          <Text {...p} name="email.from" title="From" placeholder="Acme <no-reply@acme.com>" desc="The sender people see. Your mail server must be allowed to send as it." />
-          <Text {...p} name="email.smtp_host" title="SMTP host" mono placeholder="smtp.postmarkapp.com" />
-          <Row title="Port and security">
-            <div className="gap2" style={{ flexWrap: "nowrap" }}>
-              <input className="in mono" style={{ width: 110 }} inputMode="numeric" aria-label="SMTP port" value={p.value("email.smtp_port") ?? ""} onChange={(e) => p.set("email.smtp_port", Number(e.target.value.replace(/\D/g, "")) || 0)} />
-              <div style={{ flex: 1 }}>
-                <Select
-                  label="SMTP security"
-                  value={p.value("email.smtp_tls") ?? "starttls"}
-                  onChange={(v) => p.set("email.smtp_tls", v)}
-                  options={[
-                    { value: "starttls", label: "STARTTLS · usually port 587" },
-                    { value: "tls", label: "TLS · usually port 465" },
-                    { value: "none", label: "None · local relays only" },
-                  ]}
-                />
+      <Card title="Delivery" flush actions={p.data.email_on ? <Pill tone="ok-p">on</Pill> : <Pill tone="warn-p">off</Pill>}>
+        <Row title="Send through" desc={mode === "log" ? "Emails, links included, go to the log only: fine on your machine, not for real people." : undefined}>
+          <div style={{ maxWidth: 360 }}><Select label="Delivery" value={mode} onChange={(v) => p.set("email.mode", v)} options={modes} /></div>
+          <Source {...p} name="email.mode" />
+        </Row>
+        {mode === "smtp" && (
+          <>
+            <Text {...p} name="email.from" title="From" placeholder="Acme <no-reply@acme.com>" desc="The sender people see. Your mail server must be allowed to send as it." />
+            <Text {...p} name="email.smtp_host" title="SMTP host" mono placeholder="smtp.postmarkapp.com" />
+            <Row title="Port and security">
+              <div className="gap2" style={{ flexWrap: "nowrap" }}>
+                <input className="in mono" style={{ width: 110 }} inputMode="numeric" aria-label="SMTP port" value={p.value("email.smtp_port") ?? ""} onChange={(e) => p.set("email.smtp_port", Number(e.target.value.replace(/\D/g, "")) || 0)} />
+                <div style={{ flex: 1 }}>
+                  <Select
+                    label="SMTP security"
+                    value={p.value("email.smtp_tls") ?? "starttls"}
+                    onChange={(v) => p.set("email.smtp_tls", v)}
+                    options={[
+                      { value: "starttls", label: "STARTTLS · usually port 587" },
+                      { value: "tls", label: "TLS · usually port 465" },
+                      { value: "none", label: "None · local relays only" },
+                    ]}
+                  />
+                </div>
               </div>
-            </div>
-            <Source {...p} name="email.smtp_port" />
-          </Row>
-          <Text {...p} name="email.smtp_user" title="Username" mono />
-          <Secret {...p} name="email.smtp_password" title="Password" />
-        </>
-      )}
-      <Row title="Send a test" desc={p.dirty ? "Save first: the test uses the settings in force." : "With the settings in force. A failure says what the mail server answered."}>
-        <form className="gap2" style={{ flexWrap: "nowrap" }} onSubmit={(e) => { e.preventDefault(); void test(); }}>
-          <input className="in" type="email" aria-label="Send a test to" value={to} onChange={(e) => setTo(e.target.value)} placeholder="you@example.com" />
-          <Btn type="submit" disabled={!to.includes("@") || sending || p.dirty || mode === "off"}>{sending ? "Sending…" : "Send"}</Btn>
-        </form>
-      </Row>
+              <Source {...p} name="email.smtp_port" />
+            </Row>
+            <Text {...p} name="email.smtp_user" title="Username" mono />
+            <Secret {...p} name="email.smtp_password" title="Password" />
+          </>
+        )}
+      </Card>
+      <Card title="Test" flush>
+        <Row title="Send a test" desc={p.dirty ? "Save first: the test uses the settings in force." : "With the settings in force. A failure says what the mail server answered."}>
+          <form className="gap2" style={{ flexWrap: "nowrap" }} onSubmit={(e) => { e.preventDefault(); void test(); }}>
+            <input className="in" type="email" aria-label="Send a test to" value={to} onChange={(e) => setTo(e.target.value)} placeholder="you@example.com" />
+            <Btn type="submit" disabled={!to.includes("@") || sending || p.dirty || mode === "off"}>{sending ? "Sending…" : "Send"}</Btn>
+          </form>
+        </Row>
+      </Card>
     </>
   );
 }
@@ -331,10 +358,7 @@ function Templates(p: P) {
   const f = (part: string) => `templates.${kind}.${part}`;
   const words = useMemo(() => ({ subject: p.value(f("subject")) ?? "", body: p.value(f("body")) ?? "", button: p.value(f("button")) ?? "" }), [p, kind]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <>
-      <div className="card-head">
-        <Tabs small label="Email" value={kind} onChange={setKind} tabs={KINDS.map((k) => ({ id: k.id, label: k.label }))} />
-      </div>
+    <Card title="Template" flush actions={<Tabs small label="Email" value={kind} onChange={setKind} tabs={KINDS.map((k) => ({ id: k.id, label: k.label }))} />}>
       <Text {...p} name={f("subject")} title="Subject" />
       <Text {...p} name={f("body")} title="Text" area desc="Plain text, above the button." />
       <Text {...p} name={f("button")} title="Button" />
@@ -347,6 +371,6 @@ function Templates(p: P) {
           {kind === "magic" && <p style={{ margin: "12px 0 0" }}>Or enter this code: <b>123456</b></p>}
         </div>
       </Row>
-    </>
+    </Card>
   );
 }

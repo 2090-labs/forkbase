@@ -1,11 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "../data.css";
+import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, MenuSec, useProject } from "@/components/shell";
-import { Btn, Icon, Tabs, useConfirm, useToast } from "@/components/ui";
-import { api, ApiError, SqlResult } from "@/lib/api";
-import { useQuery, useStored } from "@/lib/hooks";
-import { highlight, num } from "@/lib/format";
+import { Btn, Icon, Menu, Tabs, useConfirm, useToast } from "@/components/ui";
+import { download } from "@/components/grid";
+import { api, ApiError, SqlResult, Table } from "@/lib/api";
+import { useApi, useQuery, useStored } from "@/lib/hooks";
+import { ago, highlight, ident, num } from "@/lib/format";
+
+/** One run, kept in this browser: what ran, when, how long, and what it gave. */
+type Hist = { sql: string; at: number; ms: number | null; ok: boolean; rows: number | null };
+const HIST_MAX = 30;
 
 type Snippet = { id: string; name: string; sql: string };
 
@@ -55,6 +61,10 @@ export default function Sql() {
   const [ran, setRan] = useState<Ran | null>(null);
   const [busy, setBusy] = useState(false);
   const [which, setWhich] = useState(0);
+  const [hist, setHist] = useStored<Hist[]>("fb.sql.history", []);
+  const [sel, setSel] = useState("");
+  const [schemaOpen, setSchemaOpen] = useStored<boolean>("fb.sql.schema", true);
+  const ta = useRef<HTMLTextAreaElement>(null);
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -91,17 +101,29 @@ export default function Sql() {
       if (!body) return;
       setBusy(true);
       setWhich(0);
+      const keep = (h: Hist) => {
+        let prev: Hist[] = [];
+        try {
+          prev = JSON.parse(localStorage.getItem("fb.sql.history") || "[]");
+        } catch {}
+        setHist([h, ...prev.filter((x) => x.sql !== h.sql)].slice(0, HIST_MAX));
+      };
       try {
         const r = await api<{ results: SqlResult[]; ms: number }>("/platform/v1/sql", { method: "POST", body: { query: body } });
         setRan(r);
         setWhich(Math.max(0, r.results.length - 1));
+        const lastR = r.results[r.results.length - 1];
+        keep({ sql: body, at: Date.now(), ms: r.ms, ok: true, rows: lastR ? (lastR.columns.length ? lastR.row_count : lastR.count) : null });
       } catch (e) {
         const err = e as ApiError;
-        setRan(err.body && typeof err.body === "object" ? err.body : { error: "request", message: err.message });
+        const b = err.body && typeof err.body === "object" ? err.body : { error: "request", message: err.message };
+        setRan(b);
+        keep({ sql: body, at: Date.now(), ms: typeof b.ms === "number" ? b.ms : null, ok: false, rows: null });
       } finally {
         setBusy(false);
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [text],
   );
 
@@ -117,6 +139,18 @@ export default function Sql() {
     setCur(s.id);
     setQ({ s: s.id, new: null, q: null }, false);
     toast.ok("Saved to this browser");
+  };
+
+  /** Text in at the cursor (over a selection), the cursor after it. */
+  const insert = (v: string) => {
+    const t = ta.current;
+    if (!t) return setText(text + v);
+    const [a, b] = [t.selectionStart, t.selectionEnd];
+    setText(text.slice(0, a) + v + text.slice(b));
+    requestAnimationFrame(() => {
+      t.focus();
+      t.setSelectionRange(a + v.length, a + v.length);
+    });
   };
 
   const menu = (
@@ -169,6 +203,42 @@ export default function Sql() {
           </a>
         ))}
       </MenuSec>
+      <MenuSec label={`History · ${hist.length}`}>
+        {!hist.length && <div className="menu-empty">Queries you run show here, newest first.</div>}
+        {hist.slice(0, 12).map((h) => (
+          <a
+            key={`${h.at}${h.sql.length}`}
+            href="#"
+            className="dt-hist"
+            title={h.sql}
+            onClick={(e) => {
+              e.preventDefault();
+              setCur(null);
+              setText(h.sql);
+              setQ({ s: null, new: null, q: null }, false);
+            }}
+          >
+            <span className="tx">{h.sql.replace(/\s+/g, " ").slice(0, 60)}</span>
+            <small>
+              <span className={h.ok ? undefined : "bad"}>{h.ok ? (h.rows !== null ? `${num(h.rows)} rows` : "ok") : "error"}</span>
+              {h.ms !== null && <span className="num">{h.ms} ms</span>}
+              <span>{ago(h.at)}</span>
+            </small>
+          </a>
+        ))}
+        {hist.length > 0 && (
+          <a
+            href="#"
+            onClick={(e) => {
+              e.preventDefault();
+              setHist([]);
+            }}
+          >
+            <Icon name="trash" size={14} style={{ color: "var(--fg-lighter)" }} />
+            <span className="tx">Clear history</span>
+          </a>
+        )}
+      </MenuSec>
     </>
   );
 
@@ -195,6 +265,10 @@ export default function Sql() {
             on <span className="mono">main</span> as the database owner
           </span>
           <span className="sp" />
+          <span className="dt-meta hide-sm" aria-live="polite">
+            {sel ? <span><b className="num">{num(sel.length)}</b> chars selected</span> : <span><b className="num">{num(text.split("\n").length)}</b> lines</span>}
+          </span>
+          <Btn kind="ghost" iconOnly icon="table" aria-label={schemaOpen ? "Hide the schema" : "Show the schema"} aria-pressed={schemaOpen} onClick={() => setSchemaOpen(!schemaOpen)} />
           {snip && (
             <Btn
               kind="ghost"
@@ -212,21 +286,24 @@ export default function Sql() {
           <Btn onClick={save}>
             Save <kbd>⌘S</kbd>
           </Btn>
-          <Btn kind="primary" icon="play" disabled={busy} onClick={() => void run()}>
-            {busy ? "Running…" : "Run"} <kbd style={{ color: "inherit", borderColor: "color-mix(in oklab, currentColor 35%, transparent)" }}>⌘↵</kbd>
+          <Btn kind="primary" icon="play" disabled={busy} onClick={() => void run(sel.trim() ? sel : undefined)}>
+            {busy ? "Running…" : sel.trim() ? "Run selection" : "Run"} <kbd style={{ color: "inherit", borderColor: "color-mix(in oklab, currentColor 35%, transparent)" }}>⌘↵</kbd>
           </Btn>
         </div>
-        <div className="sqled">
-          <Code value={text} onChange={setText} onRun={() => void run()} onSave={save} errLine={errLine} />
-          <Results ran={ran} which={which} setWhich={setWhich} busy={busy} />
+        <div className={`dt-sql ${schemaOpen ? "with-schema" : ""}`}>
+          <div className="sqled">
+            <Code value={text} onChange={setText} onRun={(part) => void run(part)} onSave={save} errLine={errLine} taRef={ta} onSel={setSel} />
+            <Results ran={ran} which={which} setWhich={setWhich} busy={busy} />
+          </div>
+          {schemaOpen && <SchemaPanel onInsert={insert} onClose={() => setSchemaOpen(false)} />}
         </div>
       </div>
     </Frame>
   );
 }
 
-function Code({ value, onChange, onRun, onSave, errLine }: { value: string; onChange: (v: string) => void; onRun: () => void; onSave: () => void; errLine: number | null }) {
-  const ta = useRef<HTMLTextAreaElement>(null);
+function Code({ value, onChange, onRun, onSave, errLine, taRef, onSel }: { value: string; onChange: (v: string) => void; onRun: (part?: string) => void; onSave: () => void; errLine: number | null; taRef: RefObject<HTMLTextAreaElement | null>; onSel: (s: string) => void }) {
+  const ta = taRef;
   const lines = value.split("\n").length;
   const html = useMemo(() => highlight(value) + "\n", [value]);
   useEffect(() => ta.current?.focus(), []);
@@ -247,10 +324,16 @@ function Code({ value, onChange, onRun, onSave, errLine }: { value: string; onCh
           autoCorrect="off"
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onSelect={(e) => {
+            const t = e.currentTarget;
+            onSel(t.value.slice(t.selectionStart, t.selectionEnd));
+          }}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault();
-              onRun();
+              const t = e.currentTarget;
+              const part = t.value.slice(t.selectionStart, t.selectionEnd);
+              onRun(part.trim() ? part : undefined);
             }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
               e.preventDefault();
@@ -296,47 +379,193 @@ function Results({ ran, which, setWhich, busy }: { ran: Ran | null; which: numbe
         </div>
       </div>
     );
+  return <Rows ran={ran} which={which} setWhich={setWhich} />;
+}
+
+/** The rows of a statement: numbered, sortable by a header, searchable, out as CSV or JSON. */
+function Rows({ ran, which, setWhich }: { ran: { results: SqlResult[]; ms: number }; which: number; setWhich: (n: number) => void }) {
+  const toast = useToast();
   const r = ran.results[which];
+  const [sort, setSort] = useState<{ i: number; asc: boolean } | null>(null);
+  const [find, setFind] = useState("");
+  useEffect(() => {
+    setSort(null);
+    setFind("");
+  }, [ran, which]);
+  const rows = useMemo(() => {
+    if (!r) return [];
+    const f = find.trim().toLowerCase();
+    let out = r.rows.map((row, i) => ({ row, i }));
+    if (f) out = out.filter(({ row }) => row.some((v) => (v ?? "null").toLowerCase().includes(f)));
+    if (sort) {
+      const cmp = (a: string | null, b: string | null) => {
+        if (a === b) return 0;
+        if (a === null) return 1;
+        if (b === null) return -1;
+        const [x, y] = [Number(a), Number(b)];
+        if (a.trim() !== "" && b.trim() !== "" && Number.isFinite(x) && Number.isFinite(y)) return x - y;
+        return a.localeCompare(b);
+      };
+      out = [...out].sort((p, q) => (sort.asc ? 1 : -1) * cmp(p.row[sort.i], q.row[sort.i]));
+    }
+    return out;
+  }, [r, sort, find]);
+  const objs = () => rows.map(({ row }) => Object.fromEntries(r.columns.map((c, j) => [c, row[j]])));
+  const csv = () => {
+    const f = (v: string | null) => (v === null ? "" : /[",\n\r]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    return [r.columns.map(f).join(","), ...rows.map(({ row }) => row.map(f).join(","))].join("\r\n") + "\r\n";
+  };
+  const shown = rows.length !== r?.rows.length ? `${num(rows.length)} of ${num(r?.rows.length ?? 0)} shown` : null;
   return (
     <div className="res">
       <div className="res-bar">
         {ran.results.length > 1 ? (
-          <Tabs small label="Statements" value={String(which)} onChange={(v) => setWhich(Number(v))} tabs={ran.results.map((_, i) => ({ id: String(i), label: `Statement ${i + 1}` }))} />
+          <Tabs small label="Statements" value={String(which)} onChange={(v) => setWhich(Number(v))} tabs={ran.results.map((x, i) => ({ id: String(i), label: `Statement ${i + 1}`, n: x.columns.length ? x.row_count : undefined }))} />
         ) : (
           <span>Results</span>
         )}
         <span className="sp" />
+        {r && r.columns.length > 0 && (
+          <>
+            <input className="in dt-res-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Find in rows" aria-label="Find in the result rows" />
+            <Menu
+              label="Result rows"
+              trigger={<Btn small iconOnly icon="download" aria-label="Copy or download the rows" />}
+              items={[
+                { label: "Copy as CSV", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(csv()); toast.ok(`Copied ${num(rows.length)} rows as CSV`); } },
+                { label: "Copy as JSON", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(JSON.stringify(objs(), null, 2)); toast.ok(`Copied ${num(rows.length)} rows as JSON`); } },
+                "sep",
+                { label: "Download CSV", icon: "download", onSelect: () => download("result.csv", csv()) },
+                { label: "Download JSON", icon: "download", onSelect: () => download("result.json", JSON.stringify(objs(), null, 2), "application/json") },
+              ]}
+            />
+          </>
+        )}
         {r && (
-          <span className="num">
-            {r.columns.length ? `${num(r.row_count)} ${r.row_count === 1 ? "row" : "rows"}${r.truncated ? `, first ${num(r.rows.length)} shown` : ""}` : r.count !== null ? `${num(r.count)} affected` : "done"}
+          <span className="dt-meta">
+            {r.columns.length ? (
+              <>
+                <span><b className="num">{num(r.row_count)}</b> {r.row_count === 1 ? "row" : "rows"}{r.truncated ? `, first ${num(r.rows.length)} kept` : ""}</span>
+                {shown && <span>{shown}</span>}
+                <span><b className="num">{num(r.columns.length)}</b> {r.columns.length === 1 ? "column" : "columns"}</span>
+              </>
+            ) : r.count !== null ? (
+              <span><b className="num">{num(r.count)}</b> affected</span>
+            ) : (
+              <span>done</span>
+            )}
+            <span><b className="num">{ran.ms}</b> ms</span>
           </span>
         )}
-        <span className="num">{ran.ms} ms</span>
       </div>
       <div className="res-body ed-grid" tabIndex={0} role="region" aria-label="Result rows">
         {!r ? (
           <div className="msg">The query ran and gave nothing back.</div>
         ) : r.columns.length ? (
-          <table>
-            <thead>
-              <tr>
-                {r.columns.map((c, i) => <th key={i}>{c}</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              {r.rows.map((row, i) => (
-                <tr key={i}>
-                  {row.map((v, j) => (
-                    <td key={j} className={v === null ? "null" : undefined} title={v ?? "NULL"}>{v ?? "NULL"}</td>
+          <>
+            <table>
+              <thead>
+                <tr>
+                  <th className="dt-rn"><span className="sr">Row number</span></th>
+                  {r.columns.map((c, i) => (
+                    <th key={i} aria-sort={sort?.i === i ? (sort.asc ? "ascending" : "descending") : undefined}>
+                      <button onClick={() => setSort(sort?.i === i ? (sort.asc ? { i, asc: false } : null) : { i, asc: true })} aria-label={`Sort by ${c}`}>
+                        {c}
+                        {sort?.i === i && <Icon name={sort.asc ? "up" : "down"} size={14} />}
+                      </button>
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map(({ row, i }) => (
+                  <tr key={i}>
+                    <td className="dt-rn num">{i + 1}</td>
+                    {row.map((v, j) => (
+                      <td key={j} className={v === null ? "null" : undefined} title={v ?? "NULL"}>{v ?? "NULL"}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!rows.length && <div className="msg">{find ? "No rows match." : "No rows."}</div>}
+          </>
         ) : (
           <div className="msg">Success. {r.count !== null ? `${num(r.count)} ${r.count === 1 ? "row" : "rows"} affected.` : "No rows returned."}</div>
         )}
       </div>
     </div>
+  );
+}
+
+/** The served tables and their columns; a click puts the name in at the cursor. */
+function SchemaPanel({ onInsert, onClose }: { onInsert: (s: string) => void; onClose: () => void }) {
+  const t = useApi<{ tables: Table[] }>("/platform/v1/tables");
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [f, setF] = useState("");
+  const list = (t.data?.tables ?? []).filter((x) => {
+    const q = f.trim().toLowerCase();
+    return !q || x.name.toLowerCase().includes(q) || x.columns.some((c) => c.name.toLowerCase().includes(q));
+  });
+  return (
+    <aside className="dt-schema" aria-label="Schema">
+      <div className="dt-schema-h">
+        <span>Schema</span>
+        <span className="dt-count">{t.data ? `${num(t.data.tables.length)} tables` : ""}</span>
+        <Btn kind="ghost" iconOnly small icon="refresh" aria-label="Read the schema again" onClick={() => void t.reload()} />
+        <Btn kind="ghost" iconOnly small icon="x" aria-label="Hide the schema" onClick={onClose} />
+      </div>
+      <div className="dt-schema-f">
+        <input className="in" value={f} onChange={(e) => setF(e.target.value)} placeholder="Find a table or column" aria-label="Find a table or column" />
+      </div>
+      {t.error ? (
+        <div className="dt-empty">{t.error.message}</div>
+      ) : !t.data ? (
+        <div className="dt-empty">Loading…</div>
+      ) : !list.length ? (
+        <div className="dt-empty">{f ? "Nothing matches." : "No tables yet."}</div>
+      ) : (
+        <ul>
+          {list.map((x) => {
+            const id = `${x.schema}.${x.name}`;
+            const on = open.has(id) || !!f.trim();
+            return (
+              <li key={id}>
+                <div className="dt-trow">
+                  <button
+                    className="dt-tog"
+                    aria-expanded={on}
+                    aria-label={`${on ? "Hide" : "Show"} the columns of ${x.name}`}
+                    onClick={() => {
+                      const n = new Set(open);
+                      n.has(id) ? n.delete(id) : n.add(id);
+                      setOpen(n);
+                    }}
+                  >
+                    <Icon name={on ? "down" : "right"} size={12} />
+                  </button>
+                  <button onClick={() => onInsert(`${ident(x.schema)}.${ident(x.name)}`)} title={`Insert ${id}`}>
+                    <span className="ellipsis">{x.schema === "public" ? x.name : id}</span>
+                    <span className="ty">{x.view ? "view" : x.columns.length}</span>
+                  </button>
+                </div>
+                {on && (
+                  <ul>
+                    {x.columns.map((c) => (
+                      <li key={c.name}>
+                        <button onClick={() => onInsert(ident(c.name))} title={`Insert ${c.name}`}>
+                          <span className={`ellipsis ${c.pk ? "pk" : ""}`}>{c.name}</span>
+                          <span className="ty">{c.type}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </aside>
   );
 }

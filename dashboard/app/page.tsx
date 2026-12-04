@@ -238,7 +238,7 @@ function RecentRuns() {
       <div className="scroll" tabIndex={0} role="region" aria-label="Recent runs">
         <table className="ov-table">
           <thead>
-            <tr><th>Run</th><th>Status</th><th>World</th><th className="right">Cost</th><th className="right">Started</th></tr>
+            <tr><th>Run</th><th>Status</th><th>World</th><th className="right">Started</th></tr>
           </thead>
           <tbody className="rows">
             {(runs.data?.runs ?? []).map((r) => (
@@ -249,15 +249,14 @@ function RecentRuns() {
                 </td>
                 <td><StatusPill status={r.status} /></td>
                 <td className="mono muted ellipsis">{r.world}</td>
-                <td className="right num muted">{r.usage?.calls ? usd(r.usage.cost_usd) : "—"}</td>
                 <td className="right num muted">{ago(r.created_at)}</td>
               </tr>
             ))}
             {runs.data && !runs.data.runs.length && (
-              <tr><td colSpan={5} className="muted">No runs yet. An agent starts one with <code className="inline">POST /agents/v1/runs</code>.</td></tr>
+              <tr><td colSpan={4} className="muted">No runs yet. An agent starts one with <code className="inline">POST /agents/v1/runs</code>.</td></tr>
             )}
           </tbody>
-          {!runs.data && !runs.error && <LoadingRows cols={5} rows={4} />}
+          {!runs.data && !runs.error && <LoadingRows cols={4} rows={4} />}
         </table>
       </div>
     </section>
@@ -297,7 +296,7 @@ function Inventory({ d }: { d: Stats | undefined }) {
   const c = project.counts;
   const rows: { icon: string; label: string; n: number | null; href: string; sub?: string }[] = [
     { icon: "table", label: "Tables", n: c.tables, href: "/tables/", sub: project.schemas.join(", ") },
-    { icon: "users", label: "Users", n: c.users, href: "/auth/" },
+    { icon: "users", label: "Users", n: c.users, href: "/auth/users/" },
     { icon: "folder", label: "Buckets", n: c.buckets, href: "/storage/", sub: d ? `${num(d.storage.objects ?? 0)} files` : undefined },
     { icon: "zap", label: "Functions", n: c.functions, href: "/jobs/functions/" },
     ...(project.agents ? [{ icon: "bot", label: "Agents", n: c.agents, href: "/agents/agents/" }] : []),

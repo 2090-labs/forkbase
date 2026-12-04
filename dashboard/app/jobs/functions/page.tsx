@@ -1,14 +1,17 @@
 "use client";
 
+import "../../ops.css";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { JobsMenu } from "@/components/menus";
 import { RowsView, useAgents } from "@/components/run";
 import { JobSheet } from "@/components/jobs";
-import { Btn, Callout, Cli, Empty, Failed, Kv, LoadingRows, PageHead, Pill, Sheet, StatusPill, Tabs, useConfirm, useToast, Select } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, Kv, LoadingRows, Num, Pill, SearchField, Sheet, StatusPill, Tabs, useConfirm, useToast, Select } from "@/components/ui";
+import { BarList, Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis, pct } from "@/components/console";
+import { took } from "@/components/jobs";
 import { api, Fn, Job, Runtimes } from "@/lib/api";
-import { useApi, useQuery } from "@/lib/hooks";
+import { useApi, useQuery, useStored } from "@/lib/hooks";
 import { ago, num } from "@/lib/format";
 
 const TEMPLATES: Record<"node" | "python", { entry: string; code: string }> = {
@@ -39,11 +42,31 @@ def main(payload, ctx):
   },
 };
 
+type Sort = "name" | "jobs" | "failed" | "last" | "deployed";
+const SORTS: { id: Sort; label: string }[] = [
+  { id: "name", label: "Name" },
+  { id: "jobs", label: "Jobs, 24 h" },
+  { id: "failed", label: "Failed, 24 h" },
+  { id: "last", label: "Last job" },
+  { id: "deployed", label: "Deployed" },
+];
+type RtTab = "all" | Fn["runtime"];
+
+/** A function's jobs in the last 24 hours, by status, as the server counts them. */
+const day = (f: Fn) => {
+  const c = f.last_24h ?? {};
+  const all = Object.values(c).reduce((a, b) => a + b, 0);
+  return { all, ok: c.succeeded ?? 0, failed: c.failed ?? 0, other: all - (c.succeeded ?? 0) - (c.failed ?? 0) };
+};
+
 export default function Functions() {
   const fns = useApi<{ functions: Fn[] }>("/jobs/v1/functions", 10000);
   const rt = useApi<Runtimes>("/jobs/v1/runtimes");
-  const { reload: reloadProject } = useProject();
+  const { project, reload: reloadProject } = useProject();
   const [q, setQ] = useQuery();
+  const [find, setFind] = useState("");
+  const [rtab, setRtab] = useState<RtTab>("all");
+  const [sort, setSort] = useStored<Sort>("fb.functions.sort", "name");
   const list = fns.data?.functions ?? [];
   const open = q.get("name");
   const making = q.get("new") === "1";
@@ -51,53 +74,141 @@ export default function Functions() {
     void fns.reload();
     void reloadProject();
   };
+  const shown = useMemo(() => {
+    const f = find.trim().toLowerCase();
+    const xs = list.filter((x) => (rtab === "all" || x.runtime === rtab) && (!f || x.name.toLowerCase().includes(f) || x.entry.toLowerCase().includes(f) || (x.agent ?? "").toLowerCase().includes(f)));
+    const by: Record<Sort, (a: Fn, b: Fn) => number> = {
+      name: (a, b) => a.name.localeCompare(b.name),
+      jobs: (a, b) => day(b).all - day(a).all,
+      failed: (a, b) => day(b).failed - day(a).failed,
+      last: (a, b) => (b.last_job_at ?? 0) - (a.last_job_at ?? 0),
+      deployed: (a, b) => b.updated_at - a.updated_at,
+    };
+    return [...xs].sort((a, b) => by[sort](a, b) || a.name.localeCompare(b.name));
+  }, [list, find, rtab, sort]);
+  const tot = list.reduce((a, f) => { const d = day(f); return { all: a.all + d.all, ok: a.ok + d.ok, failed: a.failed + d.failed }; }, { all: 0, ok: 0, failed: 0 });
+  const done = tot.ok + tot.failed;
+  const disabled = list.filter((f) => f.disabled).length;
+  const withWorld = list.filter((f) => f.agent).length;
+  const rtCount = (r: RtTab) => (r === "all" ? list.length : list.filter((f) => f.runtime === r).length);
+  const rtabs: { id: RtTab; label: string; n: number | null }[] = [
+    { id: "all", label: "All", n: fns.data ? rtCount("all") : null },
+    { id: "node", label: "Node.js", n: fns.data ? rtCount("node") : null },
+    { id: "python", label: "Python", n: fns.data ? rtCount("python") : null },
+    ...(list.some((f) => f.runtime === "agent") ? [{ id: "agent" as const, label: "Declared agents", n: rtCount("agent") }] : []),
+  ];
   return (
     <Frame section="jobs" menuTitle="Jobs" menu={<JobsMenu />}>
-      <PageHead title="Functions" sub="TypeScript, JavaScript and Python, deployed here and run as jobs: each attempt a process of its own, with a time and memory limit.">
+      <ConsoleHead
+        title="Functions"
+        facts={
+          <>
+            <Health ok={rt.data ? rt.data.worker : null} label="Worker" detail={rt.data ? (rt.data.worker ? `${rt.data.workers} at once` : "off here") : undefined} />
+            {rt.data && <Health ok={rt.data.node ? true : null} label="Node.js" detail={rt.data.node?.version ?? "not installed"} />}
+            {rt.data && <Health ok={rt.data.python ? true : null} label="Python" detail={rt.data.python?.version ?? "not installed"} />}
+            {fns.data && <Fact label="Deployed">{num(list.length)}</Fact>}
+            {fns.data && disabled > 0 && <Fact label="Disabled" tone="warn">{num(disabled)}</Fact>}
+          </>
+        }
+      >
         <Btn kind="primary" icon="plus" onClick={() => setQ({ new: "1" })}>Deploy a function</Btn>
-      </PageHead>
+      </ConsoleHead>
       {rt.data && (!rt.data.node || !rt.data.python || !rt.data.worker) && (
         <Callout tone="info" title={!rt.data.worker ? "This server doesn't run jobs (jobs.enabled is off)" : `${!rt.data.node ? "Node.js" : "Python"} isn't installed on this server`}>
           {!rt.data.worker ? "Functions deploy and jobs queue here; another Forkbase on this database runs them." : `Its functions deploy, and their jobs wait for a server that has it. Set ${!rt.data.node ? "jobs.node_bin" : "jobs.python_bin"} if it is installed somewhere else.`}
         </Callout>
       )}
       <Failed error={fns.error} what="functions" />
-      <div className="card">
-        <div className="scroll" tabIndex={0} role="region" aria-label="Functions">
-          <table>
-            <thead>
-              <tr><th>Function</th><th>Runtime</th><th>World</th><th className="right">Last 24 h</th><th className="right">Last job</th></tr>
-            </thead>
-            {!fns.data ? (
-              <LoadingRows cols={5} />
-            ) : (
-              <tbody className="runs">
-                {list.map((f) => {
-                  const c = f.last_24h ?? {};
-                  return (
-                    <tr key={f.id} tabIndex={0} aria-selected={open === f.name} onClick={() => setQ({ name: f.name })} onKeyDown={(e) => e.key === "Enter" && setQ({ name: f.name })}>
-                      <td>
-                        <div className="t mono">{f.name} {f.disabled && <Pill>disabled</Pill>}</div>
-                        <div className="sub"><span className="mono">{f.entry}</span> · v{f.version} · {f.timeout_s} s · {f.memory_mb} MB · {f.max_attempts} {f.max_attempts === 1 ? "attempt" : "attempts"}</div>
-                      </td>
-                      <td><Pill>{runtimeLabel(f.runtime)}</Pill></td>
-                      <td className="mono muted">{f.agent ?? "—"}</td>
-                      <td className="right num">
-                        <span className="muted">{num(c.succeeded ?? 0)} ok</span>
-                        {!!c.failed && <span style={{ color: "var(--destructive)" }}> · {num(c.failed)} failed</span>}
-                      </td>
-                      <td className="right num muted">{ago(f.last_job_at)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+
+      <Kpis label="Functions">
+        <Kpi label="Functions" value={fns.data ? <Num n={list.length} /> : "—"} sub={fns.data ? `${num(list.length - disabled)} enabled` : "…"} />
+        <Kpi label="Jobs, 24 h" value={fns.data ? <Num n={tot.all} /> : "—"} sub={fns.data ? `${num(tot.all - done)} not finished` : "…"} href="/jobs/" />
+        <Kpi label="Success rate, 24 h" value={fns.data ? pct(done ? (tot.ok / done) * 100 : null) : "—"} sub={`${num(tot.ok)} of ${num(done)} finished`} href="/jobs/?status=succeeded" />
+        <Kpi label="Failed, 24 h" tone={tot.failed ? "bad" : undefined} value={fns.data ? <Num n={tot.failed} /> : "—"} sub={tot.failed ? `in ${num(list.filter((f) => day(f).failed).length)} functions` : "none"} href="/jobs/?status=failed" />
+        {project.agents && <Kpi label="With a world" value={fns.data ? <Num n={withWorld} /> : "—"} sub="each job forks the data" />}
+      </Kpis>
+
+      <div className="ov-grid">
+        <section className="card ov-card op-list" aria-labelledby="fn-list-h">
+          <div className="ov-card-h">
+            <h2 id="fn-list-h">Deployed</h2>
+            <span className="ov-n num">{num(shown.length)}</span>
+            <span className="sp" />
+            <SearchField value={find} onChange={setFind} placeholder="Search functions" label="Search functions" />
+            <Select width={150} label="Sort by" value={sort} onChange={(v) => setSort(v as Sort)} options={SORTS.map((s) => ({ value: s.id, label: s.label }))} />
+          </div>
+          <div className="op-tabs">
+            <Tabs small label="Runtime" value={rtab} onChange={setRtab} tabs={rtabs} />
+          </div>
+          <div className="scroll" tabIndex={0} role="region" aria-label="Functions">
+            <table className="ov-table op-table">
+              <thead>
+                <tr><th>Function</th><th>Runtime</th><th>Version</th><th>Last 24 h</th><th className="right">Last job</th></tr>
+              </thead>
+              {!fns.data ? (
+                <LoadingRows cols={5} />
+              ) : (
+                <tbody className="runs">
+                  {shown.map((f) => {
+                    const d = day(f);
+                    return (
+                      <tr key={f.id} tabIndex={0} aria-selected={open === f.name} onClick={() => setQ({ name: f.name })} onKeyDown={(e) => e.key === "Enter" && setQ({ name: f.name })}>
+                        <td>
+                          <div className="t mono">{f.name} {f.disabled && <Pill>disabled</Pill>}</div>
+                          <div className="sub"><span className="mono">{f.entry}</span> · {f.timeout_s} s · {f.memory_mb} MB · {f.max_attempts} {f.max_attempts === 1 ? "attempt" : "attempts"}{f.agent ? <> · world of <span className="mono">{f.agent}</span></> : null}</div>
+                        </td>
+                        <td><Pill>{runtimeLabel(f.runtime)}</Pill></td>
+                        <td className="num"><span className="mono">v{f.version}</span> <span className="muted">{ago(f.updated_at)}</span></td>
+                        <td>
+                          <div className="op-day" title={`${d.ok} succeeded, ${d.failed} failed, ${d.other} queued, running or canceled`}>
+                            <span className="seg op-day-bar" aria-hidden="true">
+                              {d.all ? (
+                                <>
+                                  {d.ok > 0 && <span style={{ flexGrow: d.ok, background: "var(--success)" }} />}
+                                  {d.failed > 0 && <span style={{ flexGrow: d.failed, background: "var(--destructive)" }} />}
+                                  {d.other > 0 && <span style={{ flexGrow: d.other, background: "var(--fg-muted)" }} />}
+                                </>
+                              ) : <span className="seg-empty" />}
+                            </span>
+                            <span className="num muted">{num(d.ok)} ok</span>
+                            {d.failed > 0 && <span className="num op-bad">{num(d.failed)} failed</span>}
+                          </div>
+                        </td>
+                        <td className="right num muted">{ago(f.last_job_at)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              )}
+            </table>
+            {fns.data && !list.length && (
+              <Empty icon="code" title="No functions yet">
+                Deploy one here, or from a terminal: <code className="inline">forkbase deploy ./worker.ts</code>
+              </Empty>
             )}
-          </table>
-          {fns.data && !list.length && (
-            <Empty icon="code" title="No functions yet">
-              Deploy one here, or from a terminal: <code className="inline">forkbase deploy ./worker.ts</code>
-            </Empty>
-          )}
+            {fns.data && !!list.length && !shown.length && <Empty icon="search" title="No functions match">Change the runtime or the search.</Empty>}
+          </div>
+        </section>
+        <div className="op-side">
+          <Card title="Jobs in 24 h" count={num(tot.all)} flush>
+            {tot.all ? (
+              <BarList
+                labelWidth="14ch"
+                rows={[...list].filter((f) => day(f).all).sort((a, b) => day(b).all - day(a).all).slice(0, 7).map((f) => ({ key: f.id, label: <span className="mono">{f.name}</span>, n: day(f).all, color: day(f).failed ? "var(--destructive)" : "var(--violet)", href: `/jobs/?function=${encodeURIComponent(f.name)}` }))}
+              />
+            ) : (
+              <p className="op-none">{fns.data ? "No jobs in the last 24 hours." : "Loading…"}</p>
+            )}
+          </Card>
+          <Card title="Runtimes" flush>
+            <KeyList
+              rows={[
+                { k: "Node.js", v: rt.data ? rt.data.node ? `${rt.data.node.version} · ${rt.data.node.bin}` : "not installed" : "…" },
+                { k: "Python", v: rt.data ? rt.data.python ? `${rt.data.python.version} · ${rt.data.python.bin}` : "not installed" : "…" },
+                { k: "Worker", v: rt.data ? (rt.data.worker ? `${rt.data.workers} jobs at once` : "off on this server") : "…", plain: true },
+              ]}
+            />
+          </Card>
         </div>
       </div>
       <Deploy open={making} onClose={() => setQ({ new: null })} onDone={(name) => { changed(); setQ({ new: null, name }); }} runtimes={rt.data} />
@@ -371,10 +482,11 @@ function FunctionSheet({ name, onClose, onChanged }: { name: string | null; onCl
                           <tr key={j.id} tabIndex={0} onClick={() => setJob(j.id)} onKeyDown={(e) => e.key === "Enter" && setJob(j.id)}>
                             <td className="mono">{j.id}</td>
                             <td><StatusPill status={j.status} />{j.mode && j.mode !== "live" && <> <Pill>{j.mode}</Pill></>}</td>
+                            <td className="right num muted">{j.finished_at ? took(j.created_at, j.finished_at) : "—"}</td>
                             <td className="right num muted">{ago(j.created_at)}</td>
                           </tr>
                         ))}
-                        {jobs.data && !jobs.data.jobs.length && <tr><td className="muted">No jobs yet.</td></tr>}
+                        {jobs.data && !jobs.data.jobs.length && <tr><td colSpan={4} className="muted">No jobs yet.</td></tr>}
                       </tbody>
                     </table>
                   </div>

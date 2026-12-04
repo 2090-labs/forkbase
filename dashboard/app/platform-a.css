@@ -1,0 +1,72 @@
+/* Platform area A: auth (users, settings, policies), storage, realtime, the OAuth consent page. Classes are prefixed pa-. */
+
+/* ---- shared ---- */
+.pa-lede{margin:calc(var(--space-2) * -1) 0 0;max-width:96ch;color:var(--fg-lighter);font-size:var(--text-sm);line-height:1.55}
+.pa-note{margin:calc(var(--space-2) * -1) 0 0;color:var(--fg-lighter);font-size:var(--text-xs)}
+.pa-side{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
+.pa-empty{margin:0;padding:var(--space-4) var(--space-5);color:var(--fg-lighter);font-size:var(--text-sm)}
+.pa-hint{font-size:var(--text-xs)}
+.pa-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
+.pa-bar .sp{flex:1}
+.pa-bar .tabs{border-bottom:0}
+.pa-stack{display:flex;flex-direction:column;gap:var(--space-4)}
+.ov-card-h .field{min-width:220px}
+
+/* dense tables */
+.pa-table td{height:48px}
+.pa-table td .t{font-size:var(--text-sm)}
+.pa-table td .sub{font-size:var(--text-2xs);color:var(--fg-muted);max-width:52ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pa-table td.ellipsis{max-width:28ch}
+.pa-table tbody tr:last-child td{border-bottom:0}
+.pa-table .pill{font-size:var(--text-2xs)}
+.pa-sort{display:inline-flex;align-items:center;gap:var(--space-1);font:inherit;color:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer}
+.pa-sort:hover{color:var(--fg)}
+.pa-sort .i{color:var(--fg-light)}
+.pa-lim{font-size:var(--text-sm)}
+
+/* ---- policies ---- */
+.pa-th{flex-wrap:wrap;row-gap:var(--space-2)}
+.pa-tname{font:500 var(--text-base)/1.2 var(--font-mono)!important;letter-spacing:0!important}
+.pa-th .toggle{font-size:var(--text-sm)}
+.pa-table td.mono{font-size:var(--text-xs)}
+
+/* ---- auth settings ---- */
+.pa-sections{display:flex;flex-direction:column;gap:var(--gap)}
+.pa-row{grid-template-columns:minmax(0,1fr) minmax(260px,420px);gap:var(--space-8);padding:var(--space-4) var(--space-5);align-items:center}
+.pa-row>div:first-child p{max-width:64ch}
+.pa-ctl{display:flex;flex-direction:column;gap:6px;min-width:0}
+.pa-ctl .set-src{margin-top:0}
+.pa-ctl .list-in{width:100%}
+.pa-savebar{position:sticky;bottom:var(--space-4);z-index:2;display:flex;align-items:center;gap:var(--space-3);padding:var(--space-3) var(--space-3) var(--space-3) var(--space-5);font-size:var(--text-sm)}
+.pa-savebar .sp{flex:1}
+.pa-savebar.dirty{border-color:var(--warning-border)}
+.pa-savebar.dirty .muted{color:var(--warning)}
+
+/* ---- storage ---- */
+.pa-fh{flex-wrap:wrap;row-gap:var(--space-2)}
+.pa-fh .crumbs{min-width:0;font-size:var(--text-sm)}
+.pa-drop{transition:border-color var(--dur) var(--ease)}
+.pa-drop.over{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.pa-files td .t{max-width:46ch}
+.pa-mime{font-size:var(--text-xs);max-width:22ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pa-files .row-actions{display:inline-flex;gap:2px}
+
+/* ---- realtime ---- */
+.pa-addrow{padding:var(--space-3) var(--space-5);border-top:1px solid var(--border)}
+
+/* ---- oauth consent ---- */
+.pa-consent{gap:var(--space-5)}
+.pa-req{margin:0;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg-surface-100)}
+.pa-req div{display:grid;grid-template-columns:11ch minmax(0,1fr);align-items:center;gap:var(--space-3);min-height:42px;padding:var(--space-2) var(--space-4);border-bottom:1px solid var(--border);font-size:var(--text-sm)}
+.pa-req div:last-child{border-bottom:0}
+.pa-req dt{color:var(--fg-lighter)}
+.pa-req dd{margin:0;min-width:0;color:var(--fg)}
+.pa-req code{display:block;font-size:var(--text-xs)}
+.pa-scopes{display:flex;flex-wrap:wrap;gap:var(--space-1)}
+.pa-scopes span{padding:1px 7px;border:1px solid var(--border-control);border-radius:var(--radius-sm);font-size:var(--text-2xs);color:var(--fg-light)}
+.pa-small{margin:0!important;font-size:var(--text-sm);color:var(--fg-lighter);line-height:1.55}
+.pa-decide{display:flex;justify-content:flex-end;gap:var(--space-2);padding-top:var(--space-4);border-top:1px solid var(--border)}
+.pa-decide .btn{min-width:110px;justify-content:center}
+
+@media (max-width:900px){.pa-row{grid-template-columns:minmax(0,1fr);gap:var(--space-3)}}
+@media (max-width:720px){.ov-card-h .field{min-width:0;flex:1}}
