@@ -7,7 +7,8 @@
 //! run's `decided_by`). That header is always removed from what a client sends, so only `gate` can set it.
 //!
 //! - `viewer` reads everything the dashboard shows, and can try a merge policy against a run;
-//! - `operator` also approves, rejects, undoes and discards agents' runs, and cancels, retries or runs jobs;
+//! - `operator` also approves, rejects, undoes and discards agents' runs, cancels, retries or runs jobs, and runs eval
+//!   suites;
 //! - `admin` does everything the service key does, members included.
 //!
 //! The SQL editor, member management, a database dump and the signing keys are for admins. A viewer's or operator's
@@ -155,6 +156,10 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
         if matches!(action_on(path, "/gateway/v1/actions/").as_deref(), Some("retry" | "dismiss")) {
             return Ok(());
         }
+        // operators run eval suites (trials: nothing merges or is sent) and stop them; admins save them
+        if action_on(path, "/evals/v1/suites/").as_deref() == Some("runs") || action_on(path, "/evals/v1/runs/").as_deref() == Some("stop") {
+            return Ok(());
+        }
     }
     Err(match role {
         Role::Viewer => "viewers only read: ask an admin to make you an operator or admin".to_string(),
@@ -171,6 +176,7 @@ fn audited(path: &str) -> bool {
         || path.starts_with("/auth/v1/admin/settings")
         || matches!(action_on(path, "/agents/v1/runs/").as_deref(), Some("approve" | "reject" | "undo" | "discard"))
         || path.starts_with("/gateway/v1/")
+        || path.starts_with("/evals/v1/suites/")
 }
 
 /// What a path is about, for the audit log: the id or name after the collection.
@@ -685,6 +691,11 @@ mod tests {
         assert!(allowed(Role::Viewer, &g, "/rest/v1/orders").is_ok());
         assert!(allowed(Role::Viewer, &p, "/agents/v1/policies/check").is_ok());
         assert!(allowed(Role::Viewer, &p, "/agents/v1/runs/run_1/approve").is_err());
+        assert!(allowed(Role::Operator, &p, "/evals/v1/suites/triage/runs").is_ok());
+        assert!(allowed(Role::Operator, &p, "/evals/v1/runs/ev_1/stop").is_ok());
+        assert!(allowed(Role::Viewer, &p, "/evals/v1/suites/triage/runs").is_err());
+        assert!(allowed(Role::Operator, &Method::PUT, "/evals/v1/suites/triage").is_err());
+        assert!(allowed(Role::Operator, &Method::DELETE, "/evals/v1/suites/runs").is_err());
         assert!(allowed(Role::Viewer, &p, "/rest/v1/orders").is_err());
         // operators decide runs and jobs, nothing else
         for ok in ["/agents/v1/runs/run_1/approve", "/agents/v1/runs/run_1/undo", "/jobs/v1/jobs/job_1/retry", "/jobs/v1/schedules/s_1/run"] {

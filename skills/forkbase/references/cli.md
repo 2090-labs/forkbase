@@ -111,6 +111,7 @@ one fails. The file format is in [Dry runs, evals and replay](evals.md#evals).
 |---|---|
 | `--junit <file>` | also write JUnit XML, for CI |
 | `--timeout <s>` | the longest one run of a case may take (default 300) |
+| `--push` | save the suites on the server instead of running them here: the dashboard's **Agents, Evals** runs them there |
 | `--url`, `--service-key` | as for `deploy` |
 
 ## `forkbase replay <run>`

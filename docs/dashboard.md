@@ -25,6 +25,8 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Realtime** | connected clients and what each listens to, open channels, the last 200 messages (where they went, never what they said), which tables send changes |
 | **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts; approve or reject |
 | **Agents, Runs** | every run and its outcome |
+| **Agents, Evals** | eval suites kept on the server: run one against the deployed code or a version, watch its cases, see what failed and its trials; compare two runs case by case (now failing, now passing, a different outcome, cost and time) |
+| **Agents, Tools** | upstream MCP servers and their tools: sync, review a tool's definition, approve it as read or write, give tools to agents |
 | **Agents, Worlds** | open worlds; undo a merged run |
 | **Agents, Agents / Webhooks** | agents and their tokens, webhook endpoints |
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
@@ -46,7 +48,7 @@ key stays for your servers and acts as the owner.
 | Role | May |
 |---|---|
 | viewer | read every page, and try a merge policy against a run; change nothing |
-| operator | a viewer who also approves, rejects, undoes and discards agents' runs, and cancels, retries and runs jobs |
+| operator | a viewer who also approves, rejects, undoes and discards agents' runs, cancels, retries and runs jobs, and runs eval suites |
 | admin | everything the service key does, the team included |
 
 Members below admin never see the service key. SQL, the team, `pg_dump`, signing keys and MCP are admin-only, reads
