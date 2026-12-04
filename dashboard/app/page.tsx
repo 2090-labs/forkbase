@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ConnectAgent } from "@/components/connect";
 import { Frame, useProject } from "@/components/shell";
 import { Btn, Callout, Failed, Icon, LoadingRows, Num, StatusPill, Tabs, useToast } from "@/components/ui";
 import { ms, TimeChart } from "@/components/chart";
@@ -86,7 +85,6 @@ export default function Home() {
         <Endpoints />
       </div>
 
-      <ConnectAgent />
     </Frame>
   );
 }
