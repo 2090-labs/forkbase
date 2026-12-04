@@ -21,6 +21,7 @@ mod ops;
 mod observe;
 mod projects;
 mod rest;
+mod rpc;
 mod slack;
 mod storage;
 mod studio;

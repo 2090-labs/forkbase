@@ -1,6 +1,7 @@
 //! The REST API at `/rest/v1`, PostgREST-compatible enough for supabase-js: `GET`, `POST` (insert, upsert),
 //! `PATCH` and `DELETE` on `/rest/v1/<table>`, with filters, ordering, paging, counts and one level of embedded
-//! tables (see `query`).
+//! tables (see `query`); and `GET`/`POST` on `/rest/v1/rpc/<function>`, which calls a function of a served schema
+//! with named arguments (see `rpc`).
 //!
 //! Every request runs in a transaction as the caller's database role (`set local role`): `anon` for the anon key
 //! alone, `authenticated` for a signed-in person, `service_role` for the service key (which bypasses row-level
@@ -24,7 +25,7 @@ use fb_core::RestConfig;
 use fb_db::Db;
 use error::{Res, RestError};
 use query::Query;
-use schema::{Schema, Table};
+use schema::{Function, Schema, Table};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -160,9 +161,26 @@ impl Rest {
 
     /// The table `schema.name`, reading the schema again (at most every `RELOAD_GAP`) if it isn't known.
     pub async fn table(&self, schema_name: &str, name: &str) -> Res<(Arc<Schema>, Table)> {
+        let (s, t) = self.find(|s| s.table(schema_name, name).cloned()).await?;
+        let t = t.ok_or_else(|| RestError::no_table(schema_name, name))?;
+        Ok((s, t))
+    }
+
+    /// The functions named `schema.name` (more than one if overloaded), read again like `table` if there are none.
+    pub async fn functions(&self, schema_name: &str, name: &str) -> Res<(Arc<Schema>, Vec<Function>)> {
+        let (s, f) = self.find(|s| Some(s.functions(schema_name, name).to_vec()).filter(|f| !f.is_empty())).await?;
+        let f = f.ok_or_else(|| {
+            RestError::new(StatusCode::NOT_FOUND, "PGRST202", format!("there is no function {schema_name}.{name}"))
+                .hint("functions are found in the served schemas; one made a moment ago is found on the next call")
+        })?;
+        Ok((s, f))
+    }
+
+    /// What `look` finds in the schema cache, reading it again (at most every `RELOAD_GAP`) if it finds nothing.
+    async fn find<T>(&self, look: impl Fn(&Schema) -> Option<T>) -> Res<(Arc<Schema>, Option<T>)> {
         let s = self.schema().await?;
-        if let Some(t) = s.table(schema_name, name) {
-            return Ok((s.clone(), t.clone()));
+        if let Some(x) = look(&s) {
+            return Ok((s, Some(x)));
         }
         // One reload at a time, at most one per RELOAD_GAP; a caller whose ask came before a reload finished uses that
         // one, so a table made a moment ago is always found and a flood of bad names can't hammer the catalog.
@@ -179,8 +197,8 @@ impl Rest {
             *last = Instant::now();
             self.reload().await?
         };
-        let t = s.table(schema_name, name).cloned().ok_or_else(|| RestError::no_table(schema_name, name))?;
-        Ok((s, t))
+        let x = look(&s);
+        Ok((s, x))
     }
 
     /// Runs `sql` in a transaction as `caller` (their role, their claims): its rows, or the number it changed.
@@ -214,6 +232,7 @@ impl Rest {
         Router::new()
             .route(&format!("{PREFIX}/"), get(root))
             .route(&format!("{PREFIX}/{{table}}"), get(read).post(create).patch(change).delete(remove))
+            .route(&format!("{PREFIX}/rpc/{{function}}"), get(rpc_get).post(rpc_post))
             .with_state(self.clone())
             .layer(axum::middleware::from_fn_with_state(self.inner.auth.clone(), fb_auth::cors))
     }
@@ -368,7 +387,24 @@ async fn root(State(rest): State<Rest>, h: HeaderMap) -> Res<Json<Value>> {
             })
         })
         .collect();
-    Ok(Json(json!({ "tables": tables })))
+    let functions: Vec<Value> = s
+        .functions
+        .values()
+        .flatten()
+        .map(|f| {
+            let returns = match &f.returns {
+                schema::Returns::Void => json!("void"),
+                schema::Returns::Scalar(t) => json!(t),
+                schema::Returns::Table(ts, tn) => json!({ "table": format!("{ts}.{tn}") }),
+                schema::Returns::Columns(c) => json!({ "columns": c.iter().map(|c| json!({"name": c.name, "type": c.ty})).collect::<Vec<_>>() }),
+            };
+            json!({
+                "schema": f.schema, "name": f.name, "set": f.set, "read_only": f.read_only, "returns": returns,
+                "args": f.args.iter().map(|a| json!({"name": a.name, "type": a.ty, "default": a.has_default})).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "tables": tables, "functions": functions })))
 }
 
 async fn read(State(rest): State<Rest>, Path(table): Path<String>, RawQuery(raw): RawQuery, h: HeaderMap) -> Res<Response> {
@@ -494,6 +530,157 @@ async fn remove(State(rest): State<Rest>, Path(table): Path<String>, RawQuery(ra
     wrote(&rest, &caller, st, p.rows, StatusCode::OK, &h).await
 }
 
+// ---- rpc ----
+
+/// The one of `fs` that `given` (argument names) calls: every name is one of its arguments and every argument without
+/// a default is given. More than one fits: 300, as PostgREST answers; none: 404, naming what each takes.
+fn pick<'a>(fs: &'a [Function], given: &[&str]) -> Res<&'a Function> {
+    let fits: Vec<&Function> = fs
+        .iter()
+        .filter(|f| {
+            given.iter().all(|g| f.args.iter().any(|a| a.name == *g)) && f.args.iter().all(|a| a.has_default || given.contains(&a.name.as_str()))
+        })
+        .collect();
+    match fits.as_slice() {
+        [f] => Ok(f),
+        [] => {
+            let takes: Vec<String> = fs
+                .iter()
+                .map(|f| {
+                    let a: Vec<String> = f
+                        .args
+                        .iter()
+                        .map(|a| {
+                            let n = if a.name.is_empty() { "(unnamed)" } else { &a.name };
+                            if a.has_default { format!("{n}?") } else { n.to_string() }
+                        })
+                        .collect();
+                    format!("{}({})", f.name, a.join(", "))
+                })
+                .collect();
+            Err(RestError::new(
+                StatusCode::NOT_FOUND,
+                "PGRST202",
+                format!("no function {}.{} takes the arguments ({})", fs[0].schema, fs[0].name, given.join(", ")),
+            )
+            .hint(format!("it takes {} (? marks one that has a default)", takes.join(" or "))))
+        }
+        _ => Err(RestError::new(
+            StatusCode::MULTIPLE_CHOICES,
+            "PGRST203",
+            format!("more than one {} takes the arguments ({})", fs[0].name, given.join(", ")),
+        )
+        .hint("give the arguments that tell them apart, or rename one")),
+    }
+}
+
+/// Calls `f` with `args` and answers: its rows (an array, paged like a table's), its one value, or 204 if void.
+async fn rpc(rest: &Rest, caller: &Caller, schema: &Schema, f: &Function, args: Vec<(String, Value)>, q: &Query, h: &HeaderMap) -> Res<Response> {
+    let texts: Vec<(String, Option<String>)> = args
+        .into_iter()
+        .map(|(n, v)| {
+            let ty = f.args.iter().find(|a| a.name == n).and_then(|a| a.ty.clone());
+            let t = sql::arg_text(&v, ty.as_deref());
+            (n, t)
+        })
+        .collect();
+    let max = rest.inner.cfg.max_rows;
+    let (mut offset, mut limit) = (q.offset.unwrap_or(0), q.limit);
+    if let Some((from, n)) = range(h)? {
+        offset = from;
+        limit = match (limit, n) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    let limit = limit.unwrap_or(max).min(max);
+    let p = prefer(h);
+    let (st, count) = sql::call(schema, f, &texts, q, limit, offset, p.count && f.set)?;
+    let body = json_text(rest.run(caller, &st.sql, &st.params, true).await.map_err(|e| e.rest(caller.role))?);
+    if f.returns == schema::Returns::Void {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    if !f.set {
+        let v: Value = serde_json::from_str(&body).map_err(RestError::internal)?;
+        let one = v.as_array().and_then(|a| a.first().cloned()).unwrap_or(Value::Null);
+        return respond(StatusCode::OK, one.to_string(), false, None);
+    }
+    let total = match count {
+        Some(c) => match rest.run(caller, &c.sql, &c.params, true).await.map_err(|e| e.rest(caller.role))? {
+            Ran::Rows(r) => r.first().map(|r| r.get::<_, i64>(0).to_string()),
+            Ran::Count(_) => None,
+        },
+        None => None,
+    };
+    let n = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.as_array().map(|a| a.len() as u64)).unwrap_or(0);
+    let total = total.unwrap_or_else(|| "*".into());
+    let cr = if n == 0 { format!("*/{total}") } else { format!("{offset}-{}/{total}", offset + n - 1) };
+    respond(StatusCode::OK, body, single(h), Some(cr))
+}
+
+/// `GET /rest/v1/rpc/<function>?arg=value&...`: a `stable` or `immutable` function, its arguments in the query (the
+/// rest of the query filters, orders and pages what it returns).
+async fn rpc_get(State(rest): State<Rest>, Path(name): Path<String>, RawQuery(raw): RawQuery, h: HeaderMap) -> Res<Response> {
+    let caller = who(&rest, &h).await?;
+    let s = profile(&rest, &h, false)?;
+    let (schema, fs) = rest.functions(&s, &name).await?;
+    let names: Vec<&str> = fs.iter().flat_map(|f| f.args.iter().map(|a| a.name.as_str())).filter(|n| !n.is_empty()).collect();
+    // (a block: the serializer isn't Send, so it can't live across an await)
+    let (args, others) = {
+        let mut args: Vec<(String, Value)> = vec![];
+        let mut others = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in url::form_urlencoded::parse(raw.as_deref().unwrap_or("").as_bytes()) {
+            if names.contains(&k.as_ref()) {
+                args.push((k.to_string(), Value::String(v.to_string())));
+            } else {
+                others.append_pair(&k, &v);
+            }
+        }
+        (args, others.finish())
+    };
+    let q = Query::parse(Some(&others)).map_err(RestError::parse)?;
+    let given: Vec<&str> = args.iter().map(|(n, _)| n.as_str()).collect();
+    let f = pick(&fs, &given)?;
+    if !f.read_only {
+        return Err(RestError::new(StatusCode::METHOD_NOT_ALLOWED, "PGRST101", format!("{name} may change data: call it with POST"))
+            .hint("only stable and immutable functions are called with GET"));
+    }
+    rpc(&rest, &caller, &schema, f, args, &q, &h).await
+}
+
+/// `POST /rest/v1/rpc/<function>`: its arguments are the body's keys (none: an empty body or `{}`). With
+/// `Prefer: params=single-object`, the whole body is its one argument.
+async fn rpc_post(State(rest): State<Rest>, Path(name): Path<String>, RawQuery(raw): RawQuery, h: HeaderMap, body: Bytes) -> Res<Response> {
+    let caller = who(&rest, &h).await?;
+    let q = Query::parse(raw.as_deref()).map_err(RestError::parse)?;
+    let s = profile(&rest, &h, true)?;
+    let (schema, fs) = rest.functions(&s, &name).await?;
+    let v = if body.iter().all(u8::is_ascii_whitespace) { json!({}) } else { body_json(&body)? };
+    let single_object = h
+        .get_all("prefer")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.split(',').any(|p| p.trim() == "params=single-object"));
+    let (f, args) = if single_object {
+        let f = match fs.iter().filter(|f| f.args.len() == 1).collect::<Vec<_>>().as_slice() {
+            [f] => *f,
+            _ => return Err(RestError::parse(format!("params=single-object: {name} has to take exactly one argument"))),
+        };
+        (f, vec![(f.args[0].name.clone(), v)])
+    } else {
+        let Value::Object(o) = v else {
+            return Err(RestError::parse("the body is one JSON object of the function's arguments by name"));
+        };
+        let given: Vec<&str> = o.keys().map(String::as_str).collect();
+        let f = pick(&fs, &given)?;
+        (f, o.into_iter().collect())
+    };
+    if single_object && f.args[0].name.is_empty() {
+        return Err(RestError::parse(format!("{name}'s argument has no name, so it can't be passed: name it")));
+    }
+    rpc(&rest, &caller, &schema, f, args, &q, &h).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,5 +697,33 @@ mod tests {
         h.insert("prefer", HeaderValue::from_static("return=representation, count=exact,resolution=merge-duplicates"));
         let p = prefer(&h);
         assert!(p.rows && p.count && p.conflict == sql::Conflict::Merge);
+    }
+
+    #[test]
+    fn calls_pick_by_argument_names() {
+        let arg = |n: &str, d: bool| schema::Arg { name: n.into(), ty: Some("integer".into()), has_default: d };
+        let f = |args: Vec<schema::Arg>| Function {
+            schema: "public".into(),
+            name: "f".into(),
+            args,
+            returns: schema::Returns::Void,
+            set: false,
+            read_only: false,
+        };
+        let fs = vec![f(vec![arg("a", false), arg("b", true)]), f(vec![arg("x", false)])];
+        assert_eq!(pick(&fs, &["a"]).unwrap().args.len(), 2);
+        assert_eq!(pick(&fs, &["a", "b"]).unwrap().args.len(), 2);
+        assert_eq!(pick(&fs, &["x"]).unwrap().args[0].name, "x");
+        let e = pick(&fs, &["b"]).unwrap_err();
+        assert_eq!(e.status, StatusCode::NOT_FOUND);
+        assert!(e.hint.as_deref().unwrap_or("").contains("f(a, b?) or f(x)"), "{e:?}");
+        let both = vec![f(vec![arg("a", true)]), f(vec![arg("b", true)])];
+        assert_eq!(pick(&both, &[]).unwrap_err().status, StatusCode::MULTIPLE_CHOICES);
+        assert_eq!(sql::arg_text(&json!([1, 2]), Some("integer[]")).as_deref(), Some("{1,2}"));
+        assert_eq!(sql::arg_text(&json!([["a\"b", null]]), Some("text[]")).as_deref(), Some("{{\"a\\\"b\",NULL}}"));
+        assert_eq!(sql::arg_text(&json!([0.5, 1]), Some("vector")).as_deref(), Some("[0.5,1]"));
+        assert_eq!(sql::arg_text(&json!({"k": 1}), Some("jsonb")).as_deref(), Some("{\"k\":1}"));
+        assert_eq!(sql::arg_text(&json!("hi"), Some("text")).as_deref(), Some("hi"));
+        assert_eq!(sql::arg_text(&Value::Null, Some("text")), None);
     }
 }
