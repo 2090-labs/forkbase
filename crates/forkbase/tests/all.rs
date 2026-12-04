@@ -7,6 +7,7 @@ mod actas;
 mod agents;
 mod auth;
 mod builder;
+mod chat;
 mod claims;
 mod daily;
 mod declared;

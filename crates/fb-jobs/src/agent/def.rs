@@ -65,10 +65,22 @@ pub struct Def {
     pub temperature: Option<f64>,
     /// The JSON Schema its final answer is checked against.
     pub output_schema: Option<Value>,
+    /// People may chat with it (`/chat/v1`): each turn runs as the person, held to their rows.
+    pub chat: Option<Chat>,
     pub prompt: String,
 }
 
-const TOP: &[&str] = &["name", "description", "model", "agent", "policy", "tools", "triggers", "limits", "output", "temperature"];
+/// A declared agent's `chat:` setting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chat {
+    /// The column that holds a row's owner (the person's user id): a turn reads and writes only that person's rows
+    /// in tables that have it.
+    pub owner_column: String,
+    /// How many earlier messages of the thread each turn sends the model.
+    pub history: u64,
+}
+
+const TOP: &[&str] = &["name", "description", "model", "agent", "policy", "tools", "triggers", "limits", "output", "temperature", "chat"];
 const LIMITS: &[&str] = &["max_steps", "max_cost_usd", "timeout_s", "max_tokens"];
 
 /// A name for agents, functions, tables: letters, digits and _ (a table may be `schema.table`).
@@ -158,6 +170,7 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
         max_tokens: 4096,
         temperature: None,
         output_schema: None,
+        chat: None,
         prompt: body.trim().to_string(),
     };
     if def.prompt.is_empty() {
@@ -318,6 +331,31 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
         }
         _ => return Err("output: { schema: ./file.schema.json }".into()),
     }
+    match m.get("chat") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => def.chat = Some(Chat { owner_column: "user_id".into(), history: 20 }),
+        Some(Value::Object(o)) => {
+            for k in o.keys() {
+                if k != "owner_column" && k != "history" {
+                    return Err(format!("chat.{k}: only owner_column and history"));
+                }
+            }
+            let owner_column = match o.get("owner_column") {
+                None | Some(Value::Null) => "user_id".to_string(),
+                Some(Value::String(c)) if plain(c) => c.clone(),
+                _ => return Err("chat.owner_column: the column that holds a row's owner (letters, digits and _)".into()),
+            };
+            let history = match o.get("history") {
+                None | Some(Value::Null) => 20,
+                Some(v) => v.as_u64().filter(|n| *n <= 200).ok_or("chat.history: 0 to 200 earlier messages")?,
+            };
+            def.chat = Some(Chat { owner_column, history });
+        }
+        _ => return Err("chat: true, or { owner_column: user_id, history: 20 }".into()),
+    }
+    if def.chat.is_some() && def.output_schema.is_some() {
+        return Err("chat: an agent people chat with answers in text, without output.schema".into());
+    }
     Ok(def)
 }
 
@@ -419,5 +457,17 @@ mod tests {
         assert!(parse("name: a\n", &Map::new()).is_err());
         assert!(parse("---\nname: a\nmodel: m\n---\n\n", &Map::new()).unwrap_err().contains("prompt"));
         assert!(parse("---\nname: a\nmodel: m\noutput: { schema: ./x.json }\n---\nhi\n", &Map::new()).unwrap_err().contains("deployed files"));
+    }
+
+    #[test]
+    fn chat_settings() {
+        let d = parse("---\nname: a\nmodel: m\nchat: true\n---\nhi\n", &Map::new()).unwrap();
+        assert_eq!(d.chat, Some(Chat { owner_column: "user_id".into(), history: 20 }));
+        let d = parse("---\nname: a\nmodel: m\nchat: { owner_column: owner, history: 4 }\n---\nhi\n", &Map::new()).unwrap();
+        assert_eq!(d.chat, Some(Chat { owner_column: "owner".into(), history: 4 }));
+        assert!(parse("---\nname: a\nmodel: m\n---\nhi\n", &Map::new()).unwrap().chat.is_none());
+        assert!(parse("---\nname: a\nmodel: m\nchat: { owner_column: \"a b\" }\n---\nhi\n", &Map::new()).unwrap_err().contains("owner_column"));
+        assert!(parse("---\nname: a\nmodel: m\nchat: { size: 3 }\n---\nhi\n", &Map::new()).unwrap_err().contains("chat.size"));
+        assert!(parse("---\nname: a\nmodel: m\nchat: { history: 900 }\n---\nhi\n", &Map::new()).unwrap_err().contains("history"));
     }
 }

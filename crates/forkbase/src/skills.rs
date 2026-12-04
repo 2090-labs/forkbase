@@ -35,6 +35,7 @@ pub const FILES: &[(&str, &str)] = files![
     "forkbase/references/realtime.md",
     "forkbase/references/storage.md",
     "forkbase/references/agents.md",
+    "forkbase/references/chat.md",
     "forkbase/references/jobs.md",
     "forkbase/references/mcp.md",
     "forkbase/references/sdks.md",

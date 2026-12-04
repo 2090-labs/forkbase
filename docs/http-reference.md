@@ -144,6 +144,17 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/self` | J |
 | GET, PUT | `/self/steps/{name}` | J |
 
+## `/chat/v1`
+
+A person's token (**U**, with the anon key), or the service key with `user_id`. See [Chat](chat.md).
+
+| Method | Path | Key |
+|---|---|---|
+| POST, GET | `/threads` (`?agent=`) | U, S |
+| GET, DELETE | `/threads/{id}` | U, S |
+| POST | `/threads/{id}/messages` (SSE with `Accept: text/event-stream`) | U, S |
+| GET | `/threads/{id}/messages/{reply}/stream` | U, S |
+
 ## MCP and OAuth
 
 | Method | Path | Key |

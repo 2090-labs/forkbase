@@ -39,6 +39,7 @@ export function AgentsMenu() {
         <MenuLink href="/agents/worlds/">Worlds and undo</MenuLink>
         <MenuLink href="/agents/actions/">Actions</MenuLink>
         <MenuLink href="/agents/evals/">Evals</MenuLink>
+        <MenuLink href="/agents/chat/">Chat</MenuLink>
       </MenuSec>
       <MenuSec label="Manage">
         <MenuLink href="/agents/agents/">Agents</MenuLink>

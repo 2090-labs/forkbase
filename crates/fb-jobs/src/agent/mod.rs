@@ -165,13 +165,18 @@ impl Jobs {
                 let agents = self.agents().ok_or_else(|| Stop::Fatal("agents are off on this server".into()))?;
                 agents.tool_grants(&cx.run, &d.role(), &d.read, &d.write).await.map_err(|e| Stop::Retry(format!("setting up its tables' grants: {}", e.message)))?;
             }
-            let user = match input {
-                Value::Null => "Begin.".to_string(),
-                Value::String(s) => s.clone(),
-                Value::Object(o) if o.get("message").and_then(Value::as_str).is_some() && o.len() == 1 => o["message"].as_str().unwrap_or_default().to_string(),
-                v => serde_json::to_string_pretty(v).unwrap_or_default(),
+            let mut messages: Vec<Value> = match chat_history(input) {
+                Some(m) => m,
+                None => {
+                    let user = match input {
+                        Value::Null => "Begin.".to_string(),
+                        Value::String(s) => s.clone(),
+                        Value::Object(o) if o.get("message").and_then(Value::as_str).is_some() && o.len() == 1 => o["message"].as_str().unwrap_or_default().to_string(),
+                        v => serde_json::to_string_pretty(v).unwrap_or_default(),
+                    };
+                    vec![json!({ "role": "user", "content": user })]
+                }
             };
-            let mut messages: Vec<Value> = vec![json!({ "role": "user", "content": user })];
             let mut tool_errors = 0usize;
             let mut repaired = false;
             let mut step = 0u64;
@@ -675,6 +680,34 @@ fn json_in(text: &str) -> Option<Value> {
     serde_json::from_str(rest[..end].trim()).ok()
 }
 
+/// A chat turn's input, `{"messages": [{role, content}, ...]}` (user and assistant texts, the last the person's): the
+/// conversation so far, as the model reads it. None for any other input.
+pub(crate) fn chat_history(input: &Value) -> Option<Vec<Value>> {
+    let o = input.as_object()?;
+    if o.len() != 1 {
+        return None;
+    }
+    let list = o.get("messages")?.as_array()?;
+    let mut out: Vec<Value> = vec![];
+    for m in list {
+        let role = m["role"].as_str().filter(|r| *r == "user" || *r == "assistant")?;
+        let content = m["content"].as_str()?;
+        // two in a row of one role become one message: both formats want them to alternate
+        match out.last_mut() {
+            Some(last) if last["role"] == role => {
+                let joined = format!("{}\n\n{content}", last["content"].as_str().unwrap_or_default());
+                last["content"] = json!(joined);
+            }
+            _ => out.push(json!({ "role": role, "content": content })),
+        }
+    }
+    // the model's turn starts after the person's: the first and last are theirs
+    while out.first().is_some_and(|m| m["role"] != "user") {
+        out.remove(0);
+    }
+    (out.last()?["role"] == "user").then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,5 +724,24 @@ mod tests {
         assert_eq!(json_in("Here:\n```json\n{\"a\": 1}\n```"), Some(json!({ "a": 1 })));
         assert_eq!(tool_name("email.send"), "email_send");
         assert_eq!(result_text(&json!({ "results": [{ "columns": [], "command": "SET" }, { "columns": ["n"], "rows": [{ "n": 1 }] }] })), r#"{"row_count":1,"rows":[{"n":1}]}"#);
+    }
+
+    #[test]
+    fn chat_histories() {
+        let h = chat_history(&json!({ "messages": [
+            { "role": "assistant", "content": "hello" },
+            { "role": "user", "content": "a" },
+            { "role": "user", "content": "b" },
+            { "role": "assistant", "content": "c" },
+            { "role": "user", "content": "d" },
+        ] }))
+        .unwrap();
+        assert_eq!(h.len(), 3);
+        assert_eq!(h[0], json!({ "role": "user", "content": "a\n\nb" }));
+        assert_eq!(h[2]["content"], "d");
+        assert!(chat_history(&json!({ "messages": [{ "role": "user", "content": "a" }, { "role": "assistant", "content": "b" }] })).is_none());
+        assert!(chat_history(&json!({ "messages": [{ "role": "system", "content": "a" }] })).is_none());
+        assert!(chat_history(&json!({ "message": "a" })).is_none());
+        assert!(chat_history(&json!({ "messages": [], "x": 1 })).is_none());
     }
 }

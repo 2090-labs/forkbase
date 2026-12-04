@@ -18,6 +18,7 @@ Key facts for agents:
 - [Realtime](docs/realtime.md): table changes and broadcast over WebSocket
 - [Storage](docs/storage.md): buckets, files, signed URLs, policies, local or S3
 - [Agents](docs/agents.md): runs, propose outcomes, policy rules, approvals, webhooks, events, undo
+- [Chat](docs/chat.md): your app's people chat with a declared agent; threads, SSE turns, each run as the person and held to their rows
 - [Jobs](docs/jobs.md): TypeScript and Python functions, retries, steps, sleep, schedules, triggers, agent functions
 - [MCP](docs/mcp.md): the MCP server, its tools, OAuth 2.1, connecting Claude Code, Cursor, Codex
 - [Observability](docs/observability.md): the run ledger (every step of every agent run), OpenTelemetry GenAI traces, metrics

@@ -62,7 +62,8 @@ impl T {
     }
     /// The run's actions once there are `n` and none is pending or running.
     async fn settled(&self, run: &str, n: usize) -> Vec<Value> {
-        for _ in 0..150 {
+        // up to a minute: on a busy machine (the whole suite at once) an action's first try can take a while
+        for _ in 0..300 {
             let (s, v) = self.svc(M::GET, &format!("/gateway/v1/actions?run={run}"), None).await;
             assert_eq!(s, 200, "{v}");
             let list = v["actions"].as_array().cloned().unwrap_or_default();
