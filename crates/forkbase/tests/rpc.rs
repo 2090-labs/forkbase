@@ -180,7 +180,7 @@ async fn flow(r: &forkbase::Running, mode: DbMode) {
 
     if mode == DbMode::Chronos {
         let res = t.post("near", None, json!({"v": [0, 1, 0]})).await;
-        assert_eq!((res.status, &res.body), (200, &json!(1.0)), "a vector argument: {}", res.body);
+        assert_eq!((res.status, res.body.as_f64()), (200, Some(1.0)), "a vector argument: {}", res.body);
     }
 }
 
