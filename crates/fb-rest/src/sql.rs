@@ -4,7 +4,7 @@
 
 use crate::error::{Res, RestError};
 use crate::query::{Cond, Item, Op, Order, Query, Val};
-use crate::schema::{Schema, Table, ident};
+use crate::schema::{Function, Returns, Schema, Table, ident};
 use serde_json::Value;
 
 /// A statement and its parameters (all text, cast in the SQL).
@@ -188,23 +188,100 @@ fn select_list(s: &Schema, t: &Table, q: &str, items: &[Item], depth: u8) -> Res
 
 /// The rows a read returns, as one JSON array (`text`), and, if `count`, the number of rows matching in all.
 pub fn read(s: &Schema, t: &Table, q: &Query, limit: u64, offset: u64, count: bool) -> Res<(Stmt, Option<Stmt>)> {
-    let mut st = Stmt::default();
+    read_from(s, t, q, limit, offset, count, Stmt::default(), &t.sql())
+}
+
+/// `read` over `from` (a table, or a function's call whose parameters are already in `st`), its rows shaped as `t`'s.
+#[allow(clippy::too_many_arguments)]
+fn read_from(s: &Schema, t: &Table, q: &Query, limit: u64, offset: u64, count: bool, mut st: Stmt, from: &str) -> Res<(Stmt, Option<Stmt>)> {
+    let mut counted = if count { Some(Stmt { sql: String::new(), params: st.params.clone() }) } else { None };
     let list = select_list(s, t, "t0", &q.select, 0)?;
     let w = where_clause(&mut st, t, Some("t0"), &q.filters)?;
     let o = order_clause(t, Some("t0"), &q.order)?;
     st.sql = format!(
-        "select coalesce(json_agg(r), '[]')::text from (select {list} from {} as t0{w}{o} limit {limit} offset {offset}) r",
-        t.sql()
+        "select coalesce(json_agg(r), '[]')::text from (select {list} from {from} as t0{w}{o} limit {limit} offset {offset}) r"
     );
-    let counted = if count {
-        let mut c = Stmt::default();
-        let w = where_clause(&mut c, t, Some("t0"), &q.filters)?;
-        c.sql = format!("select count(*) from {} as t0{w}", t.sql());
-        Some(c)
-    } else {
-        None
-    };
+    if let Some(c) = counted.as_mut() {
+        let w = where_clause(c, t, Some("t0"), &q.filters)?;
+        c.sql = format!("select count(*) from {from} as t0{w}");
+    }
     Ok((st, counted))
+}
+
+/// An argument's value as the text its type reads: a JSON array as a Postgres array for an array type (`{1,2}`), as
+/// JSON otherwise (`json`, `jsonb`, and `vector`, which reads `[1,2,3]`); an object as JSON; `None` for null.
+pub fn arg_text(v: &Value, ty: Option<&str>) -> Option<String> {
+    fn elem(v: &Value) -> String {
+        match v {
+            Value::Null => "NULL".into(),
+            Value::Array(a) => format!("{{{}}}", a.iter().map(elem).collect::<Vec<_>>().join(",")),
+            Value::String(x) => format!("\"{}\"", x.replace('\\', "\\\\").replace('"', "\\\"")),
+            Value::Object(_) => format!("\"{}\"", v.to_string().replace('\\', "\\\\").replace('"', "\\\"")),
+            x => x.to_string(),
+        }
+    }
+    match v {
+        Value::Null => None,
+        Value::String(x) => Some(x.clone()),
+        Value::Array(_) if ty.is_some_and(|t| t.ends_with("[]")) => Some(elem(v)),
+        x => Some(x.to_string()),
+    }
+}
+
+/// A call of `f` with `args` (name, value as text or `None` for null), as one JSON array of what it returns (`text`)
+/// and, if `count` and it returns rows, their number. Rows of a table or of `returns table(...)` take `q`'s select,
+/// filters, order and paging like a table's; a column of values takes only paging, and one value none of them.
+#[allow(clippy::too_many_arguments)]
+pub fn call(
+    s: &Schema,
+    f: &Function,
+    args: &[(String, Option<String>)],
+    q: &Query,
+    limit: u64,
+    offset: u64,
+    count: bool,
+) -> Res<(Stmt, Option<Stmt>)> {
+    let mut st = Stmt::default();
+    let mut passed = vec![];
+    for (name, v) in args {
+        let a = f.args.iter().find(|a| &a.name == name).ok_or_else(|| RestError::parse(format!("{}: no argument {name}", f.name)))?;
+        let val = match (v, &a.ty) {
+            (None, Some(ty)) => format!("cast(null as {ty})"),
+            (None, None) => "null".into(),
+            (Some(x), Some(ty)) => st.param(x.clone(), ty),
+            (Some(x), None) => st.param(x.clone(), "text"),
+        };
+        passed.push(format!("{} => {val}", ident(name)));
+    }
+    let from = format!("{}({})", f.sql(), passed.join(", "));
+    let shaped = q.select != vec![Item::Star] || !q.filters.is_empty() || !q.order.is_empty();
+    let table = match &f.returns {
+        Returns::Table(ts, tn) => s.table(ts, tn).cloned(),
+        Returns::Columns(cols) => Some(Table { schema: f.schema.clone(), name: f.name.clone(), view: true, columns: cols.clone(), pk: vec![] }),
+        _ => None,
+    };
+    match table {
+        Some(t) if f.set => read_from(s, &t, q, limit, offset, count, st, &from),
+        _ if shaped => Err(RestError::parse(format!(
+            "{} returns {}: select, filters and order apply to functions that return rows",
+            f.name,
+            if f.set { "a column of values" } else { "one value" }
+        ))),
+        _ => {
+            let counted = if count && f.set {
+                Some(Stmt { sql: format!("select count(*) from {from} as r"), params: st.params.clone() })
+            } else {
+                None
+            };
+            st.sql = if f.set {
+                // a column of values, paged; `p(r)` names the value so it is aggregated as itself, not as a row
+                format!("select coalesce(json_agg(r), '[]')::text from (select r from {from} as r limit {limit} offset {offset}) as p(r)")
+            } else {
+                format!("select coalesce(json_agg(r), '[]')::text from {from} as r")
+            };
+            Ok((st, counted))
+        }
+    }
 }
 
 /// What a write returns: the changed rows (shaped by `select`) as one JSON array, from the CTE `w`.

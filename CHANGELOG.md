@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Functions over REST: `GET`/`POST /rest/v1/rpc/<function>` calls a function of a served schema by its argument names,
+  as PostgREST does, so `supabase.rpc()` works. Rows come back filtered, ordered and paged like a table's; one value as
+  JSON; void as 204. Overloads, defaults, JSON, array and `vector` arguments; `GET` for stable functions only; it runs
+  as the caller, under their grants and row-level security. `GET /rest/v1/` lists the functions too.
+
 ## 0.5.0 (2026-12-05)
 
 - Tool gateway: agents call the tools of other MCP servers (connections of kind `mcp`) through Forkbase. Each tool

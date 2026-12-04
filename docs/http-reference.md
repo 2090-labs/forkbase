@@ -50,6 +50,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 |---|---|---|
 | GET | `/` | A, U, S |
 | GET, POST, PATCH, DELETE | `/{table}` | A, U, S (as RLS allows) |
+| GET (stable functions), POST | `/rpc/{function}` | A, U, S (as grants and RLS allow) |
 
 ## `/realtime/v1`
 
