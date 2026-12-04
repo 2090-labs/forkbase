@@ -2,14 +2,15 @@
 
 import "../../ops.css";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { JobsMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, Pill, SearchField, Sheet, Tabs, useConfirm, useToast, Select, Check } from "@/components/ui";
+import { Btn, Callout, Check, Cli, Empty, Failed, Kv, Pill, SearchField, Select, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
 import { BarList, Card, ConsoleHead, Fact } from "@/components/console";
 import { countBy, CopyBtn } from "@/components/ops-kit";
 import { api, Fn, Table, Trigger } from "@/lib/api";
-import { useApi } from "@/lib/hooks";
+import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num } from "@/lib/format";
 
 const EVENTS = ["run.held", "run.merged", "run.rejected", "run.undone", "job.failed", "job.succeeded", "effect.*"];
@@ -51,8 +52,14 @@ export default function Triggers() {
       toast.bad(e.message);
     }
   };
-  return (
-    <Frame section="jobs" menuTitle="Jobs" menu={<JobsMenu />}>
+  const [q, setQ] = useQuery();
+  const wide = useWide();
+  const open = q.get("id");
+  const sel = all.find((t) => t.id === open) ?? null;
+  const go = (id: string) => setQ({ id }, false);
+  const steps = useSteps(useMemo(() => shown.map((t) => t.id), [shown]), open, go);
+  const head = (
+    <>
       <ConsoleHead
         title="Triggers"
         info="A job for each change or event. A table trigger's job gets the changed row as its payload, as Supabase's database webhooks send it."
@@ -69,79 +76,124 @@ export default function Triggers() {
         <Btn kind="primary" icon="plus" onClick={() => setMaking(true)}>New trigger</Btn>
       </ConsoleHead>
       <Failed error={list.error} what="triggers" />
-
-      <div className="ov-grid">
-        <Matrix all={all} loaded={!!list.data} />
-        <div className="op-side">
-          <Card title="By function" flush>
-            {all.length ? (
-              <BarList labelWidth="14ch" rows={countBy(all, (t) => t.function).slice(0, 7).map(([f, n]) => ({ key: f, label: <span className="mono">{f}</span>, n, href: `/jobs/?function=${encodeURIComponent(f)}` }))} />
+    </>
+  );
+  const queue = (
+    <Queue
+      label="Triggers"
+      head={
+        <>
+          <div className="rn-tabs">
+            <Tabs small label="Kind" value={view} onChange={setView} tabs={[
+              { id: "all", label: "All", n: list.data ? num(all.length) : null },
+              { id: "table", label: "Tables", n: list.data ? num(nTable) : null },
+              { id: "event", label: "Events", n: list.data ? num(nEvent) : null },
+            ]} />
+          </div>
+          <QueueTools>
+            <span className="apv-find"><SearchField value={find} onChange={setFind} placeholder="Search by function, table or event" label="Search triggers" /></span>
+            <Btn kind="ghost" iconOnly icon="refresh" aria-label="Refresh" onClick={() => void list.reload()} />
+          </QueueTools>
+        </>
+      }
+      loading={!list.data && !list.error}
+      empty={
+        list.data && !all.length ? (
+          <Empty icon="zap" title="No triggers yet">Start a job when an order is inserted, or when an agent&apos;s run is held for review.</Empty>
+        ) : list.data && !shown.length ? (
+          <Empty icon="search" title="No triggers match">Change the kind or the search.</Empty>
+        ) : null
+      }
+      foot={<><span>{num(shown.length)} {shown.length === 1 ? "trigger" : "triggers"}</span><span className="sp" /><span><kbd>J</kbd> <kbd>K</kbd> move</span></>}
+    >
+      {shown.map((t) => (
+        <Item
+          key={t.id}
+          on={open === t.id}
+          onOpen={() => go(t.id)}
+          title={<span className="mono">{t.function}</span>}
+          meta={
+            t.kind === "table" ? (
+              <><Pill>table</Pill><span className="mono">{t.table}</span><span>{t.ops?.join(", ")}</span>{!t.enabled && <Pill>paused</Pill>}</>
             ) : (
-              <p className="op-none">{list.data ? "No triggers yet." : "Loading…"}</p>
-            )}
-          </Card>
-          <Card title="Events" flush>
-            {nEvent ? (
-              <BarList labelWidth="14ch" rows={countBy(all.filter((t) => t.kind === "event"), (t) => t.event).slice(0, 7).map(([e, n]) => ({ key: e, label: <span className="mono">{e}</span>, n, color: "var(--info)" }))} />
-            ) : (
-              <p className="op-none">{list.data ? "No event triggers." : "Loading…"}</p>
-            )}
-          </Card>
-        </div>
+              <><Pill tone="info-p">event</Pill><span className="mono">{t.event}</span>{!t.enabled && <Pill>paused</Pill>}</>
+            )
+          }
+          aside={<span className="num muted">{ago(t.created_at).replace(" ago", "")}</span>}
+        />
+      ))}
+    </Queue>
+  );
+  const summary = (
+    <Summary>
+      <Matrix all={all} loaded={!!list.data} />
+      <div className="apv-sum-grid">
+        <Card title="By function" flush>
+          {all.length ? (
+            <BarList labelWidth="14ch" rows={countBy(all, (t) => t.function).slice(0, 7).map(([f, n]) => ({ key: f, label: <span className="mono">{f}</span>, n, href: `/jobs/?function=${encodeURIComponent(f)}` }))} />
+          ) : (
+            <p className="op-none">{list.data ? "No triggers yet." : "Loading…"}</p>
+          )}
+        </Card>
+        <Card title="Events" flush>
+          {nEvent ? (
+            <BarList labelWidth="14ch" rows={countBy(all.filter((t) => t.kind === "event"), (t) => t.event).slice(0, 7).map(([e, n]) => ({ key: e, label: <span className="mono">{e}</span>, n, color: "var(--info)" }))} />
+          ) : (
+            <p className="op-none">{list.data ? "No event triggers." : "Loading…"}</p>
+          )}
+        </Card>
       </div>
-
-      <section className="card ov-card op-list" aria-labelledby="tr-list-h">
-        <div className="ov-card-h">
-          <h2 id="tr-list-h">All triggers</h2>
-          <span className="ov-n num">{num(shown.length)}</span>
-          <span className="sp" />
-          <SearchField value={find} onChange={setFind} placeholder="Search by function, table or event" label="Search triggers" />
-        </div>
-        <div className="op-tabs">
-          <Tabs small label="Kind" value={view} onChange={setView} tabs={[
-            { id: "all", label: "All", n: list.data ? num(all.length) : null },
-            { id: "table", label: "Tables", n: list.data ? num(nTable) : null },
-            { id: "event", label: "Events", n: list.data ? num(nEvent) : null },
-          ]} />
-        </div>
-        <div className="scroll" tabIndex={0} role="region" aria-label="Triggers">
-          <table className="ov-table op-table">
-            <thead>
-              <tr><th>Function</th><th>On</th><th className="right">Created</th><th className="right"><span className="sr">Actions</span></th></tr>
-            </thead>
-            {!list.data ? (
-              <LoadingRows cols={4} rows={2} />
-            ) : (
-              <tbody>
-                {shown.map((t) => (
-                  <tr key={t.id}>
-                    <td>
-                      <div className="t mono"><Link href={`/jobs/functions/?name=${encodeURIComponent(t.function)}`}>{t.function}</Link> {!t.enabled && <Pill>paused</Pill>}</div>
-                      <div className="sub op-sub"><span className="mono">{t.id}</span><CopyBtn text={t.id} what={`trigger id ${t.id}`} /></div>
-                    </td>
-                    <td>
-                      {t.kind === "table" ? (
-                        <span className="gap2"><Pill>table</Pill><span className="mono">{t.table}</span><span className="muted">{t.ops?.join(", ")}</span></span>
-                      ) : (
-                        <span className="gap2"><Pill tone="info-p">event</Pill><span className="mono">{t.event}</span></span>
-                      )}
-                    </td>
-                    <td className="right num muted">{ago(t.created_at)}</td>
-                    <td className="right">
-                      <div className="gap2" style={{ justifyContent: "flex-end" }}>
-                        <Btn small onClick={() => void toggle(t)}>{t.enabled ? "Pause" : "Resume"}</Btn>
-                        <Btn small kind="danger" onClick={() => void remove(t)}>Delete</Btn>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            )}
-          </table>
-          {list.data && !all.length && <Empty icon="zap" title="No triggers yet">Start a job when an order is inserted, or when an agent&apos;s run is held for review.</Empty>}
-          {list.data && !!all.length && !shown.length && <Empty icon="search" title="No triggers match">Change the kind or the search.</Empty>}
-        </div>
-      </section>
+    </Summary>
+  );
+  const pane = (w: boolean) => (
+    <Pane
+      open={!!sel}
+      wide={w}
+      onClose={() => setQ({ id: null }, false)}
+      title={sel ? sel.function : "Trigger"}
+      head={sel && <>{sel.enabled ? <Pill tone="ok-p">active</Pill> : <Pill>paused</Pill>}<CopyBtn text={sel.id} what={`trigger id ${sel.id}`} /></>}
+      {...steps}
+      foot={
+        sel && (
+          <>
+            <Btn kind="danger" onClick={() => void remove(sel)}>Delete</Btn>
+            <span className="sp" />
+            <Link className="btn" href={`/jobs/?function=${encodeURIComponent(sel.function)}`}>Its jobs</Link>
+            <Btn onClick={() => void toggle(sel)}>{sel.enabled ? "Pause" : "Resume"}</Btn>
+          </>
+        )
+      }
+    >
+      {sel && (
+        <>
+          <Kv
+            rows={[
+              ["Function", <Link key="f" className="mono" href={`/jobs/functions/?name=${encodeURIComponent(sel.function)}`}>{sel.function}</Link>],
+              ["Kind", sel.kind === "table" ? "a change to a table" : "an event"],
+              ...(sel.kind === "table"
+                ? ([
+                    ["Table", <Link key="t" className="mono" href={`/tables/?t=${encodeURIComponent(sel.table ?? "")}`}>{sel.table}</Link>],
+                    ["Changes", <span key="o" className="gap2">{OPS.filter((o) => (sel.ops ?? []).includes(o)).map((o) => <Pill key={o} tone="ok-p">{o}</Pill>)}</span>],
+                  ] as [string, React.ReactNode][])
+                : ([["Event", <span key="e" className="mono">{sel.event}</span>]] as [string, React.ReactNode][])),
+              ["Created", ago(sel.created_at)],
+              ["Id", <span key="i" className="mono">{sel.id}</span>],
+            ]}
+          />
+          <div className="stack">
+            <span className="label">Payload each job gets</span>
+            <pre className="code" tabIndex={0}>{sel.kind === "table" ? `{ "type": "INSERT" | "UPDATE" | "DELETE",\n  "table": "${(sel.table ?? "").split(".").pop()}",\n  "schema": "${(sel.table ?? "public.").split(".")[0]}",\n  "record": { ... },\n  "old_record": { ... } }` : `{ "event": "${sel.event}", ... }`}</pre>
+          </div>
+        </>
+      )}
+    </Pane>
+  );
+  return (
+    <Frame section="jobs" menuTitle="Jobs" menu={<JobsMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {sel ? pane(true) : summary}
+      </Inbox>
+      {!wide && pane(false)}
       <NewTrigger open={making} onClose={() => setMaking(false)} onDone={() => { setMaking(false); void list.reload(); }} />
     </Frame>
   );
