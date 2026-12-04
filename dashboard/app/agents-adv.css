@@ -1,0 +1,57 @@
+/* ---- agents pages, advanced parts (components/agents-adv.tsx) ---- */
+.av-chg{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;font-size:var(--text-xs)}
+.av-chg b{font:600 var(--text-xs)/1 var(--font-mono)}
+.av-chg .ins{color:var(--success)}
+.av-chg .upd{color:var(--warning)}
+.av-chg .del{color:var(--destructive)}
+.av-chg .ellipsis{min-width:0}
+.av-days{display:flex;flex-direction:column;gap:var(--space-2)}
+.av-bars{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:5px;align-items:end;border-bottom:1px solid var(--border)}
+.av-col{height:100%;display:flex;align-items:flex-end;border-radius:var(--radius-sm) var(--radius-sm) 0 0;transition:background-color var(--dur) var(--ease)}
+.av-col:hover{background:var(--bg-hover)}
+.av-stack{width:100%;display:flex;flex-direction:column-reverse;gap:1px;min-height:0;border-radius:3px 3px 0 0;overflow:hidden}
+.av-stack i{display:block;min-height:2px}
+.av-axis{display:flex;justify-content:space-between;font-size:var(--text-2xs);color:var(--fg-muted)}
+.av-legend{display:flex;flex-wrap:wrap;gap:var(--space-4);font-size:var(--text-xs);color:var(--fg-lighter)}
+.av-legend span{display:inline-flex;align-items:center;gap:6px}
+.av-legend i{width:8px;height:8px;border-radius:2px}
+.av-cb{width:15px;height:15px;accent-color:var(--brand-fill);cursor:pointer;vertical-align:middle}
+.av-cbcell{width:36px;padding-right:0 !important}
+.av-selbar{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-5);background:var(--brand-soft);border-bottom:1px solid var(--brand-border);font-size:var(--text-sm)}
+.av-selbar .sp{flex:1}
+.av-x{font:inherit;font-size:var(--text-sm);color:var(--fg-lighter);background:none;border:0;cursor:pointer;padding:0 var(--space-2)}
+.av-x:hover{color:var(--fg)}
+.av-warn{color:var(--warning)}
+.av-filters{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-5);border-bottom:1px solid var(--border);flex-wrap:wrap}
+.av-filters .sh-tabs{border-bottom:0}
+.av-filters .sp{flex:1}
+.av-fixed{table-layout:fixed;width:100%}
+.av-fixed td,.av-fixed th{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.av-rate{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.av-rate .q-bar{width:54px;flex:none}
+.av-spark{width:84px;height:24px;display:block}
+.av-spark .spark{width:100%;height:100%}
+.av-rules{display:flex;flex-wrap:wrap;gap:4px}
+.av-rule{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--border-control);border-radius:var(--radius-sm);background:var(--bg-surface-200);font:400 var(--text-2xs)/1 var(--font-mono);color:var(--fg-light);white-space:nowrap}
+.av-rule b{font-weight:600;color:var(--fg)}
+.av-chips{display:inline-flex;gap:var(--space-2);margin-left:var(--space-3);flex-wrap:wrap}
+.av-why{height:30px;width:240px;font-size:var(--text-sm)}
+.av-act{display:inline-flex;align-items:center;gap:var(--space-2);color:inherit;text-decoration:none}
+.av-act:hover .num{color:var(--fg);text-decoration:underline}
+.av-meter{position:relative;display:block;width:44px;height:6px;flex:none;border-radius:3px;background:var(--bg-surface-300);overflow:hidden}
+.av-meter i{position:absolute;inset:0 auto 0 0;border-radius:3px}
+.ag-table .t .pill{margin-left:var(--space-2)}
+.av-life{display:block;margin:4px 0 0 auto;width:64px;height:3px;border-radius:2px;background:var(--bg-surface-300);overflow:hidden}
+.av-life i{display:block;height:100%}
+.av-folder{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0;max-width:52%;font-size:var(--text-xs);color:var(--fg-lighter)}
+.av-pol td{white-space:normal}
+.av-pol td.muted.ellipsis,.av-pol td .t{white-space:nowrap}
+.av-pol .ap-chip{max-width:100%}
+.av-polsub{display:flex;align-items:center;gap:6px;margin-top:4px;min-width:0}
+.av-polsub .pill{height:19px;padding:0 6px;font-size:var(--text-2xs)}
+.av-pol td{padding-top:var(--space-3);padding-bottom:var(--space-3);vertical-align:top;height:auto}
+.av-pol td.right{vertical-align:top}
+.av-pol td.right{white-space:nowrap}
+.av-model{min-width:0;max-width:100%}
+.av-model .logo{flex:none;color:var(--fg-lighter)}
+.av-price{justify-content:flex-end;width:100%}

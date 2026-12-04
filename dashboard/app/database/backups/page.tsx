@@ -1,13 +1,14 @@
 "use client";
 
 import "../../data.css";
-import { useState } from "react";
+import "../../storage-rt.css";
+import { useMemo, useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Copy, Empty, Failed, LoadingRows, Num, Pill, Sheet, useToast } from "@/components/ui";
-import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis } from "@/components/console";
+import { Btn, Callout, Cli, Copy, Empty, Failed, Icon, LoadingRows, Menu, Num, Pill, SearchField, Sheet, useToast } from "@/components/ui";
+import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis, Spark } from "@/components/console";
 import { api, apiBase, call } from "@/lib/api";
-import { useApi } from "@/lib/hooks";
+import { useApi, useStored } from "@/lib/hooks";
 import { ago, bytes, num, when } from "@/lib/format";
 
 type Chronos = {
@@ -19,6 +20,13 @@ type Chronos = {
 };
 type Postgres = { mode: "postgres"; pg_dump: { path: string; version: string | null } | null; server_version: string };
 
+/** A span of milliseconds as a short duration. */
+const span = (ms: number) => {
+  const s = Math.round(ms / 1000);
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  return s < 120 ? `${s}s` : s < 7200 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+};
+
 export default function Backups() {
   const { project } = useProject();
   const b = useApi<Chronos | Postgres>("/platform/v1/backups");
@@ -28,6 +36,7 @@ export default function Backups() {
     <Frame section="database" menuTitle="Database" menu={<DatabaseMenu />}>
       <ConsoleHead
         title="Backups"
+        info={d?.mode === "postgres" ? "Postgres mode: download a dump of the database. Point-in-time recovery is your Postgres host's job." : "Checkpoints name a moment of main to restore to; backups are full copies of the engine's folder."}
         facts={
           <>
             <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos engine" : "Postgres"} detail={project.database.version} />
@@ -41,7 +50,9 @@ export default function Backups() {
             {d?.mode === "postgres" && <Health ok={d.pg_dump ? true : false} label="pg_dump" detail={d.pg_dump ? d.pg_dump.version ?? d.pg_dump.path : "not installed"} />}
           </>
         }
-      />
+      >
+        <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void b.reload()} />
+      </ConsoleHead>
       <Failed error={b.error} what="backups" />
       {!d ? (
         !b.error && <div className="card"><table><LoadingRows cols={3} /></table></div>
@@ -54,18 +65,39 @@ export default function Backups() {
   );
 }
 
+type BSort = "name" | "at" | "files" | "bytes";
+
 function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
   const { admin } = useCan();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [mark, setMark] = useState("");
+  const [find, setFind] = useState("");
+  const [sort, setSort] = useState<{ by: BSort; desc: boolean }>({ by: "at", desc: true });
   const [restore, setRestore] = useState<{ checkpoint?: string; at?: string } | null>(null);
   const checkpoints = [...d.checkpoints].sort((a, b) => b.at - a.at);
-  const backups = [...d.backups].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  const shownCps = checkpoints.filter((c) => !find.trim() || c.name.toLowerCase().includes(find.trim().toLowerCase()));
+  const byTime = [...d.backups].filter((x) => x.at).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  const backups = useMemo(() => {
+    const v = (x: Chronos["backups"][number]) => (sort.by === "at" ? x.at ?? 0 : sort.by === "files" ? x.files : sort.by === "bytes" ? x.bytes : 0);
+    return [...d.backups].sort((a, b) => {
+      const r = sort.by === "name" ? a.name.localeCompare(b.name) : v(a) - v(b);
+      return sort.desc ? -r : r;
+    });
+  }, [d.backups, sort]);
   const total = d.backups.reduce((a, x) => a + x.bytes, 0);
   const files = d.backups.reduce((a, x) => a + x.files, 0);
   const biggest = Math.max(1, ...d.backups.map((x) => x.bytes));
-  const newest = backups[0];
+  const newest = byTime[byTime.length - 1] ?? [...d.backups].sort((a, b) => b.name.localeCompare(a.name))[0];
+  const prev = byTime.length > 1 ? byTime[byTime.length - 2] : null;
+  const gaps = byTime.slice(1).map((x, i) => (x.at ?? 0) - (byTime[i].at ?? 0)).sort((a, b) => a - b);
+  const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
+  const path = (name: string) => `${d.folder.replace(/\/$/, "")}/${name}`;
+  const restoreCmds = (name?: string) => d.restore_from_backup.split("; ").map((l) => (name ? l.replace("<name>", name) : l)).join("\n");
+  const copyText = (v: string, what: string) => {
+    void navigator.clipboard?.writeText(v);
+    toast.ok(`Copied ${what}`);
+  };
   const backupNow = async () => {
     setBusy(true);
     try {
@@ -88,101 +120,222 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
       toast.bad(e.message);
     }
   };
+  const th = (by: BSort, label: string, right?: boolean) => (
+    <th className={right ? "right" : undefined} aria-sort={sort.by === by ? (sort.desc ? "descending" : "ascending") : "none"}>
+      <button type="button" className="sr-sort" onClick={() => setSort((s) => ({ by, desc: s.by === by ? !s.desc : by !== "name" }))}>
+        {label}
+        {sort.by === by && <Icon name={sort.desc ? "down" : "up"} size={12} />}
+      </button>
+    </th>
+  );
   return (
     <>
       {!admin && <Callout tone="info" title="Admins make and restore backups">You can see them here.</Callout>}
       <Kpis label="Backups">
         <Kpi label="Checkpoints" value={<Num n={checkpoints.length} />} sub={checkpoints[0] ? `latest ${checkpoints[0].name}, ${ago(checkpoints[0].at)}` : "none made"} />
-        <Kpi label="Backups" value={<Num n={backups.length} />} sub={newest ? `latest ${newest.at ? ago(newest.at) : newest.name}` : "none in the data folder"} tone={backups.length ? undefined : "warn"} />
-        <Kpi label="Backup size" value={bytes(total)} sub={`${num(files)} files in all`} />
-        <Kpi label="Newest backup" value={newest ? bytes(newest.bytes) : "—"} sub={newest ? `${num(newest.files)} files` : "back up to see one"} />
+        <Kpi label="Backups" value={<Num n={d.backups.length} />} sub={newest ? `latest ${newest.at ? ago(newest.at) : newest.name}` : "none in the data folder"} tone={d.backups.length ? undefined : "warn"} />
+        <Kpi label="Backup size" value={bytes(total)} sub={`${num(files)} files in all`} spark={byTime.length > 1 ? <Spark values={byTime.map((x) => x.bytes)} /> : undefined} />
+        <Kpi
+          label="Newest backup"
+          value={newest ? bytes(newest.bytes) : "—"}
+          sub={newest ? (prev ? `${newest.bytes >= prev.bytes ? "+" : "−"}${bytes(Math.abs(newest.bytes - prev.bytes))} on the one before` : `${num(newest.files)} files`) : "back up to see one"}
+        />
+        <Kpi label="Typical gap" value={medianGap !== null ? span(medianGap) : "—"} sub={medianGap !== null ? `median of ${num(gaps.length)} between backups` : "needs two backups"} />
       </Kpis>
+
+      <Card
+        title="Timeline"
+        count={num(checkpoints.length + byTime.length)}
+        info="Checkpoints and backups by when they were made. A checkpoint's mark restores main to it (admins)."
+        actions={
+          <span className="sr-legend">
+            <span><i className="sr-k cp" />Checkpoint</span>
+            <span><i className="sr-k bk" />Backup</span>
+          </span>
+        }
+      >
+        <Timeline
+          checkpoints={checkpoints}
+          backups={byTime.map((x) => ({ name: x.name, at: x.at ?? 0, bytes: x.bytes }))}
+          onCheckpoint={admin ? (name) => setRestore({ checkpoint: name }) : undefined}
+        />
+      </Card>
+
       <div className="ov-grid">
         <Card
           title="Checkpoints"
           count={num(checkpoints.length)}
           flush
+          actions={checkpoints.length > 6 && <SearchField value={find} onChange={setFind} placeholder="Find a checkpoint" label="Find a checkpoint" />}
         >
           {admin && (
-            <form className="dt-mark" onSubmit={(e) => { e.preventDefault(); void checkpoint(); }}>
-              <input className="in mono" value={mark} onChange={(e) => setMark(e.target.value)} placeholder="before-migration" aria-label="Checkpoint name" />
+            <form className="dt-mark sr-mark" onSubmit={(e) => { e.preventDefault(); void checkpoint(); }}>
+              <input className="in mono" value={mark} onChange={(e) => setMark(e.target.value)} placeholder="before-migration" aria-label="Checkpoint name" maxLength={80} />
               <Btn type="submit" icon="plus" disabled={!mark.trim()}>Make a checkpoint</Btn>
             </form>
           )}
-          {checkpoints.length ? (
-            <ol className="dt-tl" aria-label="Checkpoints, newest first">
-              {checkpoints.map((c) => (
-                <li key={c.name}>
-                  <i className="dt-dot" aria-hidden="true" />
-                  <span className="ellipsis">
-                    <span className="n">{c.name}</span>
-                    <span className="w"> · {when(c.at)}</span>
-                  </span>
-                  <span className="muted num" title={when(c.at)}>{ago(c.at)}</span>
-                  <span>{admin && <Btn small onClick={() => setRestore({ checkpoint: c.name })}>Restore main to it</Btn>}</span>
-                </li>
-              ))}
-            </ol>
+          {shownCps.length ? (
+            <div className="scroll" tabIndex={0} role="region" aria-label="Checkpoints, newest first">
+              <table className="ov-table sr-table">
+                <thead><tr><th>Name</th><th>Made</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
+                <tbody>
+                  {shownCps.map((c, i) => (
+                    <tr key={c.name}>
+                      <td>
+                        <span className="sr-cpname">
+                          <i className={`sr-k cp${i === 0 && !find ? " on" : ""}`} aria-hidden="true" />
+                          <span className="t mono ellipsis">{c.name}</span>
+                          {i === 0 && !find && <Pill tone="info-p">latest</Pill>}
+                        </span>
+                      </td>
+                      <td className="muted num" title={when(c.at)}>{when(c.at)} <span className="sr-dim">· {ago(c.at)}</span></td>
+                      <td className="right">
+                        <span className="sr-acts">
+                          <Btn kind="ghost" iconOnly small icon="copy" aria-label={`Copy the name ${c.name}`} onClick={() => copyText(c.name, `the name ${c.name}`)} />
+                          {admin && <Btn small icon="undo" onClick={() => setRestore({ checkpoint: c.name })}>Restore</Btn>}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : checkpoints.length ? (
+            <p className="pa-empty sr-empty">No checkpoint matches “{find}”.</p>
           ) : (
             <Empty icon="clock" title="No checkpoints yet">Make one before a migration or a big import, to come back to it by name.</Empty>
           )}
         </Card>
         <div className="dt-side">
           <Card title="Point in time" info="Restoring writes the old rows back as a new change. What it replaced stays in history, so you can restore forward again.">
-            <p className="muted">main can go back to any moment the engine still keeps, or to a checkpoint.</p>
-            {admin && <div><Btn icon="undo" onClick={() => setRestore({ at: "" })}>Restore to a time</Btn></div>}
+            <KeyList
+              rows={[
+                { k: "Branch", v: "main" },
+                { k: "Oldest checkpoint", v: checkpoints.length ? when(checkpoints[checkpoints.length - 1].at) : "—", plain: true },
+                { k: "Accepts", v: <span className="muted">a time (UTC), a time ago, or a checkpoint</span>, plain: true },
+              ]}
+            />
+            {admin && <div className="sr-row"><Btn icon="undo" onClick={() => setRestore({ at: "" })}>Restore to a time</Btn></div>}
           </Card>
-          <Card title="Start from a backup" actions={<Copy text={d.restore_from_backup.split("; ").join("\n")} label="the commands" show="Copy" />}>
-            <pre className="code" tabIndex={0}>{d.restore_from_backup.split("; ").join("\n")}</pre>
+          <Card title="Start from a backup" info="Run on the server, with Forkbase stopped. Each backup's menu copies these with its name filled in." actions={<Copy text={restoreCmds()} label="the commands" show="Copy" />}>
+            <pre className="code sr-pre" tabIndex={0}>{restoreCmds()}</pre>
           </Card>
         </div>
       </div>
+
       <Card
         title="Backups"
-        count={num(backups.length)}
+        count={num(d.backups.length)}
+        info={<>A full copy of the database folder, made while it serves, into {d.folder}. Copy that folder off the server too.</>}
         flush
-        actions={admin && <Btn kind="primary" small icon="archive" disabled={busy} onClick={() => void backupNow()}>{busy ? "Backing up…" : "Back up now"}</Btn>}
+        actions={
+          <>
+            <span className="mono muted sr-file ellipsis" title={d.folder}>{d.folder}</span>
+            <Btn kind="ghost" iconOnly small icon="copy" aria-label="Copy the backups folder" onClick={() => copyText(d.folder, "the backups folder")} />
+            {admin && <Btn kind="primary" small icon="archive" disabled={busy} onClick={() => void backupNow()}>{busy ? "Backing up…" : "Back up now"}</Btn>}
+          </>
+        }
       >
         <div className="scroll" tabIndex={0} role="region" aria-label="Backups">
-          <table className="dt-table ov-table">
-            <thead><tr><th>Backup</th><th>Made</th><th className="right">Files</th><th className="right">Size</th></tr></thead>
+          <table className="dt-table ov-table sr-table">
+            <thead><tr>{th("name", "Backup")}{th("at", "Made")}{th("files", "Files", true)}{th("bytes", "Size", true)}<th className="right">Share</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
             <tbody>
               {backups.map((x) => (
                 <tr key={x.name}>
-                  <td>
-                    <div className="t mono">{x.name}</div>
-                    <div className="sub mono">{d.folder}</div>
-                  </td>
-                  <td className="muted num" title={x.at ? when(x.at) : undefined}>{x.at ? ago(x.at) : "—"}</td>
+                  <td><div className="t mono">{x.name}</div></td>
+                  <td className="muted num" title={x.at ? when(x.at) : undefined}>{x.at ? <>{when(x.at)} <span className="sr-dim">· {ago(x.at)}</span></> : "—"}</td>
                   <td className="right num">{num(x.files)}</td>
                   <td className="right">
                     <span className="dt-bar">
-                      <span className="q-bar" aria-hidden="true"><i style={{ width: `${(x.bytes / biggest) * 100}%`, minWidth: x.bytes ? 3 : 0, background: "var(--violet)" }} /></span>
+                      <span className="q-bar" aria-hidden="true"><i style={{ width: `${(x.bytes / biggest) * 100}%`, minWidth: x.bytes ? 3 : 0, background: "var(--chart-2)" }} /></span>
                       <span className="num">{bytes(x.bytes)}</span>
                     </span>
+                  </td>
+                  <td className="right num muted">{total ? `${((x.bytes / total) * 100).toFixed(x.bytes / total < 0.1 ? 1 : 0)}%` : "—"}</td>
+                  <td className="right">
+                    <Menu
+                      label={`Actions for ${x.name}`}
+                      trigger={<Btn kind="ghost" iconOnly small icon="more" aria-label={`Actions for ${x.name}`} />}
+                      items={[
+                        { label: "Copy its path", icon: "copy", onSelect: () => copyText(path(x.name), "the backup's path") },
+                        { label: "Copy the restore commands", icon: "term", onSelect: () => copyText(restoreCmds(x.name), `the commands to start from ${x.name}`) },
+                        { label: "Copy its name", icon: "copy", onSelect: () => copyText(x.name, "the name") },
+                      ]}
+                    />
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {!backups.length && <Empty icon="archive" title="No backups in the data folder" />}
+          {!backups.length && <Empty icon="archive" title="No backups in the data folder">{admin ? "Back up now to make the first one." : "An admin can make one."}</Empty>}
         </div>
-        <div className="dt-foot">
-          <span>A full copy of the database folder, made while it serves, into <code className="inline">{d.folder}</code>. Copy that folder off the server too.</span>
-        </div>
+        {backups.length > 0 && (
+          <div className="dt-foot">
+            <span className="num">{num(backups.length)} {backups.length === 1 ? "backup" : "backups"} · {num(files)} files · {bytes(total)}</span>
+            <span className="sp" />
+            {byTime.length > 0 && <span className="muted">since {when(byTime[0].at)}</span>}
+          </div>
+        )}
       </Card>
-      <RestoreSheet target={restore} onClose={() => setRestore(null)} onDone={reload} />
+      <RestoreSheet target={restore} checkpoints={checkpoints} onClose={() => setRestore(null)} onDone={reload} />
     </>
   );
 }
 
-function RestoreSheet({ target, onClose, onDone }: { target: { checkpoint?: string; at?: string } | null; onClose: () => void; onDone: () => void }) {
+/** Checkpoints and backups on one time axis, from the first to now. */
+function Timeline({ checkpoints, backups, onCheckpoint }: { checkpoints: { name: string; at: number }[]; backups: { name: string; at: number; bytes: number }[]; onCheckpoint?: (name: string) => void }) {
+  const [now] = useState(() => Date.now());
+  const all = [...checkpoints.map((c) => c.at), ...backups.map((b) => b.at)].filter(Boolean);
+  if (!all.length) return <p className="sr-empty muted">Nothing yet: make a checkpoint or a backup.</p>;
+  const start = Math.min(...all);
+  const end = Math.max(now, ...all);
+  const w = Math.max(1, end - start);
+  const x = (t: number) => `${(((t - start) / w) * 100).toFixed(2)}%`;
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => start + f * w);
+  return (
+    <div className="sr-tl">
+      <div className="sr-tl-lane" aria-label="Checkpoints">
+        <span className="sr-tl-l">Checkpoints</span>
+        <div className="sr-tl-track">
+          {checkpoints.map((c) =>
+            onCheckpoint ? (
+              <button key={c.name} type="button" className="sr-tl-m cp" style={{ left: x(c.at) }} aria-label={`Restore main to ${c.name}, made ${when(c.at)}`} title={`${c.name} · ${when(c.at)}`} onClick={() => onCheckpoint(c.name)} />
+            ) : (
+              <span key={c.name} className="sr-tl-m cp" style={{ left: x(c.at) }} title={`${c.name} · ${when(c.at)}`} />
+            ),
+          )}
+        </div>
+      </div>
+      <div className="sr-tl-lane" aria-label="Backups">
+        <span className="sr-tl-l">Backups</span>
+        <div className="sr-tl-track">
+          {backups.map((b) => (
+            <span key={b.name} className="sr-tl-m bk" style={{ left: x(b.at) }} title={`${b.name} · ${when(b.at)} · ${bytes(b.bytes)}`} />
+          ))}
+        </div>
+      </div>
+      <div className="sr-tl-axis" aria-hidden="true">
+        <span className="sr-tl-l" />
+        <div className="sr-tl-track">
+          {ticks.map((t, i) => (
+            <span key={i} className="sr-tl-t num" style={{ left: `${i * 25}%` }}>{i === 4 ? "now" : when(t).slice(5, 16)}</span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const AGO = ["5 minutes ago", "1 hour ago", "1 day ago"];
+
+function RestoreSheet({ target, checkpoints, onClose, onDone }: { target: { checkpoint?: string; at?: string } | null; checkpoints: { name: string; at: number }[]; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const [at, setAt] = useState("");
   const [typed, setTyped] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const byTime = target?.checkpoint === undefined;
+  const cp = checkpoints.find((c) => c.name === target?.checkpoint);
   const go = async () => {
     setBusy(true);
     setErr(null);
@@ -218,10 +371,18 @@ function RestoreSheet({ target, onClose, onDone }: { target: { checkpoint?: stri
         Your tables and Forkbase&apos;s own (users, sessions, agents&apos; runs, jobs, members) return to how they were. The rows written since stay in history, so you can restore forward to a time after this.
       </Callout>
       {err && <Callout tone="bad" title="Couldn't restore">{err}</Callout>}
+      {!byTime && cp && (
+        <KeyList rows={[{ k: "Checkpoint", v: cp.name }, { k: "Made", v: `${when(cp.at)} · ${ago(cp.at)}`, plain: true }]} />
+      )}
       {byTime && (
         <label className="fl">
           <span>When</span>
           <input className="in mono" value={at} onChange={(e) => setAt(e.target.value)} placeholder="10 minutes ago, or 2026-12-02 09:00:00" data-autofocus />
+          <span className="sr-chips">
+            {AGO.map((a) => (
+              <button key={a} type="button" className={`sr-chip${at === a ? " on" : ""}`} onClick={() => setAt(a)}>{a}</button>
+            ))}
+          </span>
           <small>A time (UTC) or a time ago. The engine keeps history as far back as its settings allow.</small>
         </label>
       )}
@@ -233,12 +394,16 @@ function RestoreSheet({ target, onClose, onDone }: { target: { checkpoint?: stri
   );
 }
 
+type Dumped = { name: string; bytes: number; at: number; ms: number };
+
 function PostgresBackups({ d }: { d: Postgres }) {
   const { admin } = useCan();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [mine, setMine] = useStored<Dumped[]>("fb.backups.dumps", []);
   const download = async () => {
     setBusy(true);
+    const t0 = performance.now();
     try {
       const res = await call("/platform/v1/backups/dump");
       const name = res.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "forkbase.dump";
@@ -251,6 +416,7 @@ function PostgresBackups({ d }: { d: Postgres }) {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMine([{ name, bytes: blob.size, at: Date.now(), ms: Math.round(performance.now() - t0) }, ...mine].slice(0, 20));
       toast.ok(`Downloaded ${name} (${bytes(blob.size)})`);
     } catch (e: any) {
       toast.bad(e.message);
@@ -261,26 +427,56 @@ function PostgresBackups({ d }: { d: Postgres }) {
   const restoreCmd = 'pg_restore --clean --if-exists --no-owner -d "$DATABASE_URL" forkbase.dump';
   const curl = `curl -o forkbase.dump ${apiBase()}/platform/v1/backups/dump \\\n  -H "apikey: $FORKBASE_SERVICE_ROLE_KEY"`;
   return (
-    <div className="ov-grid">
-      <Card title="Dump" info={<>Your Postgres holds everything. For point-in-time recovery use your Postgres host&apos;s backups (WAL archiving, your provider&apos;s PITR). Copy the data folder too: it holds the signing secret.</>} actions={<Btn kind="primary" small icon="download" disabled={!admin || !d.pg_dump || busy} onClick={() => void download()}>{busy ? "Dumping…" : "Download a dump"}</Btn>}>
-        <KeyList
-          rows={[
-            { k: "Database", v: d.server_version },
-            { k: "pg_dump", v: d.pg_dump ? d.pg_dump.version ?? d.pg_dump.path : <Pill tone="bad-p">not installed</Pill>, plain: !d.pg_dump },
-            { k: "Format", v: <span>custom (<code className="inline">pg_restore</code> reads it)</span>, plain: true },
-          ]}
-        />
-        {!d.pg_dump && <Callout tone="warn" title="pg_dump isn't on this server">Install the Postgres client tools (the same major version as the database or newer), or set <code className="inline">FORKBASE_PG_DUMP</code> to its path.</Callout>}
-        {!admin && <span className="muted">Admins only.</span>}
-      </Card>
-      <div className="dt-side">
-        <Card title="From a script" actions={<Copy text={curl} label="the curl command" show="Copy curl" />}>
-          <pre className="code" tabIndex={0}>{curl}</pre>
+    <>
+      <div className="ov-grid">
+        <Card title="Dump" info={<>Your Postgres holds everything. For point-in-time recovery use your Postgres host&apos;s backups (WAL archiving, your provider&apos;s PITR). Copy the data folder too: it holds the signing secret.</>} actions={<Btn kind="primary" small icon="download" disabled={!admin || !d.pg_dump || busy} onClick={() => void download()}>{busy ? "Dumping…" : "Download a dump"}</Btn>}>
+          <KeyList
+            rows={[
+              { k: "Database", v: d.server_version },
+              { k: "pg_dump", v: d.pg_dump ? d.pg_dump.version ?? d.pg_dump.path : <Pill tone="bad-p">not installed</Pill>, plain: !d.pg_dump },
+              ...(d.pg_dump ? [{ k: "Binary", v: d.pg_dump.path }] : []),
+              { k: "Format", v: <span>custom (<code className="inline">pg_restore</code> reads it)</span>, plain: true },
+            ]}
+          />
+          {!d.pg_dump && <Callout tone="warn" title="pg_dump isn't on this server">Install the Postgres client tools (the same major version as the database or newer), or set <code className="inline">FORKBASE_PG_DUMP</code> to its path.</Callout>}
+          {!admin && <span className="muted">Admins only.</span>}
         </Card>
-        <Card title="Restore it" actions={<Copy text={restoreCmd} label="the restore command" show="Copy" />}>
-          <pre className="code" tabIndex={0}>{restoreCmd}</pre>
-        </Card>
+        <div className="dt-side">
+          <Card title="From a script" actions={<Copy text={curl} label="the curl command" show="Copy curl" />}>
+            <pre className="code sr-pre" tabIndex={0}>{curl}</pre>
+          </Card>
+          <Card title="Restore it" actions={<Copy text={restoreCmd} label="the restore command" show="Copy" />}>
+            <pre className="code sr-pre" tabIndex={0}>{restoreCmd}</pre>
+          </Card>
+        </div>
       </div>
-    </div>
+      <Card
+        title="Dumps from this browser"
+        count={num(mine.length)}
+        info="Kept in this browser only: the server keeps no record of dumps."
+        flush
+        actions={mine.length > 0 && <Btn small kind="ghost" onClick={() => setMine([])}>Clear</Btn>}
+      >
+        {mine.length ? (
+          <div className="scroll" tabIndex={0} role="region" aria-label="Dumps from this browser">
+            <table className="ov-table sr-table">
+              <thead><tr><th>File</th><th>When</th><th className="right">Took</th><th className="right">Size</th></tr></thead>
+              <tbody>
+                {mine.map((m) => (
+                  <tr key={m.at}>
+                    <td><span className="t mono">{m.name}</span></td>
+                    <td className="muted num" title={when(m.at)}>{when(m.at)} <span className="sr-dim">· {ago(m.at)}</span></td>
+                    <td className="right num muted">{span(m.ms)}</td>
+                    <td className="right num">{bytes(m.bytes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="pa-empty sr-empty">None yet.</p>
+        )}
+      </Card>
+    </>
   );
 }

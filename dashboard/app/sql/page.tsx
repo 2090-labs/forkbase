@@ -1,19 +1,24 @@
 "use client";
 
 import "../data.css";
-import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "../dbsql.css";
+import { KeyboardEvent as KE, RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, MenuSec, useProject } from "@/components/shell";
-import { Btn, Icon, Menu, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Btn, Icon, Menu, Pill, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
 import { download } from "@/components/grid";
+import { Health } from "@/components/console";
+import { formatSql, numericCols, Plan, PlanView, readOnly, ResultChart, splitSql, stmtAt } from "@/components/dbsql-kit";
 import { api, ApiError, SqlResult, Table } from "@/lib/api";
 import { useApi, useQuery, useStored } from "@/lib/hooks";
-import { ago, highlight, ident, num } from "@/lib/format";
+import { ago, highlight, highlightJson, ident, num } from "@/lib/format";
 
 /** One run, kept in this browser: what ran, when, how long, and what it gave. */
 type Hist = { sql: string; at: number; ms: number | null; ok: boolean; rows: number | null };
 const HIST_MAX = 30;
 
 type Snippet = { id: string; name: string; sql: string };
+/** An open query: its text, and the saved snippet it edits, if any. Kept in this browser. */
+type QTab = { id: string; name: string; sql: string; snip: string | null };
 
 const TEMPLATES: { name: string; sql: string }[] = [
   {
@@ -50,21 +55,41 @@ order by 1, 2;`,
   { name: "Held agent runs", sql: `select id, intent, policy, to_timestamp(created_at / 1000.0) as created\nfrom agents.runs\nwhere status = 'held'\norder by created_at;` },
 ];
 
-type Ran = { results: SqlResult[]; ms: number } | { error: string; message: string; position?: number; hint?: string; detail?: string; code?: string; ms?: number };
+type RanOk = { results: SqlResult[]; ms: number };
+type RanErr = { error: string; message: string; position?: number; hint?: string; detail?: string; code?: string; ms?: number };
+type Ran = RanOk | RanErr;
+type PlanErr = { error: string; message: string; hint?: string; code?: string };
+/** What a tab last ran: rows (and where in the text the run started, for error lines), and/or a plan. */
+type Out = { ran?: Ran; which: number; base: number; plan?: Plan | PlanErr; show: "rows" | "plan" };
+
+const rid = () => Math.random().toString(36).slice(2, 10);
+const mod = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl ";
+
+function readJson<T>(k: string, d: T): T {
+  try {
+    const v = JSON.parse(localStorage.getItem(k) || "null");
+    return v ?? d;
+  } catch {
+    return d;
+  }
+}
 
 export default function Sql() {
   const { project } = useProject();
   const [q, setQ] = useQuery();
   const [snips, setSnips] = useStored<Snippet[]>("fb.snippets", []);
-  const [cur, setCur] = useState<string | null>(null);
-  const [text, setText] = useState("select now();");
-  const [ran, setRan] = useState<Ran | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [which, setWhich] = useState(0);
+  const [tabs, setTabsS] = useState<QTab[]>([]);
+  const [act, setAct] = useState("");
+  const [ready, setReady] = useState(false);
+  const [outs, setOuts] = useState<Record<string, Out>>({});
+  const [busy, setBusy] = useState<string | null>(null);
   const [hist, setHist] = useStored<Hist[]>("fb.sql.history", []);
+  const [histFind, setHistFind] = useState("");
   const [sel, setSel] = useState("");
   const [schemaOpen, setSchemaOpen] = useStored<boolean>("fb.sql.schema", true);
   const ta = useRef<HTMLTextAreaElement>(null);
+  const tabsRef = useRef<QTab[]>([]);
+  tabsRef.current = tabs;
   const toast = useToast();
   const confirm = useConfirm();
 
@@ -72,73 +97,234 @@ export default function Sql() {
     document.title = "SQL editor · Forkbase";
   }, []);
 
+  const upd = useCallback((f: (prev: QTab[]) => QTab[]) => {
+    setTabsS((prev) => {
+      const n = f(prev);
+      try {
+        localStorage.setItem("fb.sql.tabs", JSON.stringify(n));
+      } catch {}
+      return n;
+    });
+  }, []);
+
+  // open tabs come back from this browser; the old single draft becomes the first tab
   useEffect(() => {
-    const s = q.get("s");
-    if (s) {
-      const sn = snips.find((x) => x.id === s);
-      if (sn) {
-        setCur(sn.id);
-        setText(sn.sql);
+    let t = readJson<QTab[]>("fb.sql.tabs", []);
+    if (!Array.isArray(t) || !t.length) t = [{ id: rid(), name: "Query 1", sql: localStorage.getItem("fb.sql.draft") ?? "select now();", snip: null }];
+    const a = localStorage.getItem("fb.sql.active") || "";
+    setTabsS(t);
+    setAct(t.some((x) => x.id === a) ? a : t[0].id);
+    setReady(true);
+  }, []);
+  useEffect(() => {
+    if (ready && act) localStorage.setItem("fb.sql.active", act);
+  }, [act, ready]);
+
+  const nextName = (list: QTab[]) => `Query ${Math.max(0, ...list.map((t) => Number(/^Query (\d+)$/.exec(t.name)?.[1] ?? 0))) + 1}`;
+
+  /** Text in a tab: the one already holding it, the current tab when empty, else a new one. */
+  const openText = useCallback(
+    (sql: string, name?: string) => {
+      const list = tabsRef.current;
+      const same = list.find((t) => t.sql.trim() === sql.trim());
+      if (same) return setAct(same.id);
+      const cur = list.find((t) => t.id === act);
+      if (cur && !cur.sql.trim() && !cur.snip) {
+        upd((p) => p.map((t) => (t.id === cur.id ? { ...t, sql, name: name ?? t.name } : t)));
         return;
       }
-    }
-    if (q.get("new") === "table") setText(TEMPLATES[0].sql);
-    else if (q.get("q")) setText(q.get("q")!);
-    else {
-      const last = localStorage.getItem("fb.sql.draft");
-      if (last) setText(last);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, snips.length]);
-
-  useEffect(() => {
-    if (!cur) localStorage.setItem("fb.sql.draft", text);
-  }, [text, cur]);
-
-  const run = useCallback(
-    async (sql?: string) => {
-      const body = (sql ?? text).trim();
-      if (!body) return;
-      setBusy(true);
-      setWhich(0);
-      const keep = (h: Hist) => {
-        let prev: Hist[] = [];
-        try {
-          prev = JSON.parse(localStorage.getItem("fb.sql.history") || "[]");
-        } catch {}
-        setHist([h, ...prev.filter((x) => x.sql !== h.sql)].slice(0, HIST_MAX));
-      };
-      try {
-        const r = await api<{ results: SqlResult[]; ms: number }>("/platform/v1/sql", { method: "POST", body: { query: body } });
-        setRan(r);
-        setWhich(Math.max(0, r.results.length - 1));
-        const lastR = r.results[r.results.length - 1];
-        keep({ sql: body, at: Date.now(), ms: r.ms, ok: true, rows: lastR ? (lastR.columns.length ? lastR.row_count : lastR.count) : null });
-      } catch (e) {
-        const err = e as ApiError;
-        const b = err.body && typeof err.body === "object" ? err.body : { error: "request", message: err.message };
-        setRan(b);
-        keep({ sql: body, at: Date.now(), ms: typeof b.ms === "number" ? b.ms : null, ok: false, rows: null });
-      } finally {
-        setBusy(false);
-      }
+      const id = rid();
+      upd((p) => [...p, { id, name: name ?? nextName(p), sql, snip: null }]);
+      setAct(id);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [text],
+    [act, upd],
   );
 
+  const openSnip = useCallback(
+    (sn: Snippet) => {
+      const has = tabsRef.current.find((t) => t.snip === sn.id);
+      if (has) return setAct(has.id);
+      const id = rid();
+      upd((p) => [...p, { id, name: sn.name, sql: sn.sql, snip: sn.id }]);
+      setAct(id);
+    },
+    [upd],
+  );
+
+  // ?s= opens a saved snippet, ?new=table the table template, ?q= a query (links from other pages)
+  useEffect(() => {
+    if (!ready) return;
+    const s = q.get("s");
+    if (s) {
+      const sn = readJson<Snippet[]>("fb.snippets", []).find((x) => x.id === s);
+      if (sn) openSnip(sn);
+      return;
+    }
+    if (q.get("new") === "table") {
+      openText(TEMPLATES[0].sql, "New table");
+      setQ({ new: null }, false);
+    } else if (q.get("q")) {
+      openText(q.get("q")!);
+      setQ({ q: null }, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, ready]);
+
+  const tab = tabs.find((t) => t.id === act) ?? tabs[0];
+  const text = tab?.sql ?? "";
+  const snip = tab?.snip ? snips.find((s) => s.id === tab.snip) : undefined;
+  const out = tab ? outs[tab.id] : undefined;
+  const setText = (v: string) => tab && upd((p) => p.map((t) => (t.id === tab.id ? { ...t, sql: v } : t)));
+  const setOut = (id: string, f: (o: Out) => Out) => setOuts((p) => ({ ...p, [id]: f(p[id] ?? { which: 0, base: 0, show: "rows" }) }));
+
+  const pickTab = (id: string) => {
+    setAct(id);
+    setSel("");
+    const t = tabsRef.current.find((x) => x.id === id);
+    setQ({ s: t?.snip ?? null, new: null, q: null }, false);
+  };
+
+  const keep = (h: Hist) => {
+    const prev = readJson<Hist[]>("fb.sql.history", []);
+    setHist([h, ...prev.filter((x) => x.sql !== h.sql)].slice(0, HIST_MAX));
+  };
+
+  /** The text a run or plan works on: the selection; else, for "stmt", the statement at the cursor; else all. */
+  const target = (mode: "auto" | "all" | "stmt") => {
+    const t = ta.current;
+    let body = text;
+    let base = 0;
+    if (t && mode !== "all" && t.selectionStart !== t.selectionEnd) {
+      body = text.slice(t.selectionStart, t.selectionEnd);
+      base = t.selectionStart;
+    } else if (t && mode === "stmt") {
+      const st = stmtAt(text, t.selectionStart);
+      if (st) {
+        body = st.text;
+        base = st.start;
+      }
+    }
+    base += body.length - body.trimStart().length;
+    return { body: body.trim(), base };
+  };
+
+  const run = async (mode: "auto" | "all" | "stmt") => {
+    if (!tab || busy) return;
+    const { body, base } = target(mode);
+    if (!body) return;
+    const id = tab.id;
+    setBusy(id);
+    try {
+      const r = await api<RanOk>("/platform/v1/sql", { method: "POST", body: { query: body } });
+      setOut(id, (o) => ({ ...o, ran: r, base, which: Math.max(0, r.results.length - 1), show: "rows" }));
+      const lastR = r.results[r.results.length - 1];
+      keep({ sql: body, at: Date.now(), ms: r.ms, ok: true, rows: lastR ? (lastR.columns.length ? lastR.row_count : lastR.count) : null });
+    } catch (e) {
+      const err = e as ApiError;
+      const b: RanErr = err.body && typeof err.body === "object" ? err.body : { error: "request", message: err.message };
+      setOut(id, (o) => ({ ...o, ran: b, base, which: 0, show: "rows" }));
+      keep({ sql: body, at: Date.now(), ms: typeof b.ms === "number" ? b.ms : null, ok: false, rows: null });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** EXPLAIN of one statement, as JSON when the database gives it, else as text. ANALYZE only for reads, since it
+   * runs the statement. */
+  const explain = async (analyze: boolean) => {
+    if (!tab || busy) return;
+    const { body } = target("stmt");
+    const stmt = body.replace(/;\s*$/, "");
+    if (!stmt) return;
+    if (splitSql(stmt).length > 1) return toast.bad("Explain works on one statement: select it, or put the cursor in it.");
+    if (/^explain\b/i.test(stmt)) return toast.bad("This is already an explain; run it instead.");
+    if (analyze && !readOnly(stmt)) return toast.bad("Explain analyze runs the statement, so it is offered for reads only.");
+    const id = tab.id;
+    setBusy(id);
+    const go = (q: string) => api<RanOk>("/platform/v1/sql", { method: "POST", body: { query: q } });
+    try {
+      let plan: Plan;
+      try {
+        const r = await go(`explain (${analyze ? "analyze, " : ""}format json) ${stmt}`);
+        const v = r.results.find((x) => x.columns.length)?.rows.map((row) => row[0]).join("\n") ?? "";
+        let json: any = null;
+        try {
+          json = JSON.parse(v);
+        } catch {}
+        plan = { analyze, json, text: json ? null : v, ms: r.ms, sql: stmt };
+      } catch (e) {
+        // engines without JSON plans: the plain text form
+        const r = await go(`explain ${analyze ? "analyze " : ""}${stmt}`).catch(() => {
+          throw e;
+        });
+        const v = r.results.find((x) => x.columns.length)?.rows.map((row) => row[0]).join("\n") ?? "";
+        plan = { analyze, json: null, text: v, ms: r.ms, sql: stmt };
+      }
+      setOut(id, (o) => ({ ...o, plan, show: "plan" }));
+    } catch (e) {
+      const err = e as ApiError;
+      const b: PlanErr = err.body && typeof err.body === "object" ? err.body : { error: "request", message: err.message };
+      setOut(id, (o) => ({ ...o, plan: b, show: "plan" }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const format = () => {
+    const t = ta.current;
+    if (t && t.selectionStart !== t.selectionEnd) {
+      const [a, b] = [t.selectionStart, t.selectionEnd];
+      setText(text.slice(0, a) + formatSql(text.slice(a, b)) + text.slice(b));
+    } else setText(formatSql(text));
+  };
+
   const save = () => {
-    if (cur) {
-      setSnips(snips.map((s) => (s.id === cur ? { ...s, sql: text } : s)));
+    if (!tab) return;
+    if (snip) {
+      setSnips(snips.map((s) => (s.id === snip.id ? { ...s, sql: text, name: tab.name } : s)));
       toast.ok("Snippet saved");
       return;
     }
-    const first = text.trim().split("\n")[0].replace(/^--\s*/, "").slice(0, 40) || "Untitled";
-    const s = { id: Math.random().toString(36).slice(2, 10), name: first, sql: text };
+    const first = /^Query \d+$/.test(tab.name) ? text.trim().split("\n")[0].replace(/^--\s*/, "").slice(0, 40) || "Untitled" : tab.name;
+    const s = { id: rid(), name: first, sql: text };
     setSnips([s, ...snips]);
-    setCur(s.id);
+    upd((p) => p.map((t) => (t.id === tab.id ? { ...t, snip: s.id, name: first } : t)));
     setQ({ s: s.id, new: null, q: null }, false);
     toast.ok("Saved to this browser");
+  };
+
+  const closeTab = async (id: string) => {
+    const t = tabs.find((x) => x.id === id);
+    if (!t) return;
+    const sn = t.snip ? snips.find((s) => s.id === t.snip) : undefined;
+    const unsaved = sn ? sn.sql !== t.sql : !!t.sql.trim() && !hist.some((h) => h.sql === t.sql.trim()) && !TEMPLATES.some((x) => x.sql === t.sql);
+    if (unsaved && !(await confirm({ title: `Close “${t.name}”?`, body: sn ? "Its changes since the last save are lost." : "It was never saved or run, so its text is lost.", ok: "Close", danger: true }))) return;
+    const rest = tabs.filter((x) => x.id !== id);
+    if (!rest.length) {
+      const n = { id: rid(), name: "Query 1", sql: "", snip: null };
+      upd(() => [n]);
+      pickTab(n.id);
+    } else {
+      upd((p) => p.filter((x) => x.id !== id));
+      if (id === act) {
+        const i = tabs.findIndex((x) => x.id === id);
+        const nt = rest[Math.min(i, rest.length - 1)];
+        setAct(nt.id);
+        setQ({ s: nt.snip ?? null, new: null, q: null }, false);
+      }
+    }
+    setOuts((p) => {
+      const n = { ...p };
+      delete n[id];
+      return n;
+    });
+  };
+
+  const newTab = (sql = "", name?: string) => {
+    const id = rid();
+    upd((p) => [...p, { id, name: name ?? nextName(p), sql, snip: null }]);
+    setAct(id);
+    setQ({ s: null, new: null, q: null }, false);
   };
 
   /** Text in at the cursor (over a selection), the cursor after it. */
@@ -153,38 +339,36 @@ export default function Sql() {
     });
   };
 
+  const hf = histFind.trim().toLowerCase();
+  const histShown = hist.filter((h) => !hf || h.sql.toLowerCase().includes(hf));
   const menu = (
     <>
       <MenuSec>
-        <Btn
-          icon="plus"
-          style={{ width: "100%", justifyContent: "center" }}
-          onClick={() => {
-            setCur(null);
-            setText("");
-            setRan(null);
-            setQ({ s: null, new: null, q: null });
-          }}
-        >
+        <Btn icon="plus" style={{ width: "100%", justifyContent: "center" }} onClick={() => newTab()}>
           New query
         </Btn>
       </MenuSec>
       <MenuSec label={`Saved · ${snips.length}`}>
-        {!snips.length && <div className="menu-empty">⌘S saves a query to this browser.</div>}
-        {snips.map((s) => (
-          <a
-            key={s.id}
-            href={`?s=${s.id}`}
-            aria-current={cur === s.id ? "page" : undefined}
-            onClick={(e) => {
-              e.preventDefault();
-              setQ({ s: s.id, new: null, q: null });
-            }}
-          >
-            <Icon name="file" size={14} style={{ color: "var(--fg-lighter)" }} />
-            <span className="tx">{s.name}</span>
-          </a>
-        ))}
+        {!snips.length && <div className="menu-empty">{mod}S saves a query to this browser.</div>}
+        {snips.map((s) => {
+          const open = tabs.find((t) => t.snip === s.id);
+          return (
+            <a
+              key={s.id}
+              href={`?s=${s.id}`}
+              aria-current={tab?.snip === s.id ? "page" : undefined}
+              onClick={(e) => {
+                e.preventDefault();
+                openSnip(s);
+                setQ({ s: s.id, new: null, q: null }, false);
+              }}
+            >
+              <Icon name="file" size={14} style={{ color: "var(--fg-lighter)" }} />
+              <span className="tx">{s.name}</span>
+              {open && open.sql !== s.sql && <span className="dq-dirty" role="img" aria-label="Unsaved changes" />}
+            </a>
+          );
+        })}
       </MenuSec>
       <MenuSec label="Templates">
         {TEMPLATES.filter((t) => project.agents || !t.sql.includes("agents.")).map((t) => (
@@ -193,8 +377,7 @@ export default function Sql() {
             href="#"
             onClick={(e) => {
               e.preventDefault();
-              setCur(null);
-              setText(t.sql);
+              openText(t.sql, t.name);
               setQ({ s: null, new: null, q: null }, false);
             }}
           >
@@ -205,7 +388,12 @@ export default function Sql() {
       </MenuSec>
       <MenuSec label={`History · ${hist.length}`}>
         {!hist.length && <div className="menu-empty">Queries you run show here, newest first.</div>}
-        {hist.slice(0, 12).map((h) => (
+        {hist.length > 5 && (
+          <div className="dq-hist-f">
+            <input className="in" value={histFind} onChange={(e) => setHistFind(e.target.value)} placeholder="Find in history" aria-label="Find in history" />
+          </div>
+        )}
+        {histShown.slice(0, hf ? HIST_MAX : 12).map((h) => (
           <a
             key={`${h.at}${h.sql.length}`}
             href="#"
@@ -213,8 +401,7 @@ export default function Sql() {
             title={h.sql}
             onClick={(e) => {
               e.preventDefault();
-              setCur(null);
-              setText(h.sql);
+              openText(h.sql);
               setQ({ s: null, new: null, q: null }, false);
             }}
           >
@@ -226,6 +413,7 @@ export default function Sql() {
             </small>
           </a>
         ))}
+        {hf && !histShown.length && <div className="menu-empty">Nothing in history matches.</div>}
         {hist.length > 0 && (
           <a
             href="#"
@@ -242,32 +430,60 @@ export default function Sql() {
     </>
   );
 
-  const snip = snips.find((s) => s.id === cur);
-  const errLine = ran && "error" in ran && ran.position ? text.slice(0, ran.position - 1).split("\n").length : null;
+  const ranErr = out?.ran && "error" in out.ran ? out.ran : null;
+  const errLine = ranErr?.position ? text.slice(0, (out?.base ?? 0) + ranErr.position - 1).split("\n").length : null;
+  const stmts = useMemo(() => splitSql(text).length, [text]);
+  const isBusy = busy === tab?.id;
+  const canAnalyze = (() => {
+    const t = ta.current;
+    const part = t && t.selectionStart !== t.selectionEnd ? sel : stmtAt(text, t?.selectionStart ?? 0)?.text ?? "";
+    return readOnly(part.replace(/;\s*$/, ""));
+  })();
+  const dirty = (t: QTab) => {
+    const sn = t.snip ? snips.find((s) => s.id === t.snip) : undefined;
+    return !!sn && sn.sql !== t.sql;
+  };
+
   return (
     <Frame section="sql" menuTitle="SQL editor" menu={menu} full>
       <h1 className="sr">SQL editor</h1>
       <div className="editor">
-        <div className="ed-bar">
-          <Icon name="sql" size={14} style={{ color: "var(--fg-lighter)" }} />
-          {snip ? (
-            <input
-              className="t"
-              aria-label="Snippet name"
-              value={snip.name}
-              onChange={(e) => setSnips(snips.map((s) => (s.id === cur ? { ...s, name: e.target.value } : s)))}
-              style={{ outline: 0, minWidth: 0, flex: "0 1 280px" }}
-            />
-          ) : (
-            <span className="t">Untitled query</span>
-          )}
-          <span className="muted hide-sm" style={{ fontSize: 13 }}>
-            on <span className="mono">main</span> as the database owner
-          </span>
-          <span className="sp" />
+        <div className="dq-qtabs" role="tablist" aria-label="Open queries">
+          {tabs.map((t) => (
+            <div key={t.id} className={`dq-qtab ${t.id === tab?.id ? "on" : ""}`}>
+              <button role="tab" aria-selected={t.id === tab?.id} onClick={() => pickTab(t.id)} onAuxClick={(e) => e.button === 1 && void closeTab(t.id)} title={t.name}>
+                <Icon name={t.snip ? "file" : "sql"} size={13} />
+                <span className="ellipsis">{t.name}</span>
+                {dirty(t) && <span className="dq-dirty" role="img" aria-label="Unsaved changes" />}
+                {busy === t.id && <span className="dq-spin" role="img" aria-label="Running" />}
+              </button>
+              <button className="dq-qx" aria-label={`Close ${t.name}`} onClick={() => void closeTab(t.id)}>
+                <Icon name="x" size={12} />
+              </button>
+            </div>
+          ))}
+          <Btn kind="ghost" iconOnly small icon="plus" aria-label="New query tab" onClick={() => newTab()} />
+        </div>
+        <div className="ed-bar dq-bar">
+          <input
+            className="t dq-name"
+            aria-label={snip ? "Snippet name" : "Query name"}
+            value={tab?.name ?? ""}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (!tab) return;
+              upd((p) => p.map((t) => (t.id === tab.id ? { ...t, name: v } : t)));
+              if (snip) setSnips(snips.map((s) => (s.id === snip.id ? { ...s, name: v } : s)));
+            }}
+          />
+          {snip ? <Pill>{dirty(tab!) ? "unsaved" : "saved"}</Pill> : null}
+          <Health ok={project.database.ok} label={project.mode === "chronos" ? "Chronos" : "Postgres"} detail={project.database.version} />
           <span className="dt-meta hide-sm" aria-live="polite">
             {sel ? <span><b className="num">{num(sel.length)}</b> chars selected</span> : <span><b className="num">{num(text.split("\n").length)}</b> lines</span>}
+            <span><b className="num">{num(stmts)}</b> {stmts === 1 ? "statement" : "statements"}</span>
           </span>
+          <span className="sp" />
+          <Btn kind="ghost" iconOnly icon="code" aria-label={`Format SQL (${mod === "⌘" ? "⇧⌥" : "Shift Alt "}F)`} onClick={format} />
           <Btn kind="ghost" iconOnly icon="table" aria-label={schemaOpen ? "Hide the schema" : "Show the schema"} aria-pressed={schemaOpen} onClick={() => setSchemaOpen(!schemaOpen)} />
           {snip && (
             <Btn
@@ -277,36 +493,78 @@ export default function Sql() {
               aria-label="Delete snippet"
               onClick={async () => {
                 if (!(await confirm({ title: `Delete the snippet “${snip.name}”?`, ok: "Delete", danger: true }))) return;
-                setSnips(snips.filter((s) => s.id !== cur));
-                setCur(null);
+                setSnips(snips.filter((s) => s.id !== snip.id));
+                upd((p) => p.map((t) => (t.snip === snip.id ? { ...t, snip: null } : t)));
                 setQ({ s: null });
               }}
             />
           )}
-          <Btn onClick={save}>
-            Save <kbd>⌘S</kbd>
+          <Btn onClick={save} aria-label={`Save to this browser (${mod}S)`}>
+            Save
           </Btn>
-          <Btn kind="primary" icon="play" disabled={busy} onClick={() => void run(sel.trim() ? sel : undefined)}>
-            {busy ? "Running…" : sel.trim() ? "Run selection" : "Run"} <kbd style={{ color: "inherit", borderColor: "color-mix(in oklab, currentColor 35%, transparent)" }}>⌘↵</kbd>
+          <Menu
+            label="Explain"
+            trigger={<Btn icon="zap" disabled={isBusy} aria-label={`Explain the statement at the cursor (${mod}E)`}>Explain</Btn>}
+            items={[
+              { label: "Explain", icon: "zap", hint: `${mod}E`, onSelect: () => void explain(false) },
+              { label: "Explain analyze", icon: "clock", hint: `⇧${mod}E`, disabled: !canAnalyze, onSelect: () => void explain(true) },
+            ]}
+          />
+          <Menu
+            label="Run"
+            trigger={<Btn kind="ghost" iconOnly icon="more" aria-label="More ways to run" disabled={isBusy} />}
+            items={[
+              { label: "Run all", icon: "play", hint: `⌥${mod}↵`, onSelect: () => void run("all") },
+              { label: "Run statement at cursor", icon: "play", hint: `⇧${mod}↵`, onSelect: () => void run("stmt") },
+            ]}
+          />
+          <Btn kind="primary" icon="play" disabled={isBusy} onClick={() => void run("auto")} aria-label={`${sel.trim() ? "Run selection" : "Run all"} (${mod}↵)`}>
+            {isBusy ? "Running…" : sel.trim() ? "Run selection" : "Run"} <kbd style={{ color: "inherit", borderColor: "color-mix(in oklab, currentColor 35%, transparent)" }}>{mod}↵</kbd>
           </Btn>
         </div>
         <div className={`dt-sql ${schemaOpen ? "with-schema" : ""}`}>
           <div className="sqled">
-            <Code value={text} onChange={setText} onRun={(part) => void run(part)} onSave={save} errLine={errLine} taRef={ta} onSel={setSel} />
-            <Results ran={ran} which={which} setWhich={setWhich} busy={busy} />
+            {tab && (
+              <Code
+                key={tab.id}
+                value={text}
+                onChange={setText}
+                onKeys={(e) => {
+                  const m = e.metaKey || e.ctrlKey;
+                  if (m && e.key === "Enter") {
+                    e.preventDefault();
+                    void run(e.shiftKey ? "stmt" : e.altKey ? "all" : "auto");
+                  } else if (m && e.key.toLowerCase() === "e") {
+                    e.preventDefault();
+                    void explain(e.shiftKey);
+                  } else if (m && e.key.toLowerCase() === "s") {
+                    e.preventDefault();
+                    save();
+                  } else if (e.shiftKey && e.altKey && e.code === "KeyF") {
+                    e.preventDefault();
+                    format();
+                  } else return false;
+                  return true;
+                }}
+                errLine={errLine}
+                taRef={ta}
+                onSel={setSel}
+              />
+            )}
+            <Results out={out} busy={isBusy} setOut={(f) => tab && setOut(tab.id, f)} onQuery={(s) => newTab(s)} />
           </div>
-          {schemaOpen && <SchemaPanel onInsert={insert} onClose={() => setSchemaOpen(false)} />}
+          {schemaOpen && <SchemaPanel onInsert={insert} onQuery={(s, name) => newTab(s, name)} onClose={() => setSchemaOpen(false)} />}
         </div>
       </div>
     </Frame>
   );
 }
 
-function Code({ value, onChange, onRun, onSave, errLine, taRef, onSel }: { value: string; onChange: (v: string) => void; onRun: (part?: string) => void; onSave: () => void; errLine: number | null; taRef: RefObject<HTMLTextAreaElement | null>; onSel: (s: string) => void }) {
+function Code({ value, onChange, onKeys, errLine, taRef, onSel }: { value: string; onChange: (v: string) => void; onKeys: (e: KE<HTMLTextAreaElement>) => boolean; errLine: number | null; taRef: RefObject<HTMLTextAreaElement | null>; onSel: (s: string) => void }) {
   const ta = taRef;
   const lines = value.split("\n").length;
   const html = useMemo(() => highlight(value) + "\n", [value]);
-  useEffect(() => ta.current?.focus(), []);
+  useEffect(() => ta.current?.focus(), [ta]);
   return (
     <div className="code-area">
       <div className="gutter" aria-hidden="true">
@@ -329,16 +587,7 @@ function Code({ value, onChange, onRun, onSave, errLine, taRef, onSel }: { value
             onSel(t.value.slice(t.selectionStart, t.selectionEnd));
           }}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-              e.preventDefault();
-              const t = e.currentTarget;
-              const part = t.value.slice(t.selectionStart, t.selectionEnd);
-              onRun(part.trim() ? part : undefined);
-            }
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-              e.preventDefault();
-              onSave();
-            }
+            if (onKeys(e)) return;
             if (e.key === "Tab" && !e.shiftKey) {
               e.preventDefault();
               const t = e.currentTarget;
@@ -353,22 +602,29 @@ function Code({ value, onChange, onRun, onSave, errLine, taRef, onSel }: { value
   );
 }
 
-function Results({ ran, which, setWhich, busy }: { ran: Ran | null; which: number; setWhich: (n: number) => void; busy: boolean }) {
+function Results({ out, busy, setOut, onQuery }: { out: Out | undefined; busy: boolean; setOut: (f: (o: Out) => Out) => void; onQuery: (sql: string) => void }) {
+  const ran = out?.ran;
+  const switcher =
+    ran && out?.plan ? (
+      <Tabs small label="Output" value={out.show} onChange={(v) => setOut((o) => ({ ...o, show: v }))} tabs={[{ id: "rows", label: "Results" }, { id: "plan", label: "Plan" }]} />
+    ) : null;
+  if (out?.plan && (out.show === "plan" || !ran)) return <PlanPane plan={out.plan} switcher={switcher} onQuery={onQuery} />;
   if (!ran)
     return (
       <div className="res">
         <div className="res-bar">Results</div>
-        <div className="res-body"><div className="msg">{busy ? "Running…" : "Run a query to see its rows here."}</div></div>
+        <div className="res-body"><div className="msg">{busy ? "Running…" : `Run a query to see its rows here. ${mod}↵ runs, ⇧${mod}↵ runs the statement at the cursor.`}</div></div>
       </div>
     );
   if ("error" in ran)
     return (
       <div className="res">
         <div className="res-bar">
+          {switcher}
           <span style={{ color: "var(--destructive)" }}>Error</span>
           {ran.code && <span className="mono">{ran.code}</span>}
           <span className="sp" />
-          {ran.ms !== undefined && <span className="num">{ran.ms} ms</span>}
+          {ran.ms !== undefined && <span className="num" title="Measured on the server">{ran.ms} ms</span>}
         </div>
         <div className="res-body">
           <div className="msg bad" role="alert">
@@ -379,19 +635,62 @@ function Results({ ran, which, setWhich, busy }: { ran: Ran | null; which: numbe
         </div>
       </div>
     );
-  return <Rows ran={ran} which={which} setWhich={setWhich} />;
+  return <Rows ran={ran} which={out!.which} setWhich={(n) => setOut((o) => ({ ...o, which: n }))} switcher={switcher} />;
 }
 
-/** The rows of a statement: numbered, sortable by a header, searchable, out as CSV or JSON. */
-function Rows({ ran, which, setWhich }: { ran: { results: SqlResult[]; ms: number }; which: number; setWhich: (n: number) => void }) {
+function PlanPane({ plan, switcher, onQuery }: { plan: Plan | PlanErr; switcher: React.ReactNode; onQuery: (sql: string) => void }) {
+  const toast = useToast();
+  const [raw, setRaw] = useState(false);
+  if ("error" in plan)
+    return (
+      <div className="res">
+        <div className="res-bar">
+          {switcher}
+          <span style={{ color: "var(--destructive)" }}>Explain failed</span>
+          {plan.code && <span className="mono">{plan.code}</span>}
+        </div>
+        <div className="res-body">
+          <div className="msg bad" role="alert">
+            <pre>{plan.message}</pre>
+            {plan.hint && <pre style={{ color: "var(--fg-lighter)" }}>Hint: {plan.hint}</pre>}
+          </div>
+        </div>
+      </div>
+    );
+  const rawText = plan.json ? JSON.stringify(plan.json, null, 2) : plan.text ?? "";
+  return (
+    <div className="res">
+      <div className="res-bar">
+        {switcher ?? <span>{plan.analyze ? "Explain analyze" : "Explain"}</span>}
+        <span className="sp" />
+        {plan.json && <Tabs small label="Plan view" value={raw ? "raw" : "tree"} onChange={(v) => setRaw(v === "raw")} tabs={[{ id: "tree", label: "Tree" }, { id: "raw", label: "JSON" }]} />}
+        <Btn small iconOnly icon="copy" aria-label="Copy the plan" onClick={() => { void navigator.clipboard?.writeText(rawText); toast.ok("Copied the plan"); }} />
+        <Btn small iconOnly icon="sql" aria-label="Open the explain in a new tab" onClick={() => onQuery(`explain (${plan.analyze ? "analyze, " : ""}format text)\n${plan.sql};`)} />
+        <span className="dt-meta"><span><b className="num">{plan.ms}</b> ms</span></span>
+      </div>
+      <div className="res-body" tabIndex={0} role="region" aria-label="Query plan">
+        {raw ? <pre className="dq-plan-text" dangerouslySetInnerHTML={{ __html: highlightJson(rawText) }} /> : <PlanView plan={plan} />}
+      </div>
+    </div>
+  );
+}
+
+/** The rows of a statement: numbered, sortable by a header, searchable, as a table, JSON or chart, out as CSV,
+ * JSON or Markdown. A row opens in a side sheet; arrow keys move between rows. */
+function Rows({ ran, which, setWhich, switcher }: { ran: RanOk; which: number; setWhich: (n: number) => void; switcher: React.ReactNode }) {
   const toast = useToast();
   const r = ran.results[which];
   const [sort, setSort] = useState<{ i: number; asc: boolean } | null>(null);
   const [find, setFind] = useState("");
+  const [view, setView] = useStored<"table" | "json" | "chart">("fb.sql.view", "table");
+  const [at, setAt] = useState<number | null>(null);
+  const body = useRef<HTMLTableSectionElement>(null);
   useEffect(() => {
     setSort(null);
     setFind("");
+    setAt(null);
   }, [ran, which]);
+  const numeric = useMemo(() => (r ? numericCols(r) : []), [r]);
   const rows = useMemo(() => {
     if (!r) return [];
     const f = find.trim().toLowerCase();
@@ -415,14 +714,49 @@ function Rows({ ran, which, setWhich }: { ran: { results: SqlResult[]; ms: numbe
     const f = (v: string | null) => (v === null ? "" : /[",\n\r]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
     return [r.columns.map(f).join(","), ...rows.map(({ row }) => row.map(f).join(","))].join("\r\n") + "\r\n";
   };
+  const md = () => {
+    const e = (v: string | null) => (v ?? "NULL").replace(/\|/g, "\\|").replace(/\n/g, " ");
+    return [`| ${r.columns.map(e).join(" | ")} |`, `| ${r.columns.map((_, j) => (numeric[j] ? "---:" : "---")).join(" | ")} |`, ...rows.map(({ row }) => `| ${row.map(e).join(" | ")} |`)].join("\n") + "\n";
+  };
   const shown = rows.length !== r?.rows.length ? `${num(rows.length)} of ${num(r?.rows.length ?? 0)} shown` : null;
+  const jsonText = useMemo(() => (view === "json" && r?.columns.length ? JSON.stringify(objs().slice(0, 500), null, 2) : ""), [view, rows, r]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hasNum = numeric.some(Boolean);
+  const v = view === "chart" && !hasNum ? "table" : view;
+  const move = (e: KE<HTMLTableRowElement>, k: number) => {
+    const go = (n: number) => {
+      const el = body.current?.querySelectorAll<HTMLTableRowElement>("tr")[n];
+      if (el) {
+        e.preventDefault();
+        el.focus();
+      }
+    };
+    if (e.key === "ArrowDown" || e.key === "j") go(k + 1);
+    else if (e.key === "ArrowUp" || e.key === "k") go(k - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(rows.length - 1);
+    else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setAt(k);
+    }
+  };
+  const cur = at !== null ? rows[at] : null;
   return (
     <div className="res">
       <div className="res-bar">
+        {switcher}
         {ran.results.length > 1 ? (
           <Tabs small label="Statements" value={String(which)} onChange={(v) => setWhich(Number(v))} tabs={ran.results.map((x, i) => ({ id: String(i), label: `Statement ${i + 1}`, n: x.columns.length ? x.row_count : undefined }))} />
         ) : (
-          <span>Results</span>
+          !switcher && <span>Results</span>
+        )}
+        {r && r.columns.length > 0 && (
+          <Tabs
+            small
+            label="Show rows as"
+            value={v}
+            onChange={setView}
+            tabs={[{ id: "table", label: "Table" }, { id: "json", label: "JSON" }, ...(hasNum ? [{ id: "chart" as const, label: "Chart" }] : [])]}
+          />
         )}
         <span className="sp" />
         {r && r.columns.length > 0 && (
@@ -434,6 +768,7 @@ function Rows({ ran, which, setWhich }: { ran: { results: SqlResult[]; ms: numbe
               items={[
                 { label: "Copy as CSV", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(csv()); toast.ok(`Copied ${num(rows.length)} rows as CSV`); } },
                 { label: "Copy as JSON", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(JSON.stringify(objs(), null, 2)); toast.ok(`Copied ${num(rows.length)} rows as JSON`); } },
+                { label: "Copy as Markdown", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(md()); toast.ok(`Copied ${num(rows.length)} rows as Markdown`); } },
                 "sep",
                 { label: "Download CSV", icon: "download", onSelect: () => download("result.csv", csv()) },
                 { label: "Download JSON", icon: "download", onSelect: () => download("result.json", JSON.stringify(objs(), null, 2), "application/json") },
@@ -454,35 +789,42 @@ function Rows({ ran, which, setWhich }: { ran: { results: SqlResult[]; ms: numbe
             ) : (
               <span>done</span>
             )}
-            <span><b className="num">{ran.ms}</b> ms</span>
+            <span title="Measured on the server, all statements"><b className="num">{ran.ms}</b> ms</span>
           </span>
         )}
       </div>
-      <div className="res-body ed-grid" tabIndex={0} role="region" aria-label="Result rows">
+      <div className="res-body ed-grid" tabIndex={v === "table" ? -1 : 0} role="region" aria-label="Result rows">
         {!r ? (
           <div className="msg">The query ran and gave nothing back.</div>
-        ) : r.columns.length ? (
+        ) : !r.columns.length ? (
+          <div className="msg">Success. {r.count !== null ? `${num(r.count)} ${r.count === 1 ? "row" : "rows"} affected.` : "No rows returned."}</div>
+        ) : v === "json" ? (
+          <pre className="dq-json" dangerouslySetInnerHTML={{ __html: highlightJson(jsonText) + (rows.length > 500 ? `\n\n// first 500 of ${num(rows.length)} rows` : "") }} />
+        ) : v === "chart" ? (
+          <ResultChart r={{ ...r, rows: rows.map((x) => x.row) }} />
+        ) : (
           <>
-            <table>
+            <table className="dq-rows">
               <thead>
                 <tr>
                   <th className="dt-rn"><span className="sr">Row number</span></th>
                   {r.columns.map((c, i) => (
-                    <th key={i} aria-sort={sort?.i === i ? (sort.asc ? "ascending" : "descending") : undefined}>
+                    <th key={i} className={numeric[i] ? "right" : undefined} aria-sort={sort?.i === i ? (sort.asc ? "ascending" : "descending") : undefined}>
                       <button onClick={() => setSort(sort?.i === i ? (sort.asc ? { i, asc: false } : null) : { i, asc: true })} aria-label={`Sort by ${c}`}>
                         {c}
+                        {numeric[i] && <span className="ty">num</span>}
                         {sort?.i === i && <Icon name={sort.asc ? "up" : "down"} size={14} />}
                       </button>
                     </th>
                   ))}
                 </tr>
               </thead>
-              <tbody>
-                {rows.map(({ row, i }) => (
-                  <tr key={i}>
+              <tbody ref={body}>
+                {rows.map(({ row, i }, k) => (
+                  <tr key={i} tabIndex={0} aria-label={`Row ${i + 1}`} onClick={() => setAt(k)} onKeyDown={(e) => move(e, k)} aria-selected={at === k}>
                     <td className="dt-rn num">{i + 1}</td>
                     {row.map((v, j) => (
-                      <td key={j} className={v === null ? "null" : undefined} title={v ?? "NULL"}>{v ?? "NULL"}</td>
+                      <td key={j} className={v === null ? "null" : numeric[j] ? "num right" : undefined} title={v ?? "NULL"}>{v ?? "NULL"}</td>
                     ))}
                   </tr>
                 ))}
@@ -490,16 +832,54 @@ function Rows({ ran, which, setWhich }: { ran: { results: SqlResult[]; ms: numbe
             </table>
             {!rows.length && <div className="msg">{find ? "No rows match." : "No rows."}</div>}
           </>
-        ) : (
-          <div className="msg">Success. {r.count !== null ? `${num(r.count)} ${r.count === 1 ? "row" : "rows"} affected.` : "No rows returned."}</div>
         )}
       </div>
+      <Sheet
+        open={!!cur}
+        onClose={() => setAt(null)}
+        title={cur ? `Row ${cur.i + 1}` : ""}
+        foot={
+          cur && (
+            <>
+              <Btn small icon="up" disabled={at === 0} onClick={() => setAt((at ?? 1) - 1)} aria-label="Previous row" iconOnly />
+              <Btn small icon="down" disabled={at === rows.length - 1} onClick={() => setAt((at ?? 0) + 1)} aria-label="Next row" iconOnly />
+              <span className="sp" />
+              <Btn icon="copy" onClick={() => { void navigator.clipboard?.writeText(JSON.stringify(Object.fromEntries(r.columns.map((c, j) => [c, cur.row[j]])), null, 2)); toast.ok("Copied the row as JSON"); }}>Copy JSON</Btn>
+            </>
+          )
+        }
+      >
+        {cur && (
+          <dl className="dq-row">
+            {r.columns.map((c, j) => (
+              <div key={j}>
+                <dt className="mono">{c}</dt>
+                <dd className={cur.row[j] === null ? "null" : "mono"}>
+                  {cur.row[j] === null ? "NULL" : <pre>{prettyCell(cur.row[j]!)}</pre>}
+                  {cur.row[j] !== null && <Btn kind="ghost" small iconOnly icon="copy" aria-label={`Copy ${c}`} onClick={() => { void navigator.clipboard?.writeText(cur.row[j]!); toast.ok(`Copied ${c}`); }} />}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </Sheet>
     </div>
   );
 }
 
+/** A JSON object or array in a cell, indented; anything else as it came. */
+function prettyCell(v: string) {
+  const t = v.trim();
+  if ((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"))) {
+    try {
+      return JSON.stringify(JSON.parse(t), null, 2);
+    } catch {}
+  }
+  return v;
+}
+
 /** The served tables and their columns; a click puts the name in at the cursor. */
-function SchemaPanel({ onInsert, onClose }: { onInsert: (s: string) => void; onClose: () => void }) {
+function SchemaPanel({ onInsert, onQuery, onClose }: { onInsert: (s: string) => void; onQuery: (sql: string, name: string) => void; onClose: () => void }) {
   const t = useApi<{ tables: Table[] }>("/platform/v1/tables");
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [f, setF] = useState("");
@@ -512,6 +892,7 @@ function SchemaPanel({ onInsert, onClose }: { onInsert: (s: string) => void; onC
       <div className="dt-schema-h">
         <span>Schema</span>
         <span className="dt-count">{t.data ? `${num(t.data.tables.length)} tables` : ""}</span>
+        <span className="sp" />
         <Btn kind="ghost" iconOnly small icon="refresh" aria-label="Read the schema again" onClick={() => void t.reload()} />
         <Btn kind="ghost" iconOnly small icon="x" aria-label="Hide the schema" onClick={onClose} />
       </div>
@@ -529,9 +910,10 @@ function SchemaPanel({ onInsert, onClose }: { onInsert: (s: string) => void; onC
           {list.map((x) => {
             const id = `${x.schema}.${x.name}`;
             const on = open.has(id) || !!f.trim();
+            const qn = `${ident(x.schema)}.${ident(x.name)}`;
             return (
               <li key={id}>
-                <div className="dt-trow">
+                <div className="dt-trow dq-trow">
                   <button
                     className="dt-tog"
                     aria-expanded={on}
@@ -544,21 +926,28 @@ function SchemaPanel({ onInsert, onClose }: { onInsert: (s: string) => void; onC
                   >
                     <Icon name={on ? "down" : "right"} size={12} />
                   </button>
-                  <button onClick={() => onInsert(`${ident(x.schema)}.${ident(x.name)}`)} title={`Insert ${id}`}>
+                  <button onClick={() => onInsert(qn)} title={`Insert ${id}`}>
                     <span className="ellipsis">{x.schema === "public" ? x.name : id}</span>
                     <span className="ty">{x.view ? "view" : x.columns.length}</span>
+                  </button>
+                  <button className="dq-tq" aria-label={`Query ${x.name} in a new tab`} onClick={() => onQuery(`select *\nfrom ${qn}\nlimit 100;`, x.name)}>
+                    <Icon name="play" size={12} />
                   </button>
                 </div>
                 {on && (
                   <ul>
-                    {x.columns.map((c) => (
-                      <li key={c.name}>
-                        <button onClick={() => onInsert(ident(c.name))} title={`Insert ${c.name}`}>
-                          <span className={`ellipsis ${c.pk ? "pk" : ""}`}>{c.name}</span>
-                          <span className="ty">{c.type}</span>
-                        </button>
-                      </li>
-                    ))}
+                    {x.columns.map((c) => {
+                      const fk = x.fks.find((k) => k.column === c.name);
+                      return (
+                        <li key={c.name}>
+                          <button onClick={() => onInsert(ident(c.name))} title={`${c.name} ${c.type}${c.nullable ? "" : " not null"}${c.has_default ? ", has a default" : ""}${fk ? `, references ${fk.table}.${fk.ref_column}` : ""}`}>
+                            <span className={`ellipsis ${c.pk ? "pk" : ""}`}>{c.name}</span>
+                            {fk && <Icon name="right" size={11} className="dq-fk" />}
+                            <span className="ty">{c.type}{c.nullable ? "" : " !"}</span>
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </li>
@@ -569,3 +958,4 @@ function SchemaPanel({ onInsert, onClose }: { onInsert: (s: string) => void; onC
     </aside>
   );
 }
+

@@ -1,13 +1,14 @@
 "use client";
 
-import { Branded } from "@/components/logos";
+import { Branded, Logo } from "@/components/logos";
+import "../../agents-adv.css";
 import "../../agents-platform.css";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentsOff, usd } from "@/components/run";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, PageHead, Pill, SearchField, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, LoadingRows, Menu, PageHead, Pill, SearchField, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact, Kpi, Kpis } from "@/components/console";
 import { CopyBtn, SortTh, useSlashFocus } from "@/components/agents-platform-kit";
 import { api, apiBase } from "@/lib/api";
@@ -61,6 +62,7 @@ export default function Models() {
     });
     return out;
   }, [list, src, f, sort]);
+  const maxOut = useMemo(() => Math.max(0, ...rows.map((p) => p.output_usd)), [rows]);
   const cheapest = list.length ? list.reduce((a, b) => (b.input_usd < a.input_usd ? b : a)) : null;
   const cost = st.data?.model_cost_usd;
   const spend = cost ? cost.merged + cost.held + cost.rejected + cost.undone + cost.other : null;
@@ -138,7 +140,15 @@ export default function Models() {
           </div>
           <Failed error={prices.error} what="prices" />
           <div className="scroll" tabIndex={0} role="region" aria-label="Prices">
-            <table className="ap-table">
+            <table className="ap-table av-fixed">
+              <colgroup>
+                <col />
+                <col style={{ width: 84 }} />
+                <col style={{ width: 150 }} />
+                <col style={{ width: 100 }} />
+                <col style={{ width: 120 }} />
+                <col style={{ width: 48 }} />
+              </colgroup>
               <thead>
                 <tr>
                   <SortTh k="model" sort={sort} onSort={setSort}>Model</SortTh>
@@ -155,17 +165,33 @@ export default function Models() {
                 <tbody>
                   {rows.map((p) => (
                     <tr key={p.model}>
-                      <td><span className="ap-id"><span className="mono">{p.model}</span><CopyBtn text={p.model} what={`the model name ${p.model}`} /></span></td>
+                      <td>
+                        <span className="ap-id av-model">
+                          {/^(claude|gpt|o\d|text-embedding|dall)/i.test(p.model) && <Logo brand={/^claude/i.test(p.model) ? "anthropic" : "openai"} size={13} />}
+                          <span className="mono ellipsis">{p.model}</span>
+                          <CopyBtn text={p.model} what={`the model name ${p.model}`} />
+                        </span>
+                      </td>
                       <td className="right num">{usd(p.input_usd)}</td>
-                      <td className="right num">{usd(p.output_usd)}</td>
+                      <td className="right">
+                        <span className="av-rate av-price" title={`${usd(p.output_usd)} per million output tokens; the bar is against the dearest model listed`}>
+                          <span className="av-meter"><i style={{ width: `${maxOut ? (p.output_usd / maxOut) * 100 : 0}%`, background: "var(--violet)" }} /></span>
+                          <span className="num">{usd(p.output_usd)}</span>
+                        </span>
+                      </td>
                       <td className="right num muted">{p.cached_input_usd == null ? "as input" : usd(p.cached_input_usd)}</td>
-                      <td>{p.source === "admin" ? <span title={when(p.updated_at)}>an admin <span className="muted">{ago(p.updated_at)}</span></span> : <span className="muted">Forkbase</span>}</td>
-                      <td className="right ap-w">
+                      <td className="ellipsis">{p.source === "admin" ? <span title={when(p.updated_at)}>an admin <span className="muted">{ago(p.updated_at)}</span></span> : <span className="muted">Forkbase</span>}</td>
+                      <td className="right">
                         {admin && (
-                          <>
-                            <Btn small onClick={() => setEditing(p)}>Edit</Btn>{" "}
-                            <Btn kind="danger" small onClick={() => void remove(p)}>Remove</Btn>
-                          </>
+                          <Menu
+                            label={`${p.model} actions`}
+                            trigger={<Btn kind="ghost" small iconOnly icon="more" aria-label={`More for ${p.model}`} />}
+                            items={[
+                              { label: "Edit price", icon: "edit", onSelect: () => setEditing(p) },
+                              "sep",
+                              { label: p.source === "admin" ? "Remove price" : "Remove", icon: "trash", danger: true, onSelect: () => void remove(p) },
+                            ]}
+                          />
                         )}
                       </td>
                     </tr>

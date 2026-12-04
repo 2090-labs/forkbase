@@ -1,6 +1,7 @@
 "use client";
 
 import "../../agents-platform.css";
+import "../../agents-adv.css";
 import { useEffect, useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
@@ -11,6 +12,8 @@ import { Bars, CopyBtn, useSlashFocus } from "@/components/agents-platform-kit";
 import { api, Run } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, cell, num } from "@/lib/format";
+import { byStatus, mergeRate, RUN_LIMIT } from "@/components/agents-core-kit";
+import { pct } from "@/components/console";
 
 type Policies = { policies: Record<string, any>[]; default: string; files: Record<string, string>; folder: string };
 
@@ -51,7 +54,7 @@ function rulesOf(p: Record<string, any>) {
 export default function Policies() {
   const { project } = useProject();
   const p = useApi<Policies>(project.agents ? "/agents/v1/policies" : null);
-  const runs = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?limit=200" : null, 15000);
+  const runs = useApi<{ runs: Run[] }>(project.agents ? `/agents/v1/runs?limit=${RUN_LIMIT}` : null, 15000);
   const agents = useAgents();
   const toast = useToast();
   const confirm = useConfirm();
@@ -70,6 +73,15 @@ export default function Policies() {
   }, [agents, p.data]);
   const live = (runs.data?.runs ?? []).filter((r) => r.status === "held" || r.status === "open");
   const held = live.filter((r) => r.status === "held");
+  // each policy's runs: how many, how many held now, how many merged of those decided
+  const perPolicy = useMemo(() => {
+    const m = new Map<string, Run[]>();
+    for (const r of runs.data?.runs ?? []) {
+      const k = r.policy ?? p.data?.default ?? "default";
+      m.set(k, [...(m.get(k) ?? []), r]);
+    }
+    return new Map([...m].map(([k, rs]) => [k, byStatus(rs)] as const));
+  }, [runs.data, p.data]);
   const withFile = rows.filter((r) => p.data?.files[String(r.name)] !== undefined).length;
   const onDefault = p.data ? [...agents.values()].filter((a) => !a.policy || a.policy === p.data!.default).length : 0;
   const f = find.trim().toLowerCase();
@@ -98,14 +110,14 @@ export default function Policies() {
         <>
           <ConsoleHead
             title="Merge policies"
+            info={p.data ? <>One <code>&lt;name&gt;.toml</code> per policy in <code>{p.data.folder}</code>. Saving writes the file and applies it at once, so review the folder like code.</> : undefined}
             facts={
               p.data ? (
                 <>
                   <Fact label="Policies">{num(rows.length)}</Fact>
                   <Fact label="Default"><span className="mono">{p.data.default}</span></Fact>
                   {held.length > 0 && <Fact label="Held runs" tone="warn">{num(held.length)}</Fact>}
-                  <span className="ov-meta" title="Policies are files here, one <name>.toml each">folder <span className="mono">{p.data.folder}</span></span>
-                  <CopyBtn text={p.data.folder} what="the policies folder" />
+                  
                 </>
               ) : null
             }
@@ -119,22 +131,34 @@ export default function Policies() {
           <Kpis label="Policies and the runs they hold">
             <Kpi label="Policies" value={p.data ? num(rows.length) : "—"} sub={p.data ? `${num(withFile)} with a file` : "…"} />
             <Kpi label="Agents" value={p.data ? num(agents.size) : "—"} sub={p.data ? `${num(onDefault)} on ${p.data.default}` : "…"} href="/agents/agents/" />
-            <Kpi label="Held for a person" tone={held.length ? "warn" : undefined} value={runs.data ? num(held.length) : "—"} sub={runs.data ? "of the last 200 runs" : "…"} href="/agents/approvals/" />
+            <Kpi label="Held for a person" tone={held.length ? "warn" : undefined} value={runs.data ? num(held.length) : "—"} sub={runs.data ? `of the latest ${num(runs.data.runs.length)} runs` : "…"} href="/agents/approvals/" />
             <Kpi label="Open runs" value={runs.data ? num(live.length - held.length) : "—"} sub="not proposed yet" href="/agents/runs/" />
           </Kpis>
 
           <div className="ov-grid">
             <Card title="Policies" count={p.data ? num(rows.length) : undefined} flush>
               <div className="ap-tools">
-                <span className="muted">Saving writes the file and applies it at once; review the folder like code.</span>
+                {p.data && (
+                  <span className="av-folder" title="The policies folder">
+                    <span className="mono ellipsis">{p.data.folder}</span>
+                    <CopyBtn text={p.data.folder} what="the policies folder" />
+                  </span>
+                )}
                 <span className="sp" />
                 <span className="ap-find-pol"><SearchField value={find} onChange={setFind} placeholder="Search policies and rules  /" label="Search policies and rules" /></span>
               </div>
               <div className="scroll" tabIndex={0} role="region" aria-label="Policies">
-                <table className="ap-table">
-                  <thead><tr><th>Policy</th><th>Rules</th><th>Agents</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
+                <table className="ap-table av-fixed av-pol">
+                  <colgroup>
+                    <col style={{ width: "20%" }} />
+                    <col />
+                    <col style={{ width: 64 }} />
+                    <col style={{ width: 122 }} />
+                    <col style={{ width: 118 }} />
+                  </colgroup>
+                  <thead><tr><th>Policy</th><th>Rules</th><th className="right">Held</th><th>Merge rate</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
                   {!p.data ? (
-                    <LoadingRows cols={4} rows={2} />
+                    <LoadingRows cols={5} rows={2} />
                   ) : (
                     <tbody className="rows">
                       {shown.map((r) => {
@@ -142,15 +166,17 @@ export default function Policies() {
                         const file = p.data!.files[name];
                         const set = rulesOf(r);
                         const who = users.get(name) ?? [];
+                        const c: Record<string, number> = perPolicy.get(name) ?? {};
+                        const rate = mergeRate(c);
                         return (
                           <tr key={name} tabIndex={0} onClick={() => setQ({ edit: name })} onKeyDown={(e) => e.key === "Enter" && e.currentTarget === e.target && setQ({ edit: name })}>
-                            <td className="ap-w">
-                              <div className="gap2" style={{ flexWrap: "nowrap" }}>
-                                <span className="t mono">{name}</span>
+                            <td>
+                              <div className="t mono ellipsis" title={name}>{name}</div>
+                              <div className="av-polsub">
                                 {name === p.data!.default && <Pill tone="brand">default</Pill>}
                                 {!file && <Pill>no file</Pill>}
+                                <span className="sub ellipsis" title={who.join(", ")}>{who.length ? `${num(who.length)} ${who.length === 1 ? "agent" : "agents"}` : "no agents"}</span>
                               </div>
-                              {r.created && ago(r.created) !== "—" ? <div className="sub">made {ago(r.created)}</div> : null}
                             </td>
                             <td>
                               {set.length ? (
@@ -163,11 +189,20 @@ export default function Policies() {
                                 <span className="muted">No rules: every merge goes through on its own.</span>
                               )}
                             </td>
-                            <td className="muted" title={who.join(", ")}>
-                              {who.length ? <><span className="num">{who.length}</span> <span className="ellipsis">{who.slice(0, 3).join(", ")}{who.length > 3 ? "…" : ""}</span></> : "none"}
+                            <td className="right num">{runs.data ? (c.held ? <span className="av-warn">{num(c.held)}</span> : <span className="muted">0</span>) : "…"}</td>
+                            <td>
+                              {runs.data ? (
+                                rate == null ? <span className="muted">none decided</span> : (
+                                  <span className="av-rate" title={`${num((c.merged ?? 0) + (c.undone ?? 0))} merged, ${num(c.rejected ?? 0)} rejected`}>
+                                    <span className="av-meter"><i style={{ width: `${rate}%`, background: rate < 50 ? "var(--warning)" : "var(--success)" }} /></span>
+                                    <span className="num">{pct(rate)}</span>
+                                  </span>
+                                )
+                              ) : "…"}
                             </td>
-                            <td className="right ap-w" onClick={(e) => e.stopPropagation()}>
-                              <Btn small onClick={() => setQ({ edit: name })}>{file ? "Edit" : "Edit as a file"}</Btn>{" "}
+                            
+                            <td className="right" onClick={(e) => e.stopPropagation()}>
+                              <Btn small onClick={() => setQ({ edit: name })} title={file ? undefined : "No file yet: saving writes one"}>Edit</Btn>{" "}
                               <Menu
                                 label={`${name} actions`}
                                 trigger={<Btn kind="ghost" small iconOnly icon="more" aria-label={`More for ${name}`} />}

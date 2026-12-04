@@ -95,7 +95,7 @@ export function SettingsMenu() {
 }
 
 export const DB_TABS = [
-  ["diagram", "Schema diagram"],
+  ["diagram", "Visualiser"],
   ["indexes", "Indexes"],
   ["views", "Views"],
   ["functions", "Functions"],

@@ -570,7 +570,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Triggers", href: "/jobs/triggers/", g: "Jobs" },
   { label: "API logs", href: "/logs/", g: "Logs" },
   { label: "Agent events", href: "/logs/?src=agents", g: "Logs" },
-  { label: "Schema diagram", href: "/database/?tab=diagram", g: "Database" },
+  { label: "Visualiser", href: "/database/?tab=diagram", g: "Database" },
   { label: "Indexes", href: "/database/?tab=indexes", g: "Database" },
   { label: "Views", href: "/database/?tab=views", g: "Database" },
   { label: "Functions (SQL)", href: "/database/?tab=functions", g: "Database" },
