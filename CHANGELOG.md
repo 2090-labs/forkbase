@@ -6,6 +6,10 @@
   as PostgREST does, so `supabase.rpc()` works. Rows come back filtered, ordered and paged like a table's; one value as
   JSON; void as 204. Overloads, defaults, JSON, array and `vector` arguments; `GET` for stable functions only; it runs
   as the caller, under their grants and row-level security. `GET /rest/v1/` lists the functions too.
+- Deleting from the dashboard: backups (**Database, Backups**, or `DELETE /platform/v1/backups/<name>`), views,
+  indexes, functions, triggers and enum types (**Database**, from an object's sheet), declared agents (from the
+  editor) and projects (**Settings, Projects**, or **Settings, General** on the project shown). Admins only; each
+  asks first, and a project or agent asks for its name.
 
 ## 0.5.0 (2026-12-05)
 

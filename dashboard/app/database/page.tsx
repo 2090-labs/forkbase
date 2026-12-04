@@ -7,7 +7,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu, DB_TABS } from "@/components/menus";
 import { Visualiser } from "@/components/visualiser";
-import { Btn, Callout, Copy, Empty, Failed, Icon, LoadingRows, Num, Pill, SearchField, Select, Sheet, Tabs } from "@/components/ui";
+import { Btn, Callout, Copy, Empty, Failed, Icon, LoadingRows, Num, Pill, SearchField, Select, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
 import { BarList, Card, ConsoleHead, Fact, KeyList, Kpi, Kpis, SegBar } from "@/components/console";
 import { objects, runSql, Table } from "@/lib/api";
 import { useApi, useKey, useQuery } from "@/lib/hooks";
@@ -170,7 +170,12 @@ function indexHints(idx: Idx[], stats: Map<string, IStat> | null): Map<string, H
   return out;
 }
 
-type Open = { title: string; sql: string; facts?: { k: ReactNode; v: ReactNode; plain?: boolean }[] };
+type Open = { title: string; sql: string; facts?: { k: ReactNode; v: ReactNode; plain?: boolean }[]; drop?: { what: string; sql: string } };
+
+/** A name as SQL quotes it. */
+const qi = (n: string) => `"${n.replace(/"/g, '""')}"`;
+/** A function's arguments as `drop function` takes them: without their defaults. */
+const argTypes = (a: string) => a.split(",").map((x) => x.replace(/\s+DEFAULT\s+.*$/i, "").trim()).filter(Boolean).join(", ");
 
 export default function Database() {
   const { project } = useProject();
@@ -185,6 +190,21 @@ export default function Database() {
   const [find, setFind] = useState("");
   const [kind, setKind] = useState("all");
   const [open, setOpen] = useState<Open | null>(null);
+  const confirm = useConfirm();
+  const toast = useToast();
+  const dropIt = async (o: Open) => {
+    if (!o.drop) return;
+    const ok = await confirm({ title: `Delete the ${o.drop.what} ${o.title.replace(/\(.*$/, "")}?`, body: <>Runs <code className="inline">{o.drop.sql}</code>. Anything that needs it refuses the change.</>, ok: `Delete ${o.drop.what}`, danger: true });
+    if (!ok) return;
+    try {
+      await runSql(o.drop.sql);
+      toast.ok(`Deleted ${o.title.replace(/\(.*$/, "")}`);
+      setOpen(null);
+      reload();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
   useEffect(() => {
     setKind("all");
     setFind("");
@@ -387,6 +407,7 @@ export default function Database() {
     return {
       title: i.name,
       sql: i.definition + ";",
+      drop: i.primary ? undefined : { what: "index", sql: `drop index ${qi(schema)}.${qi(i.name)}` },
       facts: [
         { k: "Table", v: <Link href={`/tables/?t=${encodeURIComponent(`${schema}.${i.table}`)}`}>{i.table}</Link> },
         { k: "Kind", v: i.primary ? "primary key" : i.unique ? "unique" : "plain", plain: true },
@@ -463,6 +484,7 @@ export default function Database() {
                     setOpen({
                       title: v.name,
                       sql: `create ${v.materialized ? "materialized " : ""}view ${schema}.${v.name} as\n${(v.definition ?? "").trim()}`,
+                      drop: { what: v.materialized ? "materialized view" : "view", sql: `drop ${v.materialized ? "materialized " : ""}view ${qi(schema)}.${qi(v.name)}` },
                       facts: [
                         { k: "Kind", v: v.materialized ? "materialized" : "view", plain: true },
                         { k: "REST", v: schemaTables.some((t) => t.view && t.name === v.name) ? `/rest/v1/${v.name}` : "not served" },
@@ -491,6 +513,7 @@ export default function Database() {
                       setOpen({
                         title: `${x.name}(${x.arguments ?? ""})`,
                         sql: x.definition!,
+                        drop: x.kind === "function" || x.kind === "procedure" ? { what: x.kind, sql: `drop ${x.kind} ${qi(schema)}.${qi(x.name)}(${argTypes(x.arguments ?? "")})` } : undefined,
                         facts: [
                           { k: "Kind", v: x.kind, plain: true },
                           { k: "Arguments", v: x.arguments || "none" },
@@ -524,6 +547,7 @@ export default function Database() {
                     setOpen({
                       title: x.name,
                       sql: x.definition + ";",
+                      drop: { what: "trigger", sql: `drop trigger ${qi(x.name)} on ${qi(schema)}.${qi(x.table)}` },
                       facts: [
                         { k: "Table", v: <Link href={`/tables/?t=${encodeURIComponent(`${schema}.${x.table}`)}`}>{x.table}</Link> },
                         ...(timing ? [{ k: "When", v: `${timing[1].toLowerCase()} ${timing[2].toLowerCase()}`, plain: true }] : []),
@@ -554,6 +578,7 @@ export default function Database() {
                   onOpen: () =>
                     setOpen({
                       title: x.name,
+                      drop: { what: "enum type", sql: `drop type ${qi(schema)}.${qi(x.name)}` },
                       sql: `create type ${schema}.${x.name} as enum (${x.values.map((v) => `'${v.replace(/'/g, "''")}'`).join(", ")});`,
                       facts: [
                         { k: "Values", v: num(x.values.length), plain: true },
@@ -648,6 +673,7 @@ export default function Database() {
         foot={
           open && (
             <>
+              {admin && open.drop && <Btn kind="danger" icon="trash" onClick={() => void dropIt(open)}>Delete</Btn>}
               <Link className="btn" href={sqlLink(open.sql)}>Open in SQL editor</Link>
               <span className="sp" />
               <Copy text={open.sql} label="SQL" show="Copy SQL" />

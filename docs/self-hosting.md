@@ -89,7 +89,7 @@ are signed with.
   folder.
 - **chronos mode**: the dashboard's **Database, Backups** (or `POST /platform/v1/backups`) copies the engine's folder
   into `<data>/backups/<time>` while it serves; copy that off the server. main also keeps its history: restore it to
-  a checkpoint or a time from the same page. To start from a backup, stop Forkbase, put the backup in place of
+  a checkpoint or a time from the same page, which also deletes a backup (`DELETE /platform/v1/backups/<name>`). To start from a backup, stop Forkbase, put the backup in place of
   `<data>/chronos/db`, and start it.
 - **a dump**: in postgres mode, **Database, Backups** downloads a `pg_dump` (custom format, for `pg_restore`); it needs
   the Postgres client tools on the server (`FORKBASE_PG_DUMP` names the binary).

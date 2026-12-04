@@ -118,6 +118,12 @@ async fn flow(mode: DbMode) {
             assert!(bk["files"].as_u64().unwrap_or(0) > 0, "{bk}");
             let (_, b) = t.svc(M::GET, "/platform/v1/backups", None).await;
             assert!(b["backups"].as_array().unwrap().iter().any(|x| x["name"] == name), "{b}");
+            // deleted: only a listed backup, never a path out of backups/
+            assert_eq!(t.svc(M::DELETE, "/platform/v1/backups/%2e%2e", None).await.0, 404);
+            assert_eq!(t.svc(M::DELETE, "/platform/v1/backups/nope", None).await.0, 404);
+            assert_eq!(t.svc(M::DELETE, &format!("/platform/v1/backups/{name}"), None).await.0, 204);
+            assert!(!data.join("backups").join(name).exists());
+            assert!(data.join("chronos").is_dir(), "the engine's folder stays");
             // a dump is postgres mode's
             assert_eq!(t.svc(M::GET, "/platform/v1/backups/dump", None).await.0, 409);
         }
