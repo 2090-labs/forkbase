@@ -29,6 +29,12 @@
 - The dashboard's first sign-in is an email and a password, asked for during setup: the installer no longer lets it
   be skipped in a terminal, `forkbase init` asks for it, and `FORKBASE_OWNER_EMAIL` with `FORKBASE_OWNER_PASSWORD` (or
   `_FILE`) makes it at start for containers. The service key stays for scripts and recovery.
+- **Projects**: one install holds many projects, each with its own database (a Chronos engine of its own, or a
+  database made on the main server's Postgres), keys, users, storage and agents. Each runs as a server of its own,
+  started and restarted by the main one, and is reached at `/p/<name>`. Sign-in, the team and the audit log are the
+  install's: one login sees every project, and a member's role holds in each. `forkbase project list|create|delete`,
+  `/platform/v1/projects`, the dashboard's project switcher and **Settings, Projects**. Realtime (WebSockets) is not
+  forwarded through `/p/<name>` yet.
 
 ## 0.4.0 (2026-12-04)
 

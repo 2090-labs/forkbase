@@ -174,6 +174,8 @@ The [run ledger and OpenTelemetry export](observability.md).
 |---|---|
 | `FORKBASE_CONFIG` | the configuration file |
 | `FORKBASE_OWNER_EMAIL`, `FORKBASE_OWNER_PASSWORD` (or `FORKBASE_OWNER_PASSWORD_FILE`) | the dashboard's first admin, made at start when no member has that email (a restart never changes a password); variables only |
+| `FORKBASE_PROJECTS` | `off` stops this server making or running other projects (default on; set off inside a project's own server) |
+| `FORKBASE_BIN` | the forkbase program projects run (default: the one running) |
 | `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
 | `FORKBASE_PG_DUMP` | the `pg_dump` the dashboard's dump download runs (postgres mode); default: the one on `PATH` |
 | `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |

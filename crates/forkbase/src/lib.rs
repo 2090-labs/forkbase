@@ -14,6 +14,7 @@ pub mod evals;
 pub mod http;
 pub mod mcp;
 pub mod oauth;
+pub mod projects;
 pub mod skills;
 pub mod studio;
 pub mod team;
@@ -64,6 +65,8 @@ pub struct App {
     pub(crate) service_key: String,
     /// Every setting the server runs with and where it came from (`GET /platform/v1/settings`).
     pub settings: std::sync::Arc<fb_core::Settings>,
+    /// This install's other projects, each a server of its own (`projects`).
+    pub projects: std::sync::Arc<projects::Projects>,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -97,6 +100,7 @@ impl Running {
         for w in &self.workers {
             w.abort();
         }
+        self.app.projects.stop().await;
         // what the ledger holds is written before the database goes
         self.app.observe.flush().await;
         if let Some(a) = &self.app.agents {
@@ -283,6 +287,14 @@ async fn bring_up(
         self_url: format!("http://{}", host_port(addr)),
         service_key: keys.service_role.clone(),
         settings: std::sync::Arc::new(cfg.settings.clone()),
+        projects: std::sync::Arc::new(projects::Projects::new(projects::Setup {
+            enabled: cfg.projects,
+            data: cfg.data.clone(),
+            mode: cfg.mode,
+            database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
+            bin: cfg.bin.clone(),
+            chronos_bin: fb_engine::find_bin(cfg.chronos_bin.as_deref()).ok(),
+        })),
     };
     team::first_owner(&app, cfg.owner.as_ref()).await.map_err(|e| format!("the dashboard sign-in: {e}"))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -295,6 +307,7 @@ async fn bring_up(
             tracing::error!("the HTTP server: {e}");
         }
     });
+    app.projects.start(&app.external);
     tracing::info!(%addr, mode = cfg.mode.as_str(), keys = %path.display(), "forkbase is serving");
     Ok(Up { app, addr, keys, shutdown: tx, server, pruning, listening, workers })
 }

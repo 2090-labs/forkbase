@@ -61,6 +61,26 @@ made the change). An admin can't lower, turn off or remove themself.
 **Audit log** (Settings) lists every write a member made, with what their role refused, and the service key's
 changes to the team, backups, policies, approval links, auth settings and runs: who, when, the route, the result.
 
+## Projects
+
+One install holds many projects, like an organisation's projects in Supabase. The server you started is the `main`
+project; **Settings, Projects** (or the project switcher at the top) makes more. Each project is a Forkbase server of
+its own with its own database, keys, auth users, storage, agents and jobs, run by the main server in
+`<data>/projects/<name>/`:
+
+- **Database**: a Chronos engine of its own, or, when the main server runs on Postgres, a database `fb_<name>` made on
+  that Postgres server with the same credentials.
+- **URL**: `<server>/p/<name>` (its REST, auth, storage and agents APIs, and `auth.external_url`). The project's server
+  listens on 127.0.0.1 only. Realtime's WebSocket isn't forwarded yet: connect to the project's own port
+  (`forkbase.toml` in its folder) for it.
+- **Sign-in and team** are the install's: one login sees every project, and a member's role holds in each one. The
+  audit log records the project's path (`/p/shop/...`).
+- A project that stops is started again (waiting 1 s, then up to a minute between tries); all of them stop with the
+  main server. Deleting one stops it and deletes its folder and, on Postgres, drops its database.
+
+Names are 2 to 32 lowercase letters, digits and dashes; at most 50 projects. Making, restarting and deleting are for
+admins. The CLI: [`forkbase project`](cli.md#forkbase-project-listcreatedelete).
+
 ## `/platform/v1`
 
 What the dashboard calls besides the public APIs. Service key or a member key.
@@ -83,6 +103,9 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `GET /platform/v1/me` | who is calling: a member (id, email, role) or the service key |
 | `GET`, `POST /platform/v1/members`; `PATCH`, `DELETE /members/{id}`; `POST /members/{id}/key` | the team (admin). A new key is shown once |
 | `GET /platform/v1/audit?limit=&before=&actor=` | the audit log, newest first |
+| `GET /platform/v1/projects` | the main project and every other: database, state, size, URL |
+| `POST /platform/v1/projects` | `{"name", "database"}` makes one and starts it (admin) |
+| `POST /platform/v1/projects/{name}/restart`, `DELETE /platform/v1/projects/{name}` | restart or delete one (admin) |
 | `GET /realtime/v1/inspect` | connected clients, channels, recent messages (metadata only), tables sending changes |
 
 ## Safety

@@ -164,6 +164,38 @@ enum Command {
         #[command(flatten)]
         to: Target,
     },
+    /// This install's projects: each has its own database, keys, users and storage, reached at `/p/<name>`.
+    Project {
+        #[command(subcommand)]
+        what: ProjectCmd,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum ProjectCmd {
+    /// Every project, with its state and URL.
+    List {
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Make a project and start it.
+    Create {
+        name: String,
+        /// chronos or postgres (default: this server's mode).
+        #[arg(long)]
+        db: Option<String>,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Stop a project and delete it: its database, files and keys.
+    Delete {
+        name: String,
+        /// Don't ask.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        to: Target,
+    },
 }
 
 /// Where a running Forkbase is, and its service key.
@@ -283,6 +315,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Owner { email, role, to } => owner(&cli.config, email, role, to).await,
+        Command::Project { what } => project(&cli.config, what).await,
         Command::Try { name, payload, setup_sql, version, wait, to } => {
             let (url, key) = target(&cli.config, to)?;
             let server = forkbase::evals::Server::new(&url, &key);
@@ -481,6 +514,73 @@ async fn owner(config: &std::path::Path, email: String, role: String, to: Target
     }
     eprintln!("forkbase: dashboard: {url}/dashboard/");
     Ok(ExitCode::SUCCESS)
+}
+
+async fn project(config: &std::path::Path, what: ProjectCmd) -> Result<ExitCode, String> {
+    match what {
+        ProjectCmd::List { to } => {
+            let (url, key) = target(config, to)?;
+            let v = call(&url, &key, reqwest::Method::GET, "/platform/v1/projects", None).await?;
+            let main = &v["main"];
+            println!("{:<20} {:<9} {:<9} {}", "NAME", "DATABASE", "STATUS", "URL");
+            println!("{:<20} {:<9} {:<9} {}", "main", main["database"].as_str().unwrap_or(""), "running", main["url"].as_str().unwrap_or(""));
+            for p in v["projects"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<20} {:<9} {:<9} {}",
+                    p["name"].as_str().unwrap_or(""),
+                    p["database"].as_str().unwrap_or(""),
+                    p["status"].as_str().unwrap_or(""),
+                    p["url"].as_str().unwrap_or("")
+                );
+                if let Some(e) = p["error"].as_str() {
+                    println!("  {e}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectCmd::Create { name, db, to } => {
+            let (url, key) = target(config, to)?;
+            let mut body = serde_json::json!({ "name": name });
+            if let Some(db) = db {
+                body["database"] = db.into();
+            }
+            let p = call(&url, &key, reqwest::Method::POST, "/platform/v1/projects", Some(body)).await?;
+            eprintln!("forkbase: making {name} ({}); it starts in the background", p["database"].as_str().unwrap_or(""));
+            // wait for it, so a script can use it next
+            for _ in 0..600 {
+                let v = call(&url, &key, reqwest::Method::GET, "/platform/v1/projects", None).await?;
+                let p = v["projects"].as_array().into_iter().flatten().find(|p| p["name"] == name.as_str()).cloned().unwrap_or_default();
+                match p["status"].as_str() {
+                    Some("running") => {
+                        eprintln!("forkbase: {name} is running at {}", p["url"].as_str().unwrap_or(""));
+                        eprintln!("forkbase: its keys: {}", p["keys_file"].as_str().unwrap_or(""));
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    Some("failed") => return Err(format!("{name} did not start: {}", p["error"].as_str().unwrap_or("see its forkbase.log"))),
+                    _ => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+                }
+            }
+            Err(format!("{name} is still starting; see forkbase project list"))
+        }
+        ProjectCmd::Delete { name, yes, to } => {
+            let (url, key) = target(config, to)?;
+            if !yes {
+                if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                    return Err("deleting a project can't be undone: pass --yes".into());
+                }
+                eprint!("Delete the project {name}, its database, files and keys? This can't be undone. Type its name to confirm: ");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+                if line.trim() != name {
+                    eprintln!("forkbase: not deleted");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+            call(&url, &key, reqwest::Method::DELETE, &format!("/platform/v1/projects/{name}"), None).await?;
+            eprintln!("forkbase: {name} is deleted");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
 }
 
 /// A function's files: one file, or a folder's text files (not node_modules, .git, caches, dotfiles); and a name for

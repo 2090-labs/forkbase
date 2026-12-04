@@ -87,8 +87,9 @@ kbd{font:500 var(--text-2xs)/1 var(--font-sans);color:var(--fg-lighter);border:1
 .lockup .mark{flex:none;display:block}
 .lockup .word{font:600 17px/1 var(--font-sans);letter-spacing:-.04em}
 .crumb{display:flex;align-items:center;gap:var(--space-1);color:var(--fg-muted);min-width:0}
-.crumb>a{min-width:0;height:var(--control);padding:0 var(--space-3);border-radius:var(--radius-md);display:flex;align-items:center;gap:var(--space-2);color:var(--fg)}
-.crumb>a:hover{background:var(--bg-hover)}
+.crumb>a,.crumb>.proj{min-width:0;height:var(--control);padding:0 var(--space-3);border-radius:var(--radius-md);display:flex;align-items:center;gap:var(--space-2);color:var(--fg)}
+.crumb>a:hover,.crumb>.proj:hover,.crumb>.proj[data-state=open]{background:var(--bg-hover)}
+.crumb .proj-name{font-size:var(--text-base);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:16ch}
 .crumb .slash{color:var(--fg-muted);font-size:var(--text-lg)}
 .crumb .world{font-size:var(--text-base);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .crumb .host{font-size:var(--text-sm);color:var(--fg-lighter);font-family:var(--font-mono)}
