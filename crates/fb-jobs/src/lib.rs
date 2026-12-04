@@ -13,6 +13,7 @@
 //!   This runs code the service key's holder deployed: it is isolation from mistakes, not a sandbox for strangers.
 
 pub mod agent;
+mod chat;
 mod cron;
 mod routes;
 mod run;
@@ -195,9 +196,9 @@ impl Jobs {
         Ok((r.get(0), r.get(1)))
     }
 
-    /// The `/jobs/v1` routes.
+    /// The `/jobs/v1` routes, and chat's (`/chat/v1`).
     pub fn router(&self) -> Router {
-        routes::router(self.clone())
+        routes::router(self.clone()).merge(chat::router(self.clone()))
     }
 
     /// The background work: the worker (when `jobs.enabled`), schedules, triggers, leases and clean-up.
@@ -206,7 +207,12 @@ impl Jobs {
             tracing::warn!("jobs: reading triggers: {}", e.message);
         }
         let _ = std::fs::remove_dir_all(&self.inner.work);
-        let mut tasks = vec![triggers::start_schedules(self.clone()), triggers::start_table_triggers(self.clone()), triggers::start_sweeps(self.clone())];
+        let mut tasks = vec![
+            triggers::start_schedules(self.clone()),
+            triggers::start_table_triggers(self.clone()),
+            triggers::start_sweeps(self.clone()),
+            chat::start_settler(self.clone()),
+        ];
         if self.agents().is_some() {
             tasks.push(triggers::start_event_triggers(self.clone()));
         }

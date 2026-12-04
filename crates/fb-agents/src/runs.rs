@@ -165,6 +165,7 @@ impl Agents {
             })?,
         };
         let act_as = self.act_as(who, &req["act_as"]).await?;
+        let tenant = tenant_of(who, &req["tenant"])?;
         let trial = crate::trials::TrialSpec::parse(req)?;
         let epoch = match self.ws() {
             Some(ws) => Some(ws.ensure(self).await?),
@@ -186,6 +187,11 @@ impl Agents {
         if let Some(a) = &act_as {
             spec["pg_role"] = a["role"].clone();
             spec["pg_settings"] = a["settings"].clone();
+        }
+        // held to one tenant: in its world it reads and changes only the rows of tables with that column holding that
+        // value (tables without the column read whole), whatever its role
+        if let Some(t) = &tenant {
+            spec["tenant"] = json!(t);
         }
         let made = self.engine().op("create_agent", spec, None).await?;
         let engine_token = made["token"].as_str().unwrap_or_default().to_string();
@@ -944,3 +950,23 @@ pub fn start_expiry(a: Agents) -> tokio::task::JoinHandle<()> {
         }
     })
 }
+
+/// `{"column": "user_id", "value": "..."}` as the engine's tenant condition (`user_id = '...'`); the service key's
+/// say-so only, as it decides whose rows a run sees.
+pub(crate) fn tenant_of(who: &Who, given: &Value) -> Res<Option<String>> {
+    if given.is_null() {
+        return Ok(None);
+    }
+    if !matches!(who, Who::Service) {
+        return Err(Fail::forbidden("only the service key holds a run to a tenant"));
+    }
+    let col = given["column"].as_str().filter(|c| crate::plain_name(c) && !c.starts_with(|x: char| x.is_ascii_digit()));
+    let col = col.ok_or_else(|| Fail::bad("tenant.column: a column's name (letters, digits and _)"))?;
+    let value = match &given["value"] {
+        Value::String(v) if !v.is_empty() && v.len() <= 200 => v.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return Err(Fail::bad("tenant.value: the tenant's id, a string or a number")),
+    };
+    Ok(Some(format!("{col} = {}", crate::lit(&value))))
+}
+

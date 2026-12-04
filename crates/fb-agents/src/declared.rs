@@ -2,6 +2,7 @@
 //! role holding only the grants its file lists, which the loop runs its SQL under.
 
 use crate::{Agents, Fail, Res, Who, now_ms, plain_name};
+use fb_core::DbMode;
 
 /// A role's or a table's name, quoted. A table may be `schema.table`.
 fn quoted(name: &str) -> String {
@@ -75,6 +76,27 @@ impl Agents {
             let _ = self.engine().sql(&format!("grant {privs} on {} to {}", quoted(t), quoted(role)), vec![], None).await;
         }
         let _ = self.engine().sql(&format!("grant usage, select on all sequences in schema public to {}", quoted(role)), vec![], None).await;
+        // chronos mode: the engine holds its role to your tables' row-level security, where no policy names it, so
+        // it would read nothing of a table with RLS on. Its grants already say which tables it reads and changes, as
+        // in postgres mode (whose attached copy has no RLS): a policy for it alone matches them. Whose rows a run
+        // sees is its `tenant`'s; what merges is judged as `act_as`.
+        if self.mode() == DbMode::Chronos {
+            let tag = &fb_core::sha256_hex(role)[..16];
+            for t in read {
+                let (name, rule) = if write.contains(t) {
+                    (format!("fbagent_{tag}_w"), "for all to {r} using (true) with check (true)")
+                } else {
+                    (format!("fbagent_{tag}_r"), "for select to {r} using (true)")
+                };
+                let rule = rule.replace("{r}", &quoted(role));
+                let made = self.engine().sql(&format!("create policy {} on {} {rule}", quoted(&name), quoted(t)), vec![], None).await;
+                if let Err(e) = made
+                    && !(e.code.as_deref() == Some("42710") || e.message.contains("already exists"))
+                {
+                    tracing::warn!(role, table = %t, "a declared agent's policy: {}", e.message);
+                }
+            }
+        }
         Ok(())
     }
 

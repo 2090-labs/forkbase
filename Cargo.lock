@@ -805,6 +805,7 @@ dependencies = [
  "fb-db",
  "fb-gateway",
  "fb-realtime",
+ "futures-util",
  "libc",
  "reqwest",
  "serde_json",

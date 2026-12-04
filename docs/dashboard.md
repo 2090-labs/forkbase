@@ -28,6 +28,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Agents, Runs** | every run and its outcome |
 | **Agents, Evals** | eval suites kept on the server: run one against the deployed code or a version, watch its cases, see what failed and its trials; compare two runs case by case (now failing, now passing, a different outcome, cost and time) |
 | **Agents, Tools** | upstream MCP servers and their tools: sync, review a tool's definition, approve it as read or write, give tools to agents |
+| **Agents, Chat** | talk to a declared agent with `chat:` as one of your people (by user id): threads, each turn streamed, held replies marked |
 | **Agents, Worlds** | open worlds; undo a merged run |
 | **Agents, Agents / Webhooks** | agents and their tokens, webhook endpoints |
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |

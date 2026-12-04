@@ -13,6 +13,13 @@
   a suite's `max_cost_usd` skips the rest once spent (also in `forkbase eval`), and a run can be stopped. Compare two
   runs case by case: cases now failing or passing, whether the outcome (rows, effects, verdict) changed, and the cost
   and time. The **Agents, Evals** pages; `/evals/v1`.
+- Chat: your app's people chat with a declared agent whose file says `chat:`. `/chat/v1` keeps each person's threads;
+  each message is a turn of the agent run as that person (their claims, never their token) and held to their rows
+  (`chat.owner_column`; also a run's new `tenant` field). A turn streams over SSE step by step (`text`, `tool`,
+  `done`); a reply whose changes are held turns `done` or `rejected` once reviewed, broadcast on realtime
+  `thread:<id>`. `client.chat` in both SDKs; the **Agents, Chat** page.
+- Declared agents in chronos mode read their tables whole when row-level security is on (a policy for their role
+  alone, matching its grants), as in postgres mode; before, such a table read as empty.
 - **Settings, Server**: every setting the server runs with and where it came from (`forkbase.toml`, a `FORKBASE_*`
   variable, or the default), searchable; secrets only say whether they are set. `GET /platform/v1/settings`.
 - Model spend per agent: `GET /agents/v1/spend` gives each agent's spend a day at a time beside its policy's budgets.
@@ -22,9 +29,6 @@
 - The dashboard's first sign-in is an email and a password, asked for during setup: the installer no longer lets it
   be skipped in a terminal, `forkbase init` asks for it, and `FORKBASE_OWNER_EMAIL` with `FORKBASE_OWNER_PASSWORD` (or
   `_FILE`) makes it at start for containers. The service key stays for scripts and recovery.
-- The dashboard's sign-in is always an email and a password: `forkbase init` asks for it in a terminal, the installer
-  no longer lets the step be skipped, and `FORKBASE_OWNER_EMAIL` with `FORKBASE_OWNER_PASSWORD` (or
-  `FORKBASE_OWNER_PASSWORD_FILE`) make that admin at start, for Docker and servers.
 
 ## 0.4.0 (2026-12-04)
 

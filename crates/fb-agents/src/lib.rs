@@ -427,6 +427,18 @@ impl Agents {
         self.create_run(&Who::Service, &json!({ "agent": agent, "intent": intent, "meta": meta })).await
     }
 
+    /// Opens a live run for `agent` as `open_run` does, with `with`'s `act_as` (whom its merge is judged as) and
+    /// `tenant` (`{column, value}`: the only rows it sees and changes).
+    pub async fn open_run_with(&self, agent: &str, intent: &str, meta: Value, with: &Value) -> Res<Value> {
+        let mut req = json!({ "agent": agent, "intent": intent, "meta": meta });
+        for k in ["act_as", "tenant"] {
+            if !with[k].is_null() {
+                req[k] = with[k].clone();
+            }
+        }
+        self.create_run(&Who::Service, &req).await
+    }
+
     /// Opens a trial run for `agent` (`spec`: `{mode, setup, checks, replay_of}`): it never merges, sends nothing and
     /// records no events; proposing it keeps its snapshot and the policy's verdict, and discards it.
     pub async fn open_trial(&self, agent: &str, intent: &str, meta: Value, spec: &Value) -> Res<Value> {
@@ -525,6 +537,17 @@ pub(crate) fn plain_name(x: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tenants_are_conditions() {
+        let t = |v: Value| crate::runs::tenant_of(&Who::Service, &v);
+        assert_eq!(t(json!({ "column": "user_id", "value": "a'b" })).unwrap().as_deref(), Some("user_id = 'a''b'"));
+        assert_eq!(t(json!({ "column": "org_id", "value": 42 })).unwrap().as_deref(), Some("org_id = '42'"));
+        assert_eq!(t(Value::Null).unwrap(), None);
+        assert!(t(json!({ "column": "x; drop", "value": "1" })).is_err());
+        assert!(t(json!({ "column": "user_id" })).is_err());
+        assert!(crate::runs::tenant_of(&Who::Run("r".into()), &json!({ "column": "user_id", "value": "1" })).is_err());
+    }
 
     #[test]
     fn names_and_literals_are_quoted() {

@@ -367,7 +367,10 @@ impl Jobs {
         let meta = json!({ "job": id, "function": f.name });
         let made = match trial {
             Some(spec) => agents.open_trial(agent, &intent, meta, spec).await?,
-            None => agents.open_run(agent, &intent, meta).await?,
+            None => match self.run_with_of(id).await? {
+                Some(with) => agents.open_run_with(agent, &intent, meta, &with).await?,
+                None => agents.open_run(agent, &intent, meta).await?,
+            },
         };
         let w = json!({ "id": made["id"], "token": made["token"], "database_url": made["database_url"] });
         let c = self.db().conn().await?;
