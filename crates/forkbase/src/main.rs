@@ -153,7 +153,8 @@ enum Command {
     },
     /// Let someone sign in to the dashboard with an email and a password (an admin, unless --role says otherwise).
     /// The password is read from standard input (one line), so it stays out of the shell's history. Run again to
-    /// change it.
+    /// change it. Needs the server running (`forkbase start`); the service key is read from the data folder.
+    #[command(visible_alias = "reset")]
     Owner {
         #[arg(long)]
         email: String,
@@ -455,7 +456,14 @@ async fn owner(config: &std::path::Path, email: String, role: String, to: Target
     let mut password = String::new();
     std::io::stdin().read_line(&mut password).map_err(|e| format!("reading the password: {e}"))?;
     let password = password.trim_end_matches(['\n', '\r']).to_string();
-    let list = call(&url, &key, reqwest::Method::GET, "/platform/v1/members", None).await?;
+    let list = call(&url, &key, reqwest::Method::GET, "/platform/v1/members", None).await.map_err(|e| {
+        // a transport failure starts with the URL; an HTTP refusal starts with the path
+        if e.starts_with(&format!("{url}: ")) {
+            format!("{e}\nno Forkbase answered at {url}: start it first (`forkbase start`), then run this again")
+        } else {
+            e
+        }
+    })?;
     let found = list["members"].as_array().into_iter().flatten().find(|m| m["email"].as_str() == Some(email.as_str()));
     match found {
         Some(m) => {
