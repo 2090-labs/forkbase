@@ -56,7 +56,11 @@ kbd{font:500 var(--text-2xs)/1 var(--font-sans);color:var(--fg-lighter);border:1
 
 /* ---- shell: a named sidebar on the ground, the work in lit cards beside it ---- */
 .app{height:100vh;display:grid;grid-template-columns:var(--sidebar) minmax(0,1fr);background:var(--bg)}
-.app.collapsed{grid-template-columns:var(--sidebar-collapsed) minmax(0,1fr)}
+.app.rail{grid-template-columns:var(--sidebar-collapsed) minmax(0,1fr)}
+/* Folding rail: the sidebar keeps the rail's column and opens over the page while hovered or focused. */
+.app.rail .side{position:relative;z-index:30;width:var(--sidebar-collapsed);background:var(--bg);overflow-x:hidden;transition:width var(--dur-slow,280ms) var(--ease),box-shadow var(--dur-slow,280ms) var(--ease)}
+.app.rail.peek .side{width:var(--sidebar);box-shadow:var(--shadow-pop);border-right:1px solid var(--border)}
+@media (prefers-reduced-motion:reduce){.app.rail .side{transition:none}}
 .side{display:flex;flex-direction:column;gap:var(--space-5);padding:var(--space-5) var(--space-4) var(--space-4);min-height:0;overflow:auto}
 .side-brand{height:var(--control);display:flex;align-items:center;justify-content:space-between;padding:0 var(--space-2);gap:var(--space-2)}
 .side-brand a{display:flex;align-items:center;height:100%;border-radius:var(--radius)}
@@ -406,7 +410,8 @@ select.in{appearance:none;background-image:linear-gradient(45deg,transparent 50%
    below 642.5px the sidebar also hides behind the top bar's menu button ---- */
 .nav-btn{display:none}
 @media (max-width:1100px){
-  .app,.app.collapsed{grid-template-columns:var(--sidebar-collapsed) minmax(0,1fr)}
+  .app,.app.rail{grid-template-columns:var(--sidebar-collapsed) minmax(0,1fr)}
+  .app.rail.peek .side{width:var(--sidebar-collapsed);box-shadow:none;border-right:0}
   .app .side{padding-left:var(--space-3);padding-right:var(--space-3)}
   .app .side .tx,.app .side h6,.app .side .word,.app .mode{display:none}
   .app .side a.nav{justify-content:center;padding:0;position:relative}

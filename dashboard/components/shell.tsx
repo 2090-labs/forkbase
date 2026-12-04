@@ -282,11 +282,21 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
   const [connect, setConnect] = useState<ConnectTab | null>(null);
   const [palette, setPalette] = useState(false);
   const [nav, setNav] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  // The sidebar folds to a rail on its own and opens over the page while the pointer (or focus) is on it. Pinning keeps
+  // it open beside the page. Stored as "pinned" in fb.side; anything else is the folding rail.
+  const [pinned, setPinned] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const peekSoon = (on: boolean) => {
+    clearTimeout(peekTimer.current);
+    peekTimer.current = setTimeout(() => setPeek(on), on ? 120 : 220);
+  };
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  const collapsed = !pinned && !peek;
   const path = usePathname();
   const search = useSearchParams();
   useEffect(() => setNav(false), [path, search]);
-  useEffect(() => setCollapsed(localStorage.getItem("fb.side") === "collapsed"), []);
+  useEffect(() => setPinned(localStorage.getItem("fb.side") === "pinned"), []);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -298,22 +308,33 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
     document.addEventListener("keydown", k);
     return () => document.removeEventListener("keydown", k);
   }, []);
-  const fold = () => {
-    const next = !collapsed;
-    setCollapsed(next);
-    localStorage.setItem("fb.side", next ? "collapsed" : "open");
+  const pin = () => {
+    const next = !pinned;
+    setPinned(next);
+    setPeek(false);
+    localStorage.setItem("fb.side", next ? "pinned" : "auto");
   };
   const held = project.counts.held ?? 0;
   return (
-    <div className={`app ${collapsed ? "collapsed" : ""} ${nav ? "nav-open" : ""}`}>
-      <nav className="side" id="fb-nav" aria-label="Products">
+    <div className={`app ${pinned ? "" : "rail"} ${collapsed ? "collapsed" : ""} ${peek && !pinned ? "peek" : ""} ${nav ? "nav-open" : ""}`}>
+      <nav
+        className="side"
+        id="fb-nav"
+        aria-label="Products"
+        onMouseEnter={() => !pinned && peekSoon(true)}
+        onMouseLeave={() => !pinned && peekSoon(false)}
+        onFocus={(e) => !pinned && e.target.matches(":focus-visible") && peekSoon(true)}
+        onBlur={(e) => !pinned && !e.currentTarget.contains(e.relatedTarget as Node | null) && peekSoon(false)}
+      >
         <div className="side-brand">
           <Link href="/" aria-label="Forkbase home">
             <Lockup size={23} />
           </Link>
-          <Tip label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
-            <Btn kind="ghost" small iconOnly icon={collapsed ? "right" : "left"} className="side-collapse" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={fold} />
-          </Tip>
+          {!collapsed && (
+            <Tip label={pinned ? "Fold sidebar on its own" : "Keep sidebar open"}>
+              <Btn kind="ghost" small iconOnly icon={pinned ? "left" : "right"} className="side-collapse" aria-label={pinned ? "Fold sidebar on its own" : "Keep sidebar open"} aria-pressed={pinned} onClick={pin} />
+            </Tip>
+          )}
         </div>
         {NAV.map((g, i) => (
           <div className="side-group" key={i}>
