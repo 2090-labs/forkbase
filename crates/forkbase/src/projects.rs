@@ -100,6 +100,9 @@ pub struct Projects {
     /// One create or delete at a time.
     changing: tokio::sync::Mutex<()>,
     http: reqwest::Client,
+    /// What each project holds, `main` too, measured at most once a minute: walking an engine's folder is slow and
+    /// the dashboard asks often.
+    sizes: Mutex<Option<(std::time::Instant, HashMap<String, u64>)>>,
 }
 
 fn now_ms() -> i64 {
@@ -152,6 +155,7 @@ impl Projects {
             external: Mutex::new(String::new()),
             children: Mutex::new(HashMap::new()),
             changing: tokio::sync::Mutex::new(()),
+            sizes: Mutex::new(None),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
@@ -423,18 +427,24 @@ impl Projects {
             .collect())
     }
 
-    /// The projects with what each holds on disk: its folder, and its Postgres database.
-    pub async fn list_sized(&self) -> Result<Vec<Value>, String> {
-        let mut list = self.list()?;
-        let dirs: Vec<PathBuf> = list.iter().map(|p| self.dir(p["name"].as_str().unwrap_or_default())).collect();
-        let disk = tokio::task::spawn_blocking(move || dirs.iter().map(|d| folder_size(d)).collect::<Vec<u64>>()).await.map_err(|e| e.to_string())?;
-        let pg: Vec<String> = list.iter().filter(|p| p["database"] == "postgres").map(|p| pg_name(p["name"].as_str().unwrap_or_default())).collect();
-        let sizes = if pg.is_empty() { HashMap::new() } else { self.pg_sizes(&pg).await.unwrap_or_default() };
-        for (p, d) in list.iter_mut().zip(disk) {
-            let db = sizes.get(&pg_name(p["name"].as_str().unwrap_or_default())).copied().unwrap_or(0);
-            p["size_bytes"] = (d + db).into();
+    /// What each project holds, by name (`main` too): its folder, and its Postgres database. Measured again when a
+    /// minute has passed or a project is new.
+    async fn sizes(&self, app: &App, list: &[Value]) -> HashMap<String, u64> {
+        if let Some((at, m)) = self.sizes.lock().unwrap().as_ref()
+            && at.elapsed() < Duration::from_secs(60)
+            && list.iter().all(|p| m.contains_key(p["name"].as_str().unwrap_or_default()))
+        {
+            return m.clone();
         }
-        Ok(list)
+        let names: Vec<String> = list.iter().map(|p| p["name"].as_str().unwrap_or_default().to_string()).collect();
+        let dirs: Vec<PathBuf> = names.iter().map(|n| self.dir(n)).collect();
+        let disk = tokio::task::spawn_blocking(move || dirs.iter().map(|d| folder_size(d)).collect::<Vec<u64>>()).await.unwrap_or_default();
+        let pg: Vec<String> = list.iter().filter(|p| p["database"] == "postgres").map(|p| pg_name(p["name"].as_str().unwrap_or_default())).collect();
+        let db = if pg.is_empty() { HashMap::new() } else { self.pg_sizes(&pg).await.unwrap_or_default() };
+        let mut m: HashMap<String, u64> = names.iter().zip(disk).map(|(n, d)| (n.clone(), d + db.get(&pg_name(n)).copied().unwrap_or(0))).collect();
+        m.insert("main".into(), main_size(app).await);
+        *self.sizes.lock().unwrap() = Some((std::time::Instant::now(), m.clone()));
+        m
     }
 
     async fn pg_sizes(&self, names: &[String]) -> Result<HashMap<String, u64>, String> {
@@ -603,10 +613,14 @@ pub fn router(app: App) -> Router {
 
 async fn list(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     crate::studio::service(&app, &h).await?;
-    let projects = app.projects.list_sized().await.map_err(Fail::internal)?;
+    let mut projects = app.projects.list().map_err(Fail::internal)?;
+    let sizes = app.projects.sizes(&app, &projects).await;
+    for p in &mut projects {
+        p["size_bytes"] = sizes.get(p["name"].as_str().unwrap_or_default()).copied().unwrap_or(0).into();
+    }
     Ok(Json(json!({
         "enabled": app.projects.enabled(),
-        "main": { "name": "main", "database": app.mode.as_str(), "url": app.external, "status": "running", "size_bytes": main_size(&app).await },
+        "main": { "name": "main", "database": app.mode.as_str(), "url": app.external, "status": "running", "size_bytes": sizes.get("main").copied().unwrap_or(0) },
         "databases": {
             "chronos": app.projects.setup.chronos_bin.is_some(),
             "postgres": app.projects.setup.database_url.is_some(),
