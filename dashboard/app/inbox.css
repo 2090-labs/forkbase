@@ -65,3 +65,8 @@
 .apv-sum>*{flex:none}
 .review-head .pill{text-transform:none}
 .apv .review-body{flex:1}
+.av-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--border);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden}
+.av-kpis>div{display:flex;flex-direction:column;gap:4px;padding:var(--space-3) var(--space-4);background:var(--bg-surface-100)}
+.av-kpis b{font-size:var(--text-xl);font-weight:500;color:var(--fg)}
+.apv-sum .kpis{grid-template-columns:repeat(auto-fit,minmax(118px,1fr))}
+.review-body>*{flex:none}

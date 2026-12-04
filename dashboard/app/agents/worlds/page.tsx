@@ -5,9 +5,10 @@ import "../../agents-adv.css";
 import { useMemo, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
-import { agentColor, AgentName, AgentsOff, RunSheet, useAgents } from "@/components/run";
-import { Btn, Empty, Failed, LoadingRows, Num, SearchField, StatusPill, useConfirm, useToast } from "@/components/ui";
-import { changedOf, ChangedCell, eachOf, Left, SelBar, SelBox, useSelection } from "@/components/agents-adv";
+import { agentColor, AgentName, AgentsOff, RunPanel, RunSheet, useAgents } from "@/components/run";
+import { Btn, Empty, Failed, Num, SearchField, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Bulk, Idle, Inbox, Item, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
+import { changedOf, ChangedCell, eachOf, Left, SelBox, useSelection } from "@/components/agents-adv";
 import { api } from "@/lib/api";
 import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, Spark } from "@/components/console";
 import { countBy, Find, perDay, RUN_LIMIT, useSlashFind } from "@/components/agents-core-kit";
@@ -72,154 +73,161 @@ export default function Worlds() {
     clear();
     reload();
   };
-  const open = q.get("id");
-  const list = [...live, ...merged];
-  const idx = list.findIndex((r) => r.id === open);
+  const tab = q.get("tab") === "merged" ? "merged" : "open";
+  const list = tab === "open" ? live : merged;
+  const pick = tab === "open" ? pickLive : pickMerged;
+  const wide = useWide();
+  const asked = q.get("id");
+  const open = pick.sel.size ? null : asked ?? null;
+  const go = (id: string) => setQ({ id }, false);
+  const steps = useSteps(useMemo(() => list.map((r) => r.id), [list]), open, go);
 
-  const row = (r: Run, kind: "expires" | "merged", pick: ReturnType<typeof useSelection>) => {
-    const life = Math.max(1, r.expires_at - r.created_at);
-    const used = Math.min(100, Math.max(0, ((now - r.created_at) / life) * 100));
-    return (
-      <tr key={r.id} tabIndex={0} aria-selected={open === r.id} onClick={() => setQ({ id: r.id })} onKeyDown={(e) => e.key === "Enter" && setQ({ id: r.id })}>
-        <td className="av-cbcell"><SelBox checked={pick.has(r.id)} onChange={() => pick.toggle(r.id)} label={`Select ${r.world}`} /></td>
-        <td>
-          <div className="t mono ellipsis">{r.world}</div>
-          <div className="sub ellipsis"><span className="mono">{r.id}</span>{r.intent && <span>, {r.intent}</span>}</div>
-        </td>
-        <td><AgentName name={agents.get(r.agent_id ?? "")?.name} /></td>
-        <td><ChangedCell c={changedOf(r)} /></td>
-        <td><StatusPill status={r.status} /></td>
-        {kind === "expires" ? (
-          <td className="right">
-            <Left t={r.expires_at} />
-            <span className="av-life" title={`Forked ${when(r.created_at)}, expires ${when(r.expires_at)}`}><i style={{ width: `${used}%`, background: r.expires_at - now < HOUR ? "var(--destructive)" : r.expires_at - now < 24 * HOUR ? "var(--warning)" : "var(--fg-muted)" }} /></span>
-          </td>
-        ) : (
-          <td className="right num muted" title={`Merged ${when(r.updated_at)}, forked ${when(r.created_at)}`}>{ago(r.updated_at)}</td>
-        )}
-      </tr>
-    );
-  };
-  const head = (last: string, pick: ReturnType<typeof useSelection>, label: string) => (
+  const headEl = (
     <>
-      <colgroup>
-        <col style={{ width: 40 }} />
-        <col />
-        <col style={{ width: "16%" }} />
-        <col style={{ width: "18%" }} />
-        <col style={{ width: 96 }} />
-        <col style={{ width: 104 }} />
-      </colgroup>
-      <thead>
-        <tr>
-          <th className="av-cbcell"><SelBox checked={pick.all} mixed={pick.some} onChange={pick.toggleAll} label={label} /></th>
-          <th>World</th>
-          <th>Agent</th>
-          <th>Changes</th>
-          <th>Status</th>
-          <th className="right">{last}</th>
-        </tr>
-      </thead>
-    </>
-  );
-
-  return (
-    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
       <ConsoleHead
         title="Worlds and undo"
         info={<>main is the real data{project.mode === "chronos" ? ", kept by the engine" : " in your Postgres; merges are written back to it in one checked transaction"}. Each run forks it into a world of its own, copy-on-write. Its changes reach main only by a merge, which can be undone.</>}
         facts={
-          <>
-            {project.agents && runs.data && (
-              <>
-                <Fact label="Forked now">{num(liveAll.length)}</Fact>
-                <Fact label="Can be undone">{num(mergedAll.length)}</Fact>
-              </>
-            )}
-          </>
+          project.agents && runs.data ? (
+            <>
+              <Fact label="Forked now">{num(liveAll.length)}</Fact>
+              {soon > 0 && <Fact label="Expire within 24h" tone="warn">{num(soon)}</Fact>}
+              <Fact label="Rows waiting">{num(pending)}</Fact>
+              <Fact label="Can be undone">{num(mergedAll.length)}</Fact>
+            </>
+          ) : undefined
         }
       >
         {project.agents && <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void runs.reload()} />}
       </ConsoleHead>
-      {!project.agents ? (
+      <Failed error={runs.error} what="worlds" />
+    </>
+  );
+
+  if (!project.agents)
+    return (
+      <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
+        <ConsoleHead title="Worlds and undo" />
         <div className="card"><AgentsOff /></div>
-      ) : (
+      </Frame>
+    );
+
+  const queue = (
+    <Queue
+      label="Worlds"
+      head={
         <>
-          <Failed error={runs.error} what="worlds" />
-          <Kpis label="Worlds">
-            <Kpi label="Open worlds" value={runs.data ? <Num n={liveAll.length} /> : "—"} sub={runs.data ? `${num(liveAll.filter((r) => r.status === "held").length)} held for review` : "…"} spark={<Spark values={forks} />} />
-            <Kpi label="Expire within 24h" tone={soon ? "warn" : undefined} value={runs.data ? <Num n={soon} /> : "—"} sub="dropped unless merged" />
-            <Kpi label="Merged, undoable" value={runs.data ? <Num n={mergedAll.length} /> : "—"} sub={runs.data ? `${num(merges[merges.length - 1])} of them from today` : "…"} spark={<Spark values={merges} color="var(--success)" />} />
-            <Kpi label="Rows waiting in worlds" value={runs.data ? <Num n={pending} /> : "—"} sub="changed, not yet on main" />
-            <Kpi label="Undone" value={runs.data ? <Num n={undone} /> : "—"} sub="rows restored on main" />
-          </Kpis>
-
-          <div className="ov-grid">
-            <div className="ag-side">
-              <Card
-                title="Open worlds"
-                count={runs.data ? num(live.length) : undefined}
-                flush
-                actions={
-                  <Find>
-                    <SearchField value={find} onChange={setFind} placeholder="Search world, run, intent, agent" label="Search worlds" />
-                  </Find>
-                }
-              >
-                <div className="scroll" tabIndex={0} role="region" aria-label="Open worlds">
-                  <SelBar n={pickLive.sel.size} noun="world" onClear={pickLive.clear}>
-                    <Btn kind="danger" onClick={() => void bulk("discard", [...pickLive.sel], pickLive.clear)}>Discard</Btn>
-                  </SelBar>
-                  <table className="ag-table av-fixed">
-                    {head("Expires in", pickLive, "Select every open world listed")}
-                    {!runs.data ? <LoadingRows cols={6} rows={2} /> : <tbody className="runs">{live.map((r) => row(r, "expires", pickLive))}</tbody>}
-                  </table>
-                  {runs.data && !live.length && <Empty icon="branch" title={f && liveAll.length ? "No open worlds match" : "No open worlds"}>A run&apos;s world opens when it starts and ends when it merges, is rejected, discarded or expires.</Empty>}
-                </div>
-                <div className="tfoot"><span>Soonest to expire first</span><span className="sp" /><span className="hide-sm"><kbd>/</kbd> search, <kbd>J</kbd> <kbd>K</kbd> move between worlds</span></div>
-              </Card>
-              <Card title="Merged, can be undone" count={runs.data ? num(merged.length) : undefined} flush>
-                <div className="scroll" tabIndex={0} role="region" aria-label="Merged runs">
-                  <SelBar n={pickMerged.sel.size} noun="merge" onClear={pickMerged.clear}>
-                    <Btn kind="danger" icon="undo" onClick={() => void bulk("undo", merged.filter((r) => pickMerged.has(r.id)).map((r) => r.id), pickMerged.clear)}>Undo</Btn>
-                  </SelBar>
-                  <table className="ag-table av-fixed">
-                    {head("Merged", pickMerged, "Select every merge listed")}
-                    {!runs.data ? <LoadingRows cols={6} rows={2} /> : <tbody className="runs">{merged.map((r) => row(r, "merged", pickMerged))}</tbody>}
-                  </table>
-                  {runs.data && !merged.length && <Empty icon="undo" title="Nothing merged yet">Open a merged run to undo it: main gets back the rows as they were.</Empty>}
-                </div>
-                <div className="tfoot"><span>Newest first</span></div>
-              </Card>
-            </div>
-
-            <div className="ag-side">
-              <Card title="Expiry" count={runs.data ? num(liveAll.length) : undefined} info="Open worlds by time left. A world that expires is dropped with its changes." flush>
-                {runs.data ? <BarList labelWidth="11ch" rows={expiry} /> : <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>}
-              </Card>
-              <Card title="Open worlds by agent" count={runs.data ? num(byAgent.length) : undefined} flush>
-                {runs.data ? (
-                  byAgent.length ? (
-                    <BarList labelWidth="14ch" rows={byAgent.slice(0, 8).map(([a, k]) => ({ key: a, label: <AgentName name={a === "service" ? null : a} />, n: k, color: a === "service" ? "var(--fg-muted)" : agentColor(a) }))} />
-                  ) : (
-                    <p className="muted ag-pad">No world is open.</p>
-                  )
-                ) : (
-                  <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>
-                )}
-              </Card>
-            </div>
+          <div className="rn-tabs">
+            <Tabs
+              small
+              label="Worlds"
+              value={tab}
+              onChange={(t) => { pickLive.clear(); pickMerged.clear(); setQ({ tab: t === "open" ? null : t, id: null }); }}
+              tabs={[{ id: "open", label: "Open", n: runs.data ? liveAll.length : null }, { id: "merged", label: "Merged, undoable", n: runs.data ? mergedAll.length : null }]}
+            />
           </div>
-          <RunSheet
-            id={open}
-            agents={agents}
-            onClose={() => setQ({ id: null })}
-            onChanged={() => { void runs.reload(); void reloadProject(); }}
-            prev={idx > 0 ? () => setQ({ id: list[idx - 1].id }, false) : undefined}
-            next={idx >= 0 && idx < list.length - 1 ? () => setQ({ id: list[idx + 1].id }, false) : undefined}
-          />
+          <QueueTools>
+            {list.length > 0 && <SelBox checked={pick.all} mixed={pick.some} onChange={pick.toggleAll} label={tab === "open" ? "Select every open world listed" : "Select every merge listed"} />}
+            <span className="apv-find"><Find><SearchField value={find} onChange={setFind} placeholder="Search world, run, intent, agent" label="Search worlds" /></Find></span>
+          </QueueTools>
         </>
-      )}
+      }
+      bulk={
+        <Bulk n={pick.sel.size} onClear={pick.clear}>
+          {tab === "open" ? (
+            <Btn kind="danger" onClick={() => void bulk("discard", [...pickLive.sel], pickLive.clear)}>Discard {num(pick.sel.size)}</Btn>
+          ) : (
+            <Btn kind="danger" icon="undo" onClick={() => void bulk("undo", merged.filter((r) => pickMerged.has(r.id)).map((r) => r.id), pickMerged.clear)}>Undo {num(pick.sel.size)}</Btn>
+          )}
+        </Bulk>
+      }
+      loading={!runs.data && !runs.error}
+      empty={
+        runs.data && !list.length ? (
+          tab === "open" ? (
+            <Empty icon="branch" title={f && liveAll.length ? "No open worlds match" : "No open worlds"}>A run&apos;s world opens when it starts and ends when it merges, is rejected, discarded or expires.</Empty>
+          ) : (
+            <Empty icon="undo" title={f && mergedAll.length ? "No merges match" : "Nothing merged yet"}>Open a merged run to undo it: main gets back the rows as they were.</Empty>
+          )
+        ) : null
+      }
+      foot={<><span>{num(list.length)} {tab === "open" ? "worlds, soonest to expire first" : "merges, newest first"}</span><span className="sp" /><span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>/</kbd> search</span></>}
+    >
+      {list.map((r) => {
+        const life = Math.max(1, r.expires_at - r.created_at);
+        const used = Math.min(100, Math.max(0, ((now - r.created_at) / life) * 100));
+        return (
+          <Item
+            key={r.id}
+            on={open === r.id}
+            picked={pick.has(r.id)}
+            onOpen={() => go(r.id)}
+            onPick={() => pick.toggle(r.id)}
+            pickLabel={`Select ${r.world}`}
+            title={<span className="mono">{r.world}</span>}
+            meta={
+              <>
+                <StatusPill status={r.status} />
+                <AgentName name={agents.get(r.agent_id ?? "")?.name} />
+                <ChangedCell c={changedOf(r)} />
+              </>
+            }
+            aside={
+              tab === "open" ? (
+                <>
+                  <Left t={r.expires_at} />
+                  <span className="av-life" title={`Forked ${when(r.created_at)}, expires ${when(r.expires_at)}`}><i style={{ width: `${used}%`, background: r.expires_at - now < HOUR ? "var(--destructive)" : r.expires_at - now < 24 * HOUR ? "var(--warning)" : "var(--fg-muted)" }} /></span>
+                </>
+              ) : (
+                <span className="num muted" title={`Merged ${when(r.updated_at)}, forked ${when(r.created_at)}`}>{ago(r.updated_at).replace(" ago", "")}</span>
+              )
+            }
+          />
+        );
+      })}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
+      <Kpis label="Worlds">
+        <Kpi label="Open worlds" value={runs.data ? <Num n={liveAll.length} /> : "—"} sub={runs.data ? `${num(liveAll.filter((r) => r.status === "held").length)} held for review` : "…"} spark={<Spark values={forks} />} />
+        <Kpi label="Expire within 24h" tone={soon ? "warn" : undefined} value={runs.data ? <Num n={soon} /> : "—"} sub="dropped unless merged" />
+        <Kpi label="Merged, undoable" value={runs.data ? <Num n={mergedAll.length} /> : "—"} sub={runs.data ? `${num(merges[merges.length - 1])} of them from today` : "…"} spark={<Spark values={merges} color="var(--success)" />} />
+        <Kpi label="Rows waiting in worlds" value={runs.data ? <Num n={pending} /> : "—"} sub="changed, not yet on main" />
+        <Kpi label="Undone" value={runs.data ? <Num n={undone} /> : "—"} sub="rows restored on main" />
+      </Kpis>
+      <div className="apv-sum-grid">
+        <Card title="Expiry" count={runs.data ? num(liveAll.length) : undefined} info="Open worlds by time left. A world that expires is dropped with its changes." flush>
+          {runs.data ? <BarList labelWidth="11ch" rows={expiry} /> : <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>}
+        </Card>
+        <Card title="Open worlds by agent" count={runs.data ? num(byAgent.length) : undefined} flush>
+          {runs.data ? (
+            byAgent.length ? (
+              <BarList labelWidth="14ch" rows={byAgent.slice(0, 8).map(([a, k]) => ({ key: a, label: <AgentName name={a === "service" ? null : a} />, n: k, color: a === "service" ? "var(--fg-muted)" : agentColor(a) }))} />
+            ) : (
+              <p className="muted ag-pad">No world is open.</p>
+            )
+          ) : (
+            <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>
+          )}
+        </Card>
+      </div>
+    </Summary>
+  );
+
+  return (
+    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />} full>
+      <Inbox head={headEl} queue={queue} wide={wide}>
+        {open ? (
+          <RunPanel id={open} agents={agents} onClose={() => setQ({ id: null }, false)} onChanged={reload} {...steps} />
+        ) : pick.sel.size ? (
+          <Idle icon="check" title={`${num(pick.sel.size)} selected`}>{tab === "open" ? "Discard them from the list." : "Undo them from the list."}</Idle>
+        ) : (
+          summary
+        )}
+      </Inbox>
+      <RunSheet id={wide ? null : open} agents={agents} onClose={() => setQ({ id: null })} onChanged={reload} {...steps} />
     </Frame>
   );
 }

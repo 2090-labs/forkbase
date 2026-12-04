@@ -82,7 +82,7 @@ kbd{font:500 var(--text-2xs)/1 var(--font-sans);color:var(--fg-lighter);border:1
 
 .main{display:flex;flex-direction:column;min-width:0;min-height:0}
 .top{height:var(--topbar);flex:none;display:flex;align-items:center;gap:var(--space-3);padding:0 var(--gap) 0 var(--space-2)}
-.brand{height:var(--control);display:flex;align-items:center;padding:0 var(--space-2);border-radius:var(--radius);flex:none}
+.brand:not(.pill){height:var(--control);display:flex;align-items:center;padding:0 var(--space-2);border-radius:var(--radius);flex:none}
 .lockup{display:inline-flex;align-items:center;gap:8.5px;color:var(--fg)}
 .lockup .mark{flex:none;display:block}
 .lockup .word{font:600 17px/1 var(--font-sans);letter-spacing:-.04em}

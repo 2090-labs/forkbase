@@ -408,6 +408,7 @@ export default function Database() {
     tab === "diagram" ? null : (
       <Card
         title={label}
+        info={tab === "roles" ? "anon, authenticated and service_role are the API's roles: Forkbase runs requests as them. The pg_* system roles are hidden; search to see them." : undefined}
         count={db.data && !failed ? (f || pick ? `${num(list.filter(keep).length)} of ${num(list.length)}` : num(list.length)) : undefined}
         flush
         actions={<div className="dt-tools">{searchBox}</div>}
@@ -588,7 +589,6 @@ export default function Database() {
             />
           )}
         </div>
-        {tab === "roles" && <div className="dt-foot"><span>anon, authenticated and service_role are the API&apos;s; Forkbase runs requests as them. The pg_* system roles are hidden; search to see them.</span></div>}
       </Card>
     );
 
