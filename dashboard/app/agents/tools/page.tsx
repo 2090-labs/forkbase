@@ -6,11 +6,12 @@ import { useMemo, useState } from "react";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentsOff } from "@/components/run";
-import { Btn, Callout, Check, Empty, Failed, Kv, LoadingRows, PageHead, Pill, SearchField, Select, Sheet, Tabs, useToast } from "@/components/ui";
+import { Btn, Callout, Check, Empty, Failed, Info, Kv, PageHead, Pill, SearchField, Select, Tabs, useToast } from "@/components/ui";
+import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
 import { Card, ConsoleHead, Fact, Kpi, Kpis, SegBar } from "@/components/console";
 import { Bars, CopyBtn, useSlashFocus } from "@/components/agents-platform-kit";
 import { api } from "@/lib/api";
-import { useApi } from "@/lib/hooks";
+import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
 type Server = { connection: string; url: string | null; status: string | null; error: string | null; info: any; synced_at: number | null; tools: number; on: number; new: number; changed: number };
@@ -39,7 +40,7 @@ const STATE: Record<Tool["state"], [string, string]> = {
   gone: ["gone", ""],
 };
 
-function ToolSheet({ tool, admin, onClose, onDone }: { tool: Tool | null; admin: boolean; onClose: () => void; onDone: () => void }) {
+function ToolSheet({ tool, admin, onClose, onDone, inline = false, prev, next }: { tool: Tool | null; admin: boolean; onClose: () => void; onDone: () => void; inline?: boolean; prev?: () => void; next?: () => void }) {
   const toast = useToast();
   const [kind, setKind] = useState<string>("write");
   const [busy, setBusy] = useState(false);
@@ -63,11 +64,15 @@ function ToolSheet({ tool, admin, onClose, onDone }: { tool: Tool | null; admin:
   };
   const t = tool;
   return (
-    <Sheet
+    <Pane
       open={!!t}
+      wide={inline}
+      sheetWide
       onClose={onClose}
+      prev={prev}
+      next={next}
       title={t ? t.id : ""}
-      wide
+      head={t && <><Pill tone={STATE[t.state][1]}>{STATE[t.state][0]}</Pill>{t.enabled && t.state === "approved" && <Pill tone="ok-p">on</Pill>}</>}
       foot={
         t && admin ? (
           <>
@@ -83,7 +88,7 @@ function ToolSheet({ tool, admin, onClose, onDone }: { tool: Tool | null; admin:
             )}
             {t.state === "approved" && kind !== t.kind && <Btn disabled={busy} onClick={() => patch({ kind }, "Saved")}>Save kind</Btn>}
           </>
-        ) : null
+        ) : t ? <span className="muted">Only admins change tools.</span> : null
       }
     >
       {t && (
@@ -97,14 +102,14 @@ function ToolSheet({ tool, admin, onClose, onDone }: { tool: Tool | null; admin:
             rows={[
               ["Server", <Link key="s" href="/settings/connections/">{t.server}</Link>],
               ["Name upstream", <span key="n" className="mono">{t.name}</span>],
-              ["State", <Pill key="st" tone={STATE[t.state][1]}>{STATE[t.state][0]}</Pill>],
               ["Server's hints", <span key="h">{t.read_only_hint ? "read-only" : "may change things"}{t.destructive_hint ? ", destructive" : ""}</span>],
               ["Approved by", t.approved_by ?? "nobody yet"],
               ["Agents", t.agents.length ? t.agents.join(", ") : "none"],
+              ["Updated", <span key="u" title={when(t.updated_at)}>{ago(t.updated_at)}</span>],
             ]}
           />
           <div>
-            <h2 className="sec" style={{ marginBottom: 8 }}>Kind</h2>
+            <h2 className="sec" style={{ marginBottom: 8 }}>Kind <Info label="About kind">The server&apos;s own hint is only a hint: a tool you mark read runs before anyone reviews the run.</Info></h2>
             <Select
               label="Kind"
               value={kind}
@@ -116,7 +121,7 @@ function ToolSheet({ tool, admin, onClose, onDone }: { tool: Tool | null; admin:
               ]}
               width={340}
             />
-            <p className="muted" style={{ marginTop: 6 }}>The server&apos;s own hint is only a hint: a tool you mark read runs before anyone reviews the run.</p>
+            
           </div>
           {t.state === "changed" && t.approved_definition && (
             <div>
@@ -130,7 +135,7 @@ function ToolSheet({ tool, admin, onClose, onDone }: { tool: Tool | null; admin:
           </div>
         </div>
       )}
-    </Sheet>
+    </Pane>
   );
 }
 
@@ -192,8 +197,11 @@ export default function ToolsPage() {
   const servers = useApi<{ servers: Server[] }>(project.agents ? "/gateway/v1/mcp-servers" : null, 15000);
   const tools = useApi<{ tools: Tool[] }>(project.agents ? "/gateway/v1/tools" : null, 15000);
   const agentList = useApi<{ agents: { name: string }[] }>(project.agents ? "/agents/v1/agents" : null);
-  const [open, setOpen] = useState<string | null>(null);
-  const [tab, setTab] = useState<"all" | "review" | "on" | "off" | "write">("all");
+  const [q, setQ] = useQuery();
+  const open = q.get("id");
+  const tab = (q.get("tab") ?? "all") as "all" | "review" | "on" | "off" | "write";
+  const setTab = (t: string) => setQ({ tab: t === "all" ? null : t }, false);
+  const wide = useWide();
   const [server, setServer] = useState("");
   const [find, setFind] = useState("");
   const [syncing, setSyncing] = useState<string | null>(null);
@@ -255,8 +263,10 @@ export default function ToolsPage() {
         <div className="card"><AgentsOff /></div>
       </Frame>
     );
-  return (
-    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
+  const go = (id: string) => setQ({ id }, false);
+  const steps = useSteps(rows.map((t) => t.id), open, go);
+  const head = (
+    <>
       <ConsoleHead
         title="Tools"
         info="Tools of other MCP servers your agents call through Forkbase. A definition is pinned when you approve it, and write tools run after the merge."
@@ -273,12 +283,77 @@ export default function ToolsPage() {
         <Link className="btn" href="/settings/connections/">Connections</Link>
       </ConsoleHead>
       <Failed error={servers.error} what="MCP servers" />
+      {!servers.error && <Failed error={tools.error} what="tools" />}
+    </>
+  );
+
+  const queue = (
+    <Queue
+      label="Tools"
+      head={
+        <>
+          <div className="rn-tabs">
+            <Tabs
+              tabs={[
+                { id: "all", label: "All", n: tools.data ? all.length : null },
+                { id: "review", label: "To review", n: tools.data ? review.length : null },
+                { id: "on", label: "On", n: tools.data ? on.length : null },
+                { id: "off", label: "Off", n: tools.data ? all.length - on.length : null },
+                { id: "write", label: "Write", n: tools.data ? writes.length : null },
+              ]}
+              value={tab}
+              onChange={setTab}
+              label="Show"
+              small
+            />
+          </div>
+          <QueueTools>
+            <span className="apv-find ap-find-tools"><SearchField value={find} onChange={setFind} placeholder="Search tools and agents" label="Search tools" /></span>
+            {list.length > 1 && (
+              <Select label="Server" value={server} onChange={setServer} width={150} options={[{ value: "", label: "All servers" }, ...list.map((x) => ({ value: x.connection, label: x.connection }))]} />
+            )}
+            <Btn kind="ghost" iconOnly icon="refresh" aria-label="Refresh" onClick={reload} />
+          </QueueTools>
+        </>
+      }
+      loading={!tools.data && !tools.error}
+      empty={
+        tools.error ? (
+          <Empty icon="plug" title="No tools to show">This server can&apos;t list MCP tools.</Empty>
+        ) : tools.data && !rows.length ? (
+          <Empty icon="check" title={tab === "review" ? "Nothing to review" : "No tools"}>{tab === "review" ? "Every tool is approved." : all.length ? "No tool matches this filter." : "Sync an MCP server to list its tools."}</Empty>
+        ) : null
+      }
+      foot={<><span>{num(rows.length)} {rows.length === 1 ? "tool" : "tools"}</span><span className="sp" /><span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>/</kbd> search</span></>}
+    >
+      {rows.map((t) => (
+        <Item
+          key={t.id}
+          on={open === t.id}
+          onOpen={() => go(t.id)}
+          mono
+          title={t.id}
+          meta={
+            <>
+              <Pill tone={STATE[t.state][1]}>{STATE[t.state][0]}</Pill>
+              {t.kind === "write" ? <Pill tone="warn-p">write</Pill> : <span className="muted">read</span>}
+              {t.destructive_hint && <span className="muted">destructive</span>}
+              <span className="muted ellipsis" title={t.agents.join(", ")}>{t.agents.length ? t.agents.slice(0, 2).join(", ") + (t.agents.length > 2 ? ` +${t.agents.length - 2}` : "") : "no agents"}</span>
+            </>
+          }
+          aside={t.enabled ? <Pill tone="ok-p">on</Pill> : <span className="muted">off</span>}
+        />
+      ))}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
       {review.length > 0 && admin && (
         <Callout tone="info" title={`${review.length} ${review.length === 1 ? "tool waits" : "tools wait"} for review`}>
           New tools start off. Open one, check what it does, say whether it reads or writes, and approve it.
         </Callout>
       )}
-
       <Kpis label="Tools">
         <Kpi label="Tools" value={tools.data ? num(all.length) : "—"} sub={servers.data ? `from ${num(list.length)} ${list.length === 1 ? "server" : "servers"}` : "…"} />
         <Kpi label="On" tone={tools.data && all.length && !on.length ? "warn" : undefined} value={tools.data ? num(on.length) : "—"} sub={tools.data ? `${num(all.length - on.length)} off` : "…"} />
@@ -286,10 +361,9 @@ export default function ToolsPage() {
         <Kpi label="Write tools" value={tools.data ? num(writes.length) : "—"} sub="called after the merge" />
         <Kpi label="Agents with tools" value={tools.data && agentList.data ? num(withTools) : "—"} sub={agentList.data ? `of ${num(agentList.data.agents.length)} agents` : "…"} href="/agents/agents/" />
       </Kpis>
-
       <Card title="MCP servers" count={servers.data ? num(list.length) : undefined} flush>
-        {!servers.data ? (
-          <table className="ap-table"><LoadingRows cols={6} rows={2} /></table>
+        {!servers.data && !servers.error ? (
+          <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>
         ) : list.length === 0 ? (
           <Empty icon="plug" title="No MCP servers">
             Add a <Link href="/settings/connections/">connection</Link> of kind MCP (its URL and bearer token), then sync it here.
@@ -297,26 +371,25 @@ export default function ToolsPage() {
         ) : (
           <div className="scroll" tabIndex={0} role="region" aria-label="MCP servers">
             <table className="ap-table ap-srv">
-              <thead><tr><th>Server</th><th>Status</th><th>URL</th><th className="right">Tools</th><th className="right">On</th><th className="right">Synced</th><th className="right"><span className="sr">Sync</span></th></tr></thead>
+              <thead><tr><th>Server</th><th>Status</th><th className="right">Tools</th><th className="right">On</th><th className="right">Synced</th><th className="right"><span className="sr">Sync</span></th></tr></thead>
               <tbody>
-                {list.map((s) => (
-                  <tr key={s.connection}>
+                {list.map((x) => (
+                  <tr key={x.connection}>
                     <td>
-                      <button type="button" className="ap-sort" onClick={() => setServer(server === s.connection ? "" : s.connection)} aria-pressed={server === s.connection} title="Show only its tools">
-                        <span className="t mono">{s.connection}</span>
+                      <button type="button" className="ap-sort" onClick={() => setServer(server === x.connection ? "" : x.connection)} aria-pressed={server === x.connection} title={x.url ?? "Show only its tools"}>
+                        <span className="t mono">{x.connection}</span>
                       </button>
-                      {s.error && <div className="sub bad" title={s.error}>{s.error}</div>}
+                      {x.error && <div className="sub bad" title={x.error}>{x.error}</div>}
                     </td>
-                    <td>{s.status === "failed" ? <Pill tone="bad-p">sync failed</Pill> : s.status ? <Pill tone="ok-p">synced</Pill> : <Pill>not synced</Pill>}</td>
-                    <td>{s.url ? <span className="ap-url"><span className="mono" title={s.url}>{s.url}</span><CopyBtn text={s.url} what={`the URL of ${s.connection}`} /></span> : <span className="muted">—</span>}</td>
+                    <td>{x.status === "failed" ? <Pill tone="bad-p">sync failed</Pill> : x.status ? <Pill tone="ok-p">synced</Pill> : <Pill>not synced</Pill>}</td>
                     <td className="right num">
-                      {num(s.tools)}
-                      {s.new ? <span className="ap-delta" style={{ color: "var(--info)" }}>{s.new} new</span> : null}
-                      {s.changed ? <span className="ap-delta up">{s.changed} changed</span> : null}
+                      {num(x.tools)}
+                      {x.new ? <span className="ap-delta" style={{ color: "var(--info)" }}>{x.new} new</span> : null}
+                      {x.changed ? <span className="ap-delta up">{x.changed} changed</span> : null}
                     </td>
-                    <td className="right num">{num(s.on)}</td>
-                    <td className="right muted num" title={s.synced_at ? when(s.synced_at) : undefined}>{s.synced_at ? ago(s.synced_at) : "never"}</td>
-                    <td className="right ap-w">{admin && <Btn small icon="refresh" disabled={!!syncing} onClick={() => void sync(s.connection)}>{syncing === s.connection ? "Syncing…" : "Sync now"}</Btn>}</td>
+                    <td className="right num">{num(x.on)}</td>
+                    <td className="right muted num" title={x.synced_at ? when(x.synced_at) : undefined}>{x.synced_at ? ago(x.synced_at) : "never"}</td>
+                    <td className="right ap-w">{admin && <Btn small icon="refresh" disabled={!!syncing} onClick={() => void sync(x.connection)}>{syncing === x.connection ? "Syncing…" : "Sync"}</Btn>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -324,73 +397,31 @@ export default function ToolsPage() {
           </div>
         )}
       </Card>
-
-      <div className="ov-grid">
-        <Card title="Tools" count={tools.data ? num(rows.length) : undefined} flush>
-          <div className="ap-tools">
-            <Tabs
-              tabs={[
-                { id: "all", label: "All", n: all.length },
-                { id: "review", label: "To review", n: review.length },
-                { id: "on", label: "On", n: on.length },
-                { id: "off", label: "Off", n: all.length - on.length },
-                { id: "write", label: "Write", n: writes.length },
-              ]}
-              value={tab}
-              onChange={setTab}
-              label="Show"
-              small
-            />
-            <span className="sp" />
-            {list.length > 1 && (
-              <Select label="Server" value={server} onChange={setServer} width={170} options={[{ value: "", label: "All servers" }, ...list.map((s) => ({ value: s.connection, label: s.connection }))]} />
-            )}
-            <span className="ap-find-tools"><SearchField value={find} onChange={setFind} placeholder="Search tools and agents  /" label="Search tools" /></span>
-          </div>
-          <Failed error={tools.error} what="tools" />
-          <div className="scroll" tabIndex={0} role="region" aria-label="Tools">
-            <table className="ap-table">
-              <thead><tr><th>Tool</th><th>State</th><th>Kind</th><th>Agents</th><th className="right">On</th></tr></thead>
-              {!tools.data ? (
-                <LoadingRows cols={5} />
-              ) : (
-                <tbody className="rows">
-                  {rows.map((t) => (
-                    <tr key={t.id} tabIndex={0} onClick={() => setOpen(t.id)} onKeyDown={(e) => e.key === "Enter" && setOpen(t.id)}>
-                      <td>
-                        <div className="t mono">{t.id}</div>
-                        <div className="sub" title={t.description ?? undefined}>{t.title ? `${t.title}. ` : ""}{(t.description ?? "").slice(0, 160)}</div>
-                      </td>
-                      <td><Pill tone={STATE[t.state][1]}>{STATE[t.state][0]}</Pill></td>
-                      <td>{t.kind === "write" ? <Pill tone="warn-p">write</Pill> : <span className="muted">read</span>}{t.destructive_hint ? <span className="muted"> · destructive</span> : null}</td>
-                      <td className="muted" title={t.agents.join(", ")}>{t.agents.length ? <><span className="num">{t.agents.length}</span> {t.agents.slice(0, 3).join(", ")}{t.agents.length > 3 ? "…" : ""}</> : "none"}</td>
-                      <td className="right">{t.enabled ? <Pill tone="ok-p">on</Pill> : <span className="muted">off</span>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              )}
-            </table>
-            {tools.data && !rows.length && <Empty icon="check" title={tab === "review" ? "Nothing to review" : "No tools"}>{tab === "review" ? "Every tool is approved." : all.length ? "No tool matches this filter." : "Sync an MCP server to list its tools."}</Empty>}
-          </div>
+      <div className="apv-sum-grid">
+        <Card title="By state" count={tools.data ? num(all.length) : undefined}>
+          <SegBar parts={(["approved", "new", "changed", "gone"] as const).map((k) => ({ key: k, label: STATE[k][0][0].toUpperCase() + STATE[k][0].slice(1), n: all.filter((t) => t.state === k).length, color: STATE_COLOR[k] }))} />
         </Card>
-
-        <div className="ap-stack">
-          <Card title="By state" count={tools.data ? num(all.length) : undefined}>
-            <SegBar parts={(["approved", "new", "changed", "gone"] as const).map((k) => ({ key: k, label: STATE[k][0][0].toUpperCase() + STATE[k][0].slice(1), n: all.filter((t) => t.state === k).length, color: STATE_COLOR[k] }))} />
-          </Card>
-          <Card title="Grants by agent" count={agentList.data ? num(grants.length) : undefined} flush>
-            <Bars
-              labelWidth="13ch"
-              empty="No agents yet."
-              rows={grants.slice(0, 10).map(([a, n]) => ({ key: a, label: <span className="mono">{a}</span>, n, onClick: admin ? () => pickAgent(a) : undefined }))}
-            />
-            {grants.length > 10 && <div className="ap-foot"><span>{num(grants.length - 10)} more agents</span></div>}
-          </Card>
-        </div>
+        <Card title="Grants by agent" count={agentList.data ? num(grants.length) : undefined} flush>
+          <Bars
+            labelWidth="13ch"
+            empty="No agents yet."
+            rows={grants.slice(0, 10).map(([a, n]) => ({ key: a, label: <span className="mono">{a}</span>, n, onClick: admin ? () => pickAgent(a) : undefined }))}
+          />
+          {grants.length > 10 && <div className="ap-foot"><span>{num(grants.length - 10)} more agents</span></div>}
+        </Card>
       </div>
-
       {admin && all.length > 0 && <Assign tools={all} agent={assignTo} setAgent={setAssignTo} onDone={reload} />}
-      <ToolSheet tool={all.find((t) => t.id === open) ?? null} admin={admin} onClose={() => setOpen(null)} onDone={reload} />
+    </Summary>
+  );
+
+  const sheet = (w: boolean) => <ToolSheet inline={w} tool={all.find((t) => t.id === open) ?? null} admin={admin} onClose={() => setQ({ id: null }, false)} onDone={reload} {...steps} />;
+
+  return (
+    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {open && all.some((t) => t.id === open) ? sheet(true) : summary}
+      </Inbox>
+      {!wide && sheet(false)}
     </Frame>
   );
 }

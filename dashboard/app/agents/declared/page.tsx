@@ -6,11 +6,12 @@ import Link from "next/link";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentName, AgentsOff } from "@/components/run";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, Num, Pill, SearchField, Sheet, Tabs, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, Kv, Num, Pill, SearchField, Tabs, useToast } from "@/components/ui";
+import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
 import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, pct, SegBar } from "@/components/console";
 import { cap, Find, useSlashFind } from "@/components/agents-core-kit";
 import { Fn, api } from "@/lib/api";
-import { useApi } from "@/lib/hooks";
+import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
 /** What the form holds; the file is written from it. */
@@ -89,14 +90,21 @@ const JOB = [
 export default function Declared() {
   const { project } = useProject();
   const fns = useApi<{ functions: Fn[] }>(project.agents ? "/jobs/v1/functions" : null, 30000);
-  const [editing, setEditing] = useState<string | null>(null);
+  const [q, setQ] = useQuery();
+  const editing = q.get("edit");
+  const tab = q.get("tab") ?? "all";
   const [find, setFind] = useState("");
   useSlashFind();
+  const wide = useWide();
   const agents = useMemo(() => (fns.data?.functions ?? []).filter((f) => f.runtime === "agent"), [fns.data]);
+  const total = (f: Fn) => Object.values(f.last_24h ?? {}).reduce((a, b) => a + b, 0);
   const shown = useMemo(() => {
     const f = find.trim().toLowerCase();
-    return agents.filter((a) => !f || a.name.toLowerCase().includes(f) || (a.agent ?? "").toLowerCase().includes(f));
-  }, [agents, find]);
+    return agents
+      .filter((a) => (tab === "all" ? true : tab === "failing" ? (a.last_24h?.failed ?? 0) > 0 : tab === "disabled" ? a.disabled : !a.disabled))
+      .filter((a) => !f || a.name.toLowerCase().includes(f) || (a.agent ?? "").toLowerCase().includes(f))
+      .sort((x, y) => (y.last_job_at ?? 0) - (x.last_job_at ?? 0) || x.name.localeCompare(y.name));
+  }, [agents, find, tab]);
   // jobs in the last 24 hours, by status, over every declared agent
   const day = useMemo(() => {
     const m: Record<string, number> = {};
@@ -105,18 +113,28 @@ export default function Declared() {
   }, [agents]);
   const jobs = Object.values(day).reduce((a, b) => a + b, 0);
   const disabled = agents.filter((a) => a.disabled).length;
+  const failing = agents.filter((a) => (a.last_24h?.failed ?? 0) > 0).length;
   const lastJob = agents.reduce((m, a) => Math.max(m, a.last_job_at ?? 0), 0);
-  const busiest = agents
-    .map((a) => [a.name, Object.values(a.last_24h ?? {}).reduce((x, y) => x + y, 0)] as const)
-    .filter(([, n]) => n > 0)
-    .sort((x, y) => y[1] - x[1]);
+  const busiest = agents.map((a) => [a.name, total(a)] as const).filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1]);
   const extra = Object.keys(day).filter((k) => !JOB.some((j) => j.k === k));
-  return (
-    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
+  const go = (n: string) => setQ({ edit: n }, false);
+  const steps = useSteps(useMemo(() => shown.map((a) => a.name), [shown]), editing && editing !== "new" ? editing : null, go);
+
+  if (!project.agents)
+    return (
+      <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
+        <ConsoleHead title="Declared agents" />
+        <div className="card"><AgentsOff /></div>
+      </Frame>
+    );
+
+  const head = (
+    <>
       <ConsoleHead
         title="Declared agents"
+        info={<>An agent written as a file: frontmatter for its model, tables, actions and triggers, then its prompt. Deploy one here or with <code>forkbase deploy agents/&lt;name&gt;.md</code>.</>}
         facts={
-          project.agents && fns.data ? (
+          fns.data ? (
             <>
               <Fact label="Declared">{num(agents.length)}</Fact>
               {disabled > 0 && <Fact label="Disabled" tone="warn">{num(disabled)}</Fact>}
@@ -126,111 +144,122 @@ export default function Declared() {
           ) : undefined
         }
       >
-        {project.agents && <Btn kind="primary" icon="plus" onClick={() => setEditing("")}>New agent</Btn>}
+        <Btn kind="primary" icon="plus" onClick={() => setQ({ edit: "new" })}>New agent</Btn>
       </ConsoleHead>
-      {!project.agents ? (
-        <div className="card"><AgentsOff /></div>
-      ) : (
+      <Failed error={fns.error} what="declared agents" />
+    </>
+  );
+
+  const count = (t: string) => (t === "all" ? agents.length : t === "failing" ? failing : t === "disabled" ? disabled : agents.length - disabled);
+  const queue = (
+    <Queue
+      label="Declared agents"
+      head={
         <>
-          <Failed error={fns.error} what="declared agents" />
-          <Kpis label="Declared agents">
-            <Kpi label="Declared" value={fns.data ? <Num n={agents.length} /> : "—"} sub={fns.data ? `${num(agents.length - disabled)} enabled` : "…"} />
-            <Kpi label="Jobs, 24 hours" value={fns.data ? <Num n={jobs} /> : "—"} sub={fns.data ? `${num(day.running ?? 0)} running, ${num(day.queued ?? 0)} queued` : "…"} href="/jobs/" />
-            <Kpi label="Failed, 24 hours" tone={day.failed ? "bad" : undefined} value={fns.data ? <Num n={day.failed ?? 0} /> : "—"} sub={jobs ? `${pct(((day.failed ?? 0) / jobs) * 100)} of jobs` : "no jobs"} href="/jobs/?status=failed" />
-            <Kpi label="Last job" value={lastJob ? ago(lastJob).replace(" ago", "") : "—"} sub={lastJob ? when(lastJob) : "none yet"} />
-          </Kpis>
-          <div className="ov-grid">
-            <Card
-              title="Agents"
-              count={fns.data ? num(shown.length) : undefined}
-              flush
-              actions={
-                <Find>
-                  <SearchField value={find} onChange={setFind} placeholder="Search name or agent" label="Search declared agents" />
-                </Find>
-              }
-            >
-              <div className="scroll" tabIndex={0} role="region" aria-label="Declared agents">
-                <table className="ag-table">
-                  <thead><tr><th>Agent</th><th>Runs as</th><th className="right">Version</th><th>Last 24 h</th><th className="right">Last job</th><th className="right">Changed</th><th className="right"><span className="sr">Actions</span></th></tr></thead>
-                  {!fns.data ? (
-                    <LoadingRows cols={7} rows={2} />
-                  ) : (
-                    <tbody>
-                      {shown.map((f) => (
-                        <tr key={f.id}>
-                          <td>
-                            <div className="t mono">{f.name}</div>
-                            <div className="sub"><Link href={`/jobs/functions/?name=${encodeURIComponent(f.name)}`}>jobs and versions</Link></div>
-                          </td>
-                          <td>{f.agent ? <AgentName name={f.agent} /> : <span className="muted">none</span>}</td>
-                          <td className="right num">v{f.version}</td>
-                          <td>
-                            <span className="gap2">
-                              {Object.entries(f.last_24h ?? {}).map(([s, n]) => (
-                                <Pill key={s} tone={s === "failed" ? "bad-p" : s === "succeeded" ? "ok-p" : undefined}>{n} {s}</Pill>
-                              ))}
-                              {!Object.keys(f.last_24h ?? {}).length && <span className="muted">none</span>}
-                            </span>
-                          </td>
-                          <td className="right muted num" title={f.last_job_at ? when(f.last_job_at) : undefined}>{f.last_job_at ? ago(f.last_job_at) : "never"}</td>
-                          <td className="right muted num" title={when(f.updated_at)}>{ago(f.updated_at)}</td>
-                          <td className="right">
-                            <span className="ag-acts">
-                              {f.disabled && <Pill tone="bad-p">disabled</Pill>}
-                              <Btn small onClick={() => setEditing(f.name)}>Edit</Btn>
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  )}
-                </table>
-                {fns.data && !shown.length && (
-                  agents.length ? (
-                    <Empty icon="bot" title="No agents match">Change the search.</Empty>
-                  ) : (
-                    <Empty icon="bot" title="No declared agents yet">
-                      Write one here, or as a file beside your code: <span className="mono">forkbase deploy agents/triage.md</span>.
-                    </Empty>
-                  )
-                )}
-              </div>
-              <div className="tfoot">
-                <span>{shown.length} {shown.length === 1 ? "agent" : "agents"}</span>
-                <span className="sp" />
-                <span className="hide-sm"><kbd>/</kbd> search · <code>forkbase deploy agents/&lt;name&gt;.md</code></span>
-              </div>
-            </Card>
-            <div className="ag-side">
-              <Card title="Jobs, 24 hours" count={fns.data ? num(jobs) : undefined}>
-                {fns.data ? (
-                  <SegBar parts={[...JOB.map((j) => ({ key: j.k, label: j.label, n: day[j.k] ?? 0, color: j.color })), ...extra.map((k) => ({ key: k, label: cap(k), n: day[k], color: "var(--fg-muted)" }))]} />
-                ) : (
-                  <div className="ov-skel" style={{ height: 160 }} />
-                )}
-              </Card>
-              <Card title="Busiest, 24 hours" count={fns.data ? num(busiest.length) : undefined} flush>
-                {fns.data ? (
-                  busiest.length ? (
-                    <BarList labelWidth="14ch" rows={busiest.slice(0, 8).map(([n, k]) => ({ key: n, label: <span className="mono">{n}</span>, n: k, href: `/jobs/functions/?name=${encodeURIComponent(n)}` }))} />
-                  ) : (
-                    <p className="muted ag-pad">No jobs in the last 24 hours.</p>
-                  )
-                ) : (
-                  <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>
-                )}
-              </Card>
-            </div>
+          <div className="rn-tabs">
+            <Tabs small label="Show" value={tab} onChange={(t) => setQ({ tab: t === "all" ? null : t }, false)} tabs={[["all", "All"], ["enabled", "Enabled"], ["failing", "Failing"], ["disabled", "Disabled"]].map(([id, label]) => ({ id, label, n: fns.data ? count(id) : null }))} />
           </div>
-          <Editor name={editing} onClose={() => setEditing(null)} onDone={() => void fns.reload()} />
+          <QueueTools>
+            <span className="apv-find"><Find><SearchField value={find} onChange={setFind} placeholder="Search name or agent" label="Search declared agents" /></Find></span>
+            <Btn kind="ghost" iconOnly icon="refresh" aria-label="Refresh" onClick={() => void fns.reload()} />
+          </QueueTools>
         </>
-      )}
+      }
+      loading={!fns.data && !fns.error}
+      empty={
+        fns.data && !agents.length ? (
+          <Empty icon="bot" title="No declared agents yet">Write one here, or deploy a file: <span className="mono">forkbase deploy agents/triage.md</span>.</Empty>
+        ) : fns.data && !shown.length ? (
+          <Empty icon="search" title="No agents match">Change the search or the tab.</Empty>
+        ) : null
+      }
+      foot={<><span>{num(shown.length)} {shown.length === 1 ? "agent" : "agents"}, by last job</span><span className="sp" /><span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>/</kbd> search</span></>}
+    >
+      {shown.map((f) => {
+        const n = total(f);
+        return (
+          <Item
+            key={f.id}
+            on={editing === f.name}
+            onOpen={() => go(f.name)}
+            title={
+              <span className="gap2">
+                <span className="mono">{f.name}</span>
+                {f.disabled && <Pill tone="bad-p">disabled</Pill>}
+              </span>
+            }
+            meta={
+              <>
+                {f.agent ? <AgentName name={f.agent} /> : <span className="muted">no agent</span>}
+                <span className="muted num">v{f.version}</span>
+                {n ? (
+                  Object.entries(f.last_24h ?? {}).map(([s, k]) => <Pill key={s} tone={s === "failed" ? "bad-p" : s === "succeeded" ? "ok-p" : undefined}>{k} {s}</Pill>)
+                ) : (
+                  <span className="muted">no jobs in 24 h</span>
+                )}
+              </>
+            }
+            aside={<span className="num muted" title={f.last_job_at ? when(f.last_job_at) : undefined}>{f.last_job_at ? ago(f.last_job_at) : "never"}</span>}
+          />
+        );
+      })}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
+      <Kpis label="Declared agents">
+        <Kpi label="Declared" value={fns.data ? <Num n={agents.length} /> : "—"} sub={fns.data ? `${num(agents.length - disabled)} enabled` : "…"} />
+        <Kpi label="Jobs, 24 hours" value={fns.data ? <Num n={jobs} /> : "—"} sub={fns.data ? `${num(day.running ?? 0)} running, ${num(day.queued ?? 0)} queued` : "…"} href="/jobs/" />
+        <Kpi label="Failed, 24 hours" tone={day.failed ? "bad" : undefined} value={fns.data ? <Num n={day.failed ?? 0} /> : "—"} sub={jobs ? `${pct(((day.failed ?? 0) / jobs) * 100)} of jobs` : "no jobs"} href="/jobs/?status=failed" />
+        <Kpi label="Last job" value={lastJob ? ago(lastJob).replace(" ago", "") : "—"} sub={lastJob ? when(lastJob) : "none yet"} />
+      </Kpis>
+      <div className="apv-sum-grid">
+        <Card title="Jobs, 24 hours" count={fns.data ? num(jobs) : undefined}>
+          {fns.data ? (
+            <SegBar parts={[...JOB.map((j) => ({ key: j.k, label: j.label, n: day[j.k] ?? 0, color: j.color })), ...extra.map((k) => ({ key: k, label: cap(k), n: day[k], color: "var(--fg-muted)" }))]} />
+          ) : (
+            <div className="ov-skel" style={{ height: 160 }} />
+          )}
+        </Card>
+        <Card title="Busiest, 24 hours" count={fns.data ? num(busiest.length) : undefined} flush>
+          {fns.data ? (
+            busiest.length ? (
+              <BarList labelWidth="14ch" rows={busiest.slice(0, 8).map(([n, k]) => ({ key: n, label: <span className="mono">{n}</span>, n: k, href: `/agents/declared/?edit=${encodeURIComponent(n)}` }))} />
+            ) : (
+              <p className="muted ag-pad">No jobs in the last 24 hours.</p>
+            )
+          ) : (
+            <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>
+          )}
+        </Card>
+      </div>
+    </Summary>
+  );
+
+  const sel = editing && editing !== "new" ? agents.find((a) => a.name === editing) : undefined;
+  const editor = (w: boolean) => (
+    <Editor
+      inline={w}
+      name={editing === "new" ? "" : editing}
+      fn={sel}
+      onClose={() => setQ({ edit: null }, false)}
+      onDone={(n) => { void fns.reload(); if (editing === "new") go(n); }}
+      {...(editing === "new" ? {} : steps)}
+    />
+  );
+
+  return (
+    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />} full>
+      <Inbox head={head} queue={queue} wide={wide}>
+        {editing ? editor(true) : summary}
+      </Inbox>
+      {!wide && editor(false)}
     </Frame>
   );
 }
 
-function Editor({ name, onClose, onDone }: { name: string | null; onClose: () => void; onDone: () => void }) {
+function Editor({ name, fn, inline = false, onClose, onDone, prev, next }: { name: string | null; fn?: Fn; inline?: boolean; onClose: () => void; onDone: (name: string) => void; prev?: () => void; next?: () => void }) {
   const open = name !== null;
   const isNew = name === "";
   const [tab, setTab] = useState<"form" | "file">("form");
@@ -269,15 +298,14 @@ function Editor({ name, onClose, onDone }: { name: string | null; onClose: () =>
     setForm(next);
     setFile(fileOf(next));
   };
-  const deployName = isNew ? form.name || (file.match(/^name:\s*(\S+)/m)?.[1] ?? "") : name!;
+  const deployName = isNew ? form.name || (file.match(/^name:[ \t]*(\S+)/m)?.[1] ?? "") : name!;
   const deploy = async () => {
     setErr(null);
     setBusy(true);
     try {
       await api("/jobs/v1/functions", { method: "POST", body: { name: deployName, files: { ...others, "agent.md": file } } });
       toast.ok(`${deployName} deployed`);
-      onDone();
-      onClose();
+      onDone(deployName);
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -285,21 +313,36 @@ function Editor({ name, onClose, onDone }: { name: string | null; onClose: () =>
     }
   };
   return (
-    <Sheet
+    <Pane
       open={open}
+      wide={inline}
+      sheetWide
       onClose={onClose}
-      wide
-      title={isNew ? "New declared agent" : `Edit ${name}`}
+      prev={prev}
+      next={next}
+      title={isNew ? "New declared agent" : name ?? ""}
+      head={fn && <>{fn.disabled ? <Pill tone="bad-p">disabled</Pill> : <Pill tone="ok-p">enabled</Pill>}<span className="muted num">v{fn.version}</span></>}
       foot={
         <>
           <Cli cmd={`forkbase deploy agents/${deployName || "triage"}.md`} />
           <span className="sp" />
-          <Btn onClick={onClose}>Cancel</Btn>
+          {!isNew && name && <Link className="btn" href={`/jobs/functions/?name=${encodeURIComponent(name)}`}>Jobs and versions</Link>}
+          {isNew && <Btn onClick={onClose}>Cancel</Btn>}
           <Btn kind="primary" disabled={!deployName || busy} onClick={deploy}>{isNew ? "Deploy agent" : "Deploy new version"}</Btn>
         </>
       }
     >
       {err && <Callout tone="bad" title="Not deployed">{err}</Callout>}
+      {fn && (
+        <Kv
+          rows={[
+            ["Runs as", fn.agent ? <AgentName name={fn.agent} /> : <span className="muted">none</span>],
+            ["Last 24 h", Object.keys(fn.last_24h ?? {}).length ? <span className="gap2">{Object.entries(fn.last_24h ?? {}).map(([s, n]) => <Pill key={s} tone={s === "failed" ? "bad-p" : s === "succeeded" ? "ok-p" : undefined}>{n} {s}</Pill>)}</span> : <span className="muted">no jobs</span>],
+            ["Last job", fn.last_job_at ? <span title={when(fn.last_job_at)}>{ago(fn.last_job_at)}</span> : "never"],
+            ["Deployed", <span title={when(fn.updated_at)}>{ago(fn.updated_at)}</span>],
+          ]}
+        />
+      )}
       {isNew && <Tabs label="How to write it" value={tab} onChange={setTab} tabs={[{ id: "form", label: "Form" }, { id: "file", label: "File" }]} small />}
       {tab === "form" && isNew ? (
         <form className="form" onSubmit={(e) => { e.preventDefault(); void deploy(); }}>
@@ -373,6 +416,6 @@ function Editor({ name, onClose, onDone }: { name: string | null; onClose: () =>
           </small>
         </label>
       )}
-    </Sheet>
+    </Pane>
   );
 }

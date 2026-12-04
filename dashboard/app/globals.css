@@ -797,3 +797,4 @@ tr.muted td{opacity:.6}
 .vz-legend span{display:inline-flex;align-items:center;gap:6px}
 .vz-load{height:100%;background:var(--bg-field)}
 .vz-empty{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);padding:var(--space-5)}
+.pill .mono{text-transform:none}

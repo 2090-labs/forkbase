@@ -7,6 +7,7 @@ import { Frame, useCan, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
 import { AgentsOff, usd } from "@/components/run";
 import { Btn, Callout, Check, Empty, Failed, Kv, LoadingRows, PageHead, Pill, SearchField, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Inbox, Item, Queue, QueueTools, Summary, useWide } from "@/components/inbox";
 import { Card, ConsoleHead, Fact, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
 import { Bars, CopyBtn, median, PassBar, useSlashFocus } from "@/components/agents-platform-kit";
 import { api } from "@/lib/api";
@@ -220,10 +221,12 @@ function Suites({ open, openRun }: { open: (name: string) => void; openRun: (id:
   for (const r of runs) counts[statusKey(r.status)] = (counts[statusKey(r.status)] ?? 0) + 1;
   const spendBySuite = new Map<string, number>();
   for (const r of runs) spendBySuite.set(r.suite, (spendBySuite.get(r.suite) ?? 0) + r.cost_usd);
-  return (
+  const wide = useWide();
+  const head = (
     <>
       <ConsoleHead
         title="Evals"
+        info={<>Suites of cases an agent function must pass. Save <code>evals/*.toml</code> from a repository with <code>forkbase eval --push</code>.</>}
         facts={
           suites.data ? (
             <>
@@ -235,11 +238,83 @@ function Suites({ open, openRun }: { open: (name: string) => void; openRun: (id:
           ) : null
         }
       >
-        {admin && <Btn kind="primary" icon="plus" onClick={() => setMaking(true)}>New suite</Btn>}
+        {admin && !suites.error && <Btn kind="primary" icon="plus" onClick={() => setMaking(true)}>New suite</Btn>}
       </ConsoleHead>
       <Failed error={suites.error} what="eval suites" />
-      <Failed error={recent.error} what="eval runs" />
+      {!suites.error && <Failed error={recent.error} what="eval runs" />}
+    </>
+  );
 
+  const queue = (
+    <Queue
+      label="Eval suites"
+      head={
+        <>
+          <div className="rn-tabs">
+            <Tabs
+              small
+              label="Show suites"
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { id: "all", label: "All", n: suites.data ? list.length : null },
+                { id: "failing", label: "Failing", n: suites.data ? failing.length : null },
+                { id: "passing", label: "Passing", n: suites.data ? passing.length : null },
+                { id: "never", label: "Never run", n: suites.data ? never.length : null },
+              ]}
+            />
+          </div>
+          <QueueTools>
+            <span className="apv-find ap-find-suites"><SearchField value={find} onChange={setFind} placeholder="Search suites" label="Search suites" /></span>
+            <Btn kind="ghost" iconOnly icon="refresh" aria-label="Refresh" onClick={() => { void suites.reload(); void recent.reload(); }} />
+          </QueueTools>
+        </>
+      }
+      loading={!suites.data && !suites.error}
+      empty={
+        suites.error ? (
+          <Empty icon="check" title="No suites to show">This server can&apos;t list eval suites.</Empty>
+        ) : suites.data && !list.length ? (
+          <Empty icon="check" title="No suites">Make one here, or save your <code className="inline">evals/*.toml</code> files with <code className="inline">forkbase eval --push</code>.</Empty>
+        ) : suites.data && !rows.length ? (
+          <Empty icon="search" title="No suites match">Try another tab or search.</Empty>
+        ) : null
+      }
+      foot={<><span>{num(rows.length)} {rows.length === 1 ? "suite" : "suites"}</span><span className="sp" /><span><kbd>/</kbd> search</span></>}
+    >
+      {rows.map((s) => {
+        const last = s.runs[0];
+        return (
+          <Item
+            key={s.name}
+            on={false}
+            onOpen={() => open(s.name)}
+            title={<span className="mono">{s.name}</span>}
+            meta={
+              <>
+                <span className="mono muted">{s.function}</span>
+                <span className="muted num">{num(s.cases)} {s.cases === 1 ? "case" : "cases"}</span>
+                {last ? (
+                  <span className="ap-passn">
+                    <Pill tone={TONE[last.status]}>{last.status}</Pill>
+                    <PassBar passed={last.passed} failed={last.failed} skipped={last.skipped} total={last.total} />
+                    <span className="muted num">{last.passed}/{last.total}</span>
+                  </span>
+                ) : (
+                  <span className="muted">never run</span>
+                )}
+                <History runs={s.runs} />
+              </>
+            }
+            aside={<span className="muted num" title={when(s.updated_at)}>{ago(s.updated_at)}</span>}
+          />
+        );
+      })}
+    </Queue>
+  );
+
+  const summary = (
+    <Summary>
       <Kpis label={`The last ${runs.length} eval runs`}>
         <Kpi label="Case pass rate" tone={st.rate !== null && st.rate < 100 ? "warn" : undefined} value={pct(st.rate)} sub={recent.data ? `over ${num(st.done.length)} finished runs` : "…"} spark={<Spark values={st.rates} color="var(--success)" />} />
         <Kpi label="Eval runs" value={recent.data ? num(runs.length) : "—"} sub={recent.data ? `${num(counts.passed ?? 0)} passed, ${num((counts.failed ?? 0) + (counts.error ?? 0))} failed` : "…"} />
@@ -247,104 +322,45 @@ function Suites({ open, openRun }: { open: (name: string) => void; openRun: (id:
         <Kpi label="Eval spend" value={recent.data ? usd(st.cost) : "—"} sub={st.done.length ? `${usd(st.cost / Math.max(1, runs.length))} a run` : "no runs yet"} spark={<Spark values={st.costs} color="var(--brand-fill)" />} />
         <Kpi label="Median run time" value={st.medianTook !== null ? secs(st.medianTook) : "—"} sub={st.running ? `${num(st.running)} running now` : "finished runs"} spark={<Spark values={st.times} color="var(--violet)" />} />
       </Kpis>
-
-      <div className="ov-grid">
-        <Card title="Suites" count={suites.data ? num(list.length) : undefined} flush>
-          <div className="ap-tools">
-            <Tabs
-              small
-              label="Show suites"
-              value={tab}
-              onChange={setTab}
-              tabs={[
-                { id: "all", label: "All", n: list.length },
-                { id: "failing", label: "Failing", n: failing.length },
-                { id: "passing", label: "Passing", n: passing.length },
-                { id: "never", label: "Never run", n: never.length },
-              ]}
-            />
-            <span className="sp" />
-            <span className="ap-find-suites"><SearchField value={find} onChange={setFind} placeholder="Search suites  /" label="Search suites" /></span>
-          </div>
-          <div className="scroll" tabIndex={0} role="region" aria-label="Eval suites">
-            <table className="ap-table">
-              <thead>
-                <tr><th>Suite</th><th>Function</th><th className="right">Cases</th><th>Last runs</th><th>Last run</th><th className="right">Spend</th><th className="right">Saved</th></tr>
-              </thead>
-              {!suites.data ? (
-                <LoadingRows cols={7} />
-              ) : (
-                <tbody className="rows">
-                  {rows.map((s) => {
-                    const last = s.runs[0];
-                    return (
-                      <tr key={s.name} tabIndex={0} onClick={() => open(s.name)} onKeyDown={(e) => e.key === "Enter" && open(s.name)}>
-                        <td><div className="t mono">{s.name}</div>{s.updated_by && <div className="sub">saved by {s.updated_by}</div>}</td>
-                        <td className="mono muted">{s.function}</td>
-                        <td className="right num">{num(s.cases)}</td>
-                        <td><History runs={s.runs} /></td>
-                        <td>
-                          {last ? (
-                            <span className="ap-passn">
-                              <Pill tone={TONE[last.status]}>{last.status}</Pill>
-                              <PassBar passed={last.passed} failed={last.failed} skipped={last.skipped} total={last.total} />
-                              <span className="muted num">{last.passed}/{last.total}</span>
-                            </span>
-                          ) : (
-                            <span className="muted">none</span>
-                          )}
-                        </td>
-                        <td className="right num muted" title="Over the eval runs listed above">{spendBySuite.has(s.name) ? usd(spendBySuite.get(s.name)!) : "—"}</td>
-                        <td className="right muted num" title={when(s.updated_at)}>{ago(s.updated_at)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              )}
-            </table>
-            {suites.data && !list.length && (
-              <Empty icon="check" title="No suites">
-                Make one here, or save your <code className="inline">evals/*.toml</code> files with <code className="inline">forkbase eval --push</code>.
-              </Empty>
-            )}
-            {suites.data && !!list.length && !rows.length && <Empty icon="search" title="No suites match">Try another tab or search.</Empty>}
-          </div>
+      <div className="apv-sum-grid">
+        <Card title="Run outcomes" count={recent.data ? num(runs.length) : undefined}>
+          <SegBar parts={RUN_STATUS.map((s) => ({ key: s.k, label: s.label, n: counts[s.k] ?? 0, color: s.color }))} />
         </Card>
-
-        <div className="ap-stack">
-          <Card title="Run outcomes" count={recent.data ? num(runs.length) : undefined}>
-            <SegBar parts={RUN_STATUS.map((s) => ({ key: s.k, label: s.label, n: counts[s.k] ?? 0, color: s.color }))} />
-          </Card>
-          <Card title="Recent runs" flush>
-            <div className="scroll" tabIndex={0} role="region" aria-label="Recent eval runs">
-              <table className="ap-table">
-                <thead><tr><th>Run</th><th>Passed</th><th className="right">Started</th></tr></thead>
-                {!recent.data ? (
-                  <LoadingRows cols={3} rows={4} />
-                ) : (
-                  <tbody className="rows">
-                    {runs.slice(0, 8).map((r) => (
-                      <tr key={r.id} tabIndex={0} onClick={() => openRun(r.id)} onKeyDown={(e) => e.key === "Enter" && openRun(r.id)}>
-                        <td><div className="t mono">{r.suite}</div><div className="sub mono">{r.id}</div></td>
-                        <td><span className="ap-passn"><PassBar passed={r.passed} failed={r.failed} skipped={r.skipped} total={r.total} /><span className="muted num">{r.passed}/{r.total}</span></span></td>
-                        <td className="right muted num" title={when(r.started_at)}>{ago(r.started_at)}</td>
-                      </tr>
-                    ))}
-                    {!runs.length && <tr><td colSpan={3} className="muted">No eval runs yet.</td></tr>}
-                  </tbody>
-                )}
-              </table>
-            </div>
-          </Card>
-          <Card title="Spend by suite" flush>
-            <Bars
-              labelWidth="14ch"
-              empty="No eval runs yet."
-              rows={[...spendBySuite.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => ({ key: k, label: <span className="mono">{k}</span>, n: v, shown: usd(v), color: "var(--brand-fill)", onClick: () => open(k) }))}
-            />
-          </Card>
-        </div>
+        <Card title="Spend by suite" flush>
+          <Bars
+            labelWidth="14ch"
+            empty="No eval runs yet."
+            rows={[...spendBySuite.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => ({ key: k, label: <span className="mono">{k}</span>, n: v, shown: usd(v), color: "var(--brand-fill)", onClick: () => open(k) }))}
+          />
+        </Card>
       </div>
+      <Card title="Recent runs" count={recent.data ? num(Math.min(8, runs.length)) : undefined} flush>
+        <div className="scroll" tabIndex={0} role="region" aria-label="Recent eval runs">
+          <table className="ap-table">
+            <thead><tr><th>Run</th><th>Passed</th><th className="right">Started</th></tr></thead>
+            {!recent.data && !recent.error ? (
+              <LoadingRows cols={3} rows={4} />
+            ) : (
+              <tbody className="rows">
+                {runs.slice(0, 8).map((r) => (
+                  <tr key={r.id} tabIndex={0} onClick={() => openRun(r.id)} onKeyDown={(e) => e.key === "Enter" && openRun(r.id)}>
+                    <td><div className="t mono">{r.suite}</div><div className="sub mono">{r.id}</div></td>
+                    <td><span className="ap-passn"><PassBar passed={r.passed} failed={r.failed} skipped={r.skipped} total={r.total} /><span className="muted num">{r.passed}/{r.total}</span></span></td>
+                    <td className="right muted num" title={when(r.started_at)}>{ago(r.started_at)}</td>
+                  </tr>
+                ))}
+                {!runs.length && <tr><td colSpan={3} className="muted">No eval runs yet.</td></tr>}
+              </tbody>
+            )}
+          </table>
+        </div>
+      </Card>
+    </Summary>
+  );
+
+  return (
+    <>
+      <Inbox head={head} queue={queue} wide={wide}>{summary}</Inbox>
       <SuiteSheet open={making} name={null} onClose={() => setMaking(false)} onSaved={(n) => { setMaking(false); void suites.reload(); open(n); }} />
     </>
   );
@@ -872,7 +888,7 @@ export default function EvalsPage() {
   const b = q.get("b");
   const go = (next: Record<string, string | null>) => setQ({ suite: null, run: null, a: null, b: null, ...next });
   return (
-    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />}>
+    <Frame section="agents" menuTitle="Agents" menu={<AgentsMenu />} full={!!project.agents && !suite && !run && !(a && b)}>
       {!project.agents ? (
         <>
           <PageHead title="Evals" sub="Suites of cases an agent function must pass." />
