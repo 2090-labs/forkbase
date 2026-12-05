@@ -152,7 +152,7 @@ impl Auth {
             loop {
                 if last.elapsed() >= std::time::Duration::from_secs(3600) {
                     last = std::time::Instant::now();
-                    if let Err(e) = store::prune(auth.db()).await {
+                    if let Err(e) = store::prune(auth.db(), store::Lifetimes::of(&auth.cfg())).await {
                         tracing::warn!("auth pruning: {}", e.message);
                     }
                 }

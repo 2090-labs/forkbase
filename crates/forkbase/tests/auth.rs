@@ -424,11 +424,90 @@ async fn flow(t: &T) {
     assert_eq!(t.call(M::GET, "/settings", Some(&t.anon), None, None).await.0, 401, "the old anon key is dead");
 }
 
+/// Session lifetimes, changed from the dashboard's settings and taking effect on sessions already open: by default a
+/// session never expires; a lifetime ends it (and caps its access tokens) however often it is refreshed; an inactivity
+/// timeout ends one left unrefreshed; and going back to "never" lifts the limit from open sessions.
+async fn sessions(t: &T) {
+    use reqwest::Method as M;
+    use std::time::Duration;
+    let sleep = |ms| tokio::time::sleep(Duration::from_millis(ms));
+    let refresh = |rt: String| async move { t.post("/token?grant_type=refresh_token", json!({"refresh_token": rt})).await };
+
+    let (s, set) = t.admin(M::GET, "/admin/settings", None).await;
+    assert_eq!(s, 200, "{set}");
+    assert_eq!(set["settings"]["session_ttl_s"]["value"], 0, "sessions never expire by default");
+    assert_eq!(set["settings"]["inactivity_ttl_s"]["value"], 0);
+    assert_eq!(set["settings"]["access_ttl_s"]["value"], 3600);
+    let (s, _) = t.admin(M::PATCH, "/admin/settings", Some(json!({"session_ttl_s": "soon"}))).await;
+    assert_eq!(s, 400);
+
+    let (s, up) = t.post("/signup", json!({"email": "sam@example.com", "password": "correct horse"})).await;
+    assert_eq!(s, 201, "{up}");
+    assert_eq!(up["expires_in"], 3600);
+    let mut rt = up["refresh_token"].as_str().unwrap().to_string();
+    // a never-expiring session refreshes as often as the app likes
+    for _ in 0..3 {
+        let (s, r) = refresh(rt).await;
+        assert_eq!(s, 200, "{r}");
+        rt = r["refresh_token"].as_str().unwrap().to_string();
+    }
+
+    // ---- a lifetime: the session ends on time, however recently refreshed ----
+    let (s, b) = t.admin(M::PATCH, "/admin/settings", Some(json!({"session_ttl_s": 3}))).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["settings"]["session_ttl_s"]["value"], 3);
+    let (s, a) = t.password("sam@example.com", "correct horse").await;
+    assert_eq!(s, 200, "{a}");
+    assert!(a["expires_in"].as_i64().unwrap() <= 3, "the access token ends with the session: {a}");
+    let (s, a2) = refresh(a["refresh_token"].as_str().unwrap().to_string()).await;
+    assert_eq!(s, 200, "within its lifetime: {a2}");
+    let (s, kept) = t.password("sam@example.com", "correct horse").await;
+    assert_eq!(s, 200);
+    sleep(3200).await;
+    let (s, b) = refresh(a2["refresh_token"].as_str().unwrap().to_string()).await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("session_expired")), "{b}");
+    let (s, _) = refresh(rt.clone()).await;
+    assert_eq!(s, 400, "older sessions are held to the lifetime in force too");
+
+    // ---- back to never: an open session older than the old lifetime refreshes again ----
+    let (s, b) = t.admin(M::PATCH, "/admin/settings", Some(json!({"session_ttl_s": "never"}))).await;
+    assert_eq!((s, &b["settings"]["session_ttl_s"]["value"]), (200, &json!(0)), "{b}");
+    let (s, r) = refresh(kept["refresh_token"].as_str().unwrap().to_string()).await;
+    assert_eq!(s, 200, "never: the refresh token works until sign-out: {r}");
+    assert_eq!(r["expires_in"], 3600);
+    let (s, _) = t.call(M::POST, "/logout", Some(&t.anon), Some(r["access_token"].as_str().unwrap()), None).await;
+    assert_eq!(s, 204);
+    let (s, _) = refresh(r["refresh_token"].as_str().unwrap().to_string()).await;
+    assert_eq!(s, 400, "until sign-out");
+
+    // ---- an inactivity timeout: refreshing keeps a session alive, sitting idle ends it ----
+    let (s, b) = t.admin(M::PATCH, "/admin/settings", Some(json!({"inactivity_ttl_s": 3}))).await;
+    assert_eq!(s, 200, "{b}");
+    let (s, i) = t.password("sam@example.com", "correct horse").await;
+    assert_eq!(s, 200);
+    let mut rt = i["refresh_token"].as_str().unwrap().to_string();
+    for _ in 0..3 {
+        sleep(1500).await;
+        let (s, r) = refresh(rt).await;
+        assert_eq!(s, 200, "used within the timeout: {r}");
+        rt = r["refresh_token"].as_str().unwrap().to_string();
+    }
+    sleep(3200).await;
+    let (s, b) = refresh(rt).await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("session_expired")), "{b}");
+
+    // ---- back to the file's settings ----
+    let (s, b) = t.admin(M::PATCH, "/admin/settings", Some(json!({"session_ttl_s": null, "inactivity_ttl_s": null}))).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["settings"]["inactivity_ttl_s"]["set"], false);
+}
+
 #[tokio::test]
 async fn auth_on_postgres() {
     let Some(pg) = PgDb::make().await else { return };
     let data = temp_dir("auth-pg");
     let (r, t) = start(DbMode::Postgres, Some(pg.url.clone()), &data).await;
+    sessions(&t).await;
     flow(&t).await;
     r.stop().await;
     let _ = std::fs::remove_dir_all(data);
@@ -441,6 +520,7 @@ async fn auth_on_chronos() {
     }
     let data = temp_dir("auth-chronos");
     let (r, t) = start(DbMode::Chronos, None, &data).await;
+    sessions(&t).await;
     flow(&t).await;
     r.stop().await;
     let _ = std::fs::remove_dir_all(data);

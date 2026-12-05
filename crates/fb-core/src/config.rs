@@ -226,8 +226,15 @@ pub struct Auth {
     pub magic_links: bool,
     /// A password sign-in waits until the address is verified.
     pub require_verified: bool,
-    /// How long an access token lives, in seconds.
+    /// How long an access token (the JWT) lives, in seconds: Supabase's JWT expiry.
     pub access_ttl_s: u64,
+    /// How long a session lasts from its sign-in, in seconds, however often it is refreshed; 0 (or "never"):
+    /// sessions don't expire, and the refresh token keeps working until sign-out.
+    #[serde(deserialize_with = "ttl_or_never")]
+    pub session_ttl_s: u64,
+    /// A session not refreshed for this long, in seconds, ends; 0 (or "never"): no inactivity timeout.
+    #[serde(deserialize_with = "ttl_or_never")]
+    pub inactivity_ttl_s: u64,
     pub email: Email,
     pub google: Provider,
     pub github: Provider,
@@ -245,6 +252,8 @@ impl Default for Auth {
             magic_links: true,
             require_verified: false,
             access_ttl_s: 3600,
+            session_ttl_s: 0,
+            inactivity_ttl_s: 0,
             email: Email::default(),
             google: Provider::default(),
             github: Provider::default(),
@@ -522,6 +531,31 @@ impl Default for File {
     }
 }
 
+/// The longest session lifetime or inactivity timeout, in seconds (ten years).
+pub const MAX_SESSION_TTL_S: u64 = 10 * 365 * 86_400;
+
+/// A session lifetime: a number of seconds, or "never" (0).
+pub fn parse_ttl(v: &str) -> Option<u64> {
+    let v = v.trim();
+    if v.eq_ignore_ascii_case("never") {
+        return Some(0);
+    }
+    v.parse().ok()
+}
+
+fn ttl_or_never<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum T {
+        N(u64),
+        S(String),
+    }
+    match T::deserialize(d)? {
+        T::N(n) => Ok(n),
+        T::S(s) => parse_ttl(&s).ok_or_else(|| serde::de::Error::custom(format!("{s:?}: a number of seconds, or \"never\""))),
+    }
+}
+
 fn flag(k: &str, v: &str) -> Result<bool, ConfigError> {
     match v.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
@@ -628,6 +662,8 @@ const VARS: &[(&str, &[&str])] = &[
     ("auth.magic_links", &["FORKBASE_MAGIC_LINKS"]),
     ("auth.require_verified", &["FORKBASE_REQUIRE_VERIFIED"]),
     ("auth.access_ttl_s", &["FORKBASE_ACCESS_TTL_S"]),
+    ("auth.session_ttl_s", &["FORKBASE_SESSION_TTL_S"]),
+    ("auth.inactivity_ttl_s", &["FORKBASE_INACTIVITY_TTL_S"]),
     ("auth.email.mode", &["FORKBASE_MAIL"]),
     ("auth.email.from", &["FORKBASE_MAIL_FROM"]),
     ("auth.email.file", &["FORKBASE_MAIL_FILE"]),
@@ -791,6 +827,14 @@ impl Config {
                 "FORKBASE_ACCESS_TTL_S" => {
                     f.auth.access_ttl_s =
                         v.parse().map_err(|_| ConfigError::Invalid(format!("FORKBASE_ACCESS_TTL_S {v:?}")))?
+                }
+                "FORKBASE_SESSION_TTL_S" => {
+                    f.auth.session_ttl_s = parse_ttl(&v)
+                        .ok_or_else(|| ConfigError::Invalid(format!("FORKBASE_SESSION_TTL_S {v:?}: seconds, or never")))?
+                }
+                "FORKBASE_INACTIVITY_TTL_S" => {
+                    f.auth.inactivity_ttl_s = parse_ttl(&v)
+                        .ok_or_else(|| ConfigError::Invalid(format!("FORKBASE_INACTIVITY_TTL_S {v:?}: seconds, or never")))?
                 }
                 "FORKBASE_MAIL" => f.auth.email.mode = v.parse()?,
                 "FORKBASE_MAIL_FROM" => f.auth.email.from = v,
@@ -1061,6 +1105,11 @@ impl Config {
         if a.access_ttl_s < 60 || a.access_ttl_s > 7 * 86_400 {
             return Err(ConfigError::Invalid("auth.access_ttl_s must be between 60 and 604800 seconds".into()));
         }
+        for (name, v) in [("auth.session_ttl_s", a.session_ttl_s), ("auth.inactivity_ttl_s", a.inactivity_ttl_s)] {
+            if v > MAX_SESSION_TTL_S {
+                return Err(ConfigError::Invalid(format!("{name} must be at most {MAX_SESSION_TTL_S} seconds (0: never)")));
+            }
+        }
         match a.email.mode {
             MailMode::Smtp if a.email.smtp_host.trim().is_empty() => {
                 return Err(ConfigError::Invalid("auth.email.mode smtp needs auth.email.smtp_host".into()));
@@ -1092,7 +1141,9 @@ impl Config {
              [chronos]\n# bin = \"/usr/local/bin/chronos\"\npg_listen = \"127.0.0.1:54329\"\n\n\
              [auth]\n# external_url = \"https://api.example.com\"\n# site_url = \"http://localhost:3000\"\n\
              redirect_urls = []\norigins = []\nsignups = true\npasswords = true\nmagic_links = true\n\
-             require_verified = false\naccess_ttl_s = 3600\n\n[auth.email]\nmode = \"log\"   # smtp, file or off\n\
+             require_verified = false\naccess_ttl_s = 3600\n\
+             session_ttl_s = 0      # 0: sessions never expire; the refresh token works until sign-out\n\
+             inactivity_ttl_s = 0   # 0: no inactivity timeout\n\n[auth.email]\nmode = \"log\"   # smtp, file or off\n\
              # from = \"My App <noreply@example.com>\"\n# smtp_host = \"smtp.example.com\"\n# smtp_port = 587\n\
              # smtp_user = \"apikey\"\n# smtp_password: set FORKBASE_SMTP_PASSWORD\n\n\
              # [auth.google]\n# client_id = \"...\"   # client_secret: FORKBASE_GOOGLE_CLIENT_SECRET\n\
@@ -1253,6 +1304,21 @@ mod tests {
         assert!(e.to_string().contains("smtp_host"));
         let e = parse(None, &[pg, ("FORKBASE_SITE_URL", "localhost:3000")]).unwrap_err();
         assert!(e.to_string().contains("auth.site_url"));
+    }
+
+    #[test]
+    fn session_lifetimes() {
+        let pg = ("FORKBASE_DATABASE_URL", "postgres://u@h/db");
+        let c = parse(None, &[pg]).unwrap();
+        assert_eq!((c.auth.session_ttl_s, c.auth.inactivity_ttl_s), (0, 0), "sessions never expire by default");
+        let c = parse(Some("[auth]\nsession_ttl_s = \"never\"\ninactivity_ttl_s = 604800\n"), &[pg]).unwrap();
+        assert_eq!((c.auth.session_ttl_s, c.auth.inactivity_ttl_s), (0, 604_800));
+        let c = parse(None, &[pg, ("FORKBASE_SESSION_TTL_S", "86400"), ("FORKBASE_INACTIVITY_TTL_S", "Never")]).unwrap();
+        assert_eq!((c.auth.session_ttl_s, c.auth.inactivity_ttl_s), (86_400, 0));
+        assert!(parse(Some("[auth]\nsession_ttl_s = \"soon\"\n"), &[pg]).is_err());
+        assert!(parse(None, &[pg, ("FORKBASE_SESSION_TTL_S", "-1")]).is_err());
+        let e = parse(None, &[pg, ("FORKBASE_INACTIVITY_TTL_S", "999999999999")]).unwrap_err();
+        assert!(e.to_string().contains("auth.inactivity_ttl_s"), "{e}");
     }
 
     #[test]

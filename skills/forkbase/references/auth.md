@@ -18,6 +18,21 @@ EdDSA. Check them offline against `GET /auth/v1/.well-known/jwks.json`. They liv
 
 Refresh tokens rotate on every use. A spent refresh token presented again ends its whole session: someone copied it.
 
+### Session lifetime
+
+Each sign-in is a session. How long one lasts is up to you (Supabase's defaults):
+
+| Setting | Default | |
+|---|---|---|
+| `auth.access_ttl_s` | `3600` | how long an access token (the JWT) lives, 60 seconds to 7 days. The app refreshes it before then. |
+| `auth.session_ttl_s` | `0` (never) | how long a session lasts from sign-in, however often it is refreshed. `0` or `"never"`: the session never expires, and its refresh token keeps working until the person signs out. |
+| `auth.inactivity_ttl_s` | `0` (never) | a session whose app hasn't refreshed it for this long ends. `0` or `"never"`: no timeout. Keep it longer than `access_ttl_s`, since an app refreshes about once per access token. |
+
+With a lifetime set, a session's access tokens never outlive it (`expires_in` is cut short near the end). An ended
+session's refresh answers `400 {"error": "session_expired"}`: sign in again. The settings apply to sessions already
+open, from their next refresh. Change them in `forkbase.toml` or in the dashboard (**Authentication, Settings, Sign-in
+methods, Sessions**), at once and without a restart.
+
 The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `email`, `aal`, `session_id`,
 `app_metadata`, `user_metadata`. In SQL, `auth.uid()` (text), `auth.role()` and `auth.jwt()` read them.
 
@@ -83,7 +98,9 @@ signups = true
 passwords = true
 magic_links = true
 require_verified = false                 # true: a password sign-in waits for a verified address
-access_ttl_s = 3600
+access_ttl_s = 3600                      # the access token (JWT), in seconds
+session_ttl_s = 0                        # 0 or "never": sessions last until sign-out
+inactivity_ttl_s = 0                     # 0 or "never": no inactivity timeout
 ```
 
 ### Email

@@ -27,6 +27,12 @@
   is refused (`--dry-run` tries them and rolls back; `-- forkbase:no-transaction` for `create index concurrently`).
   `forkbase gen types` writes the served schemas as a supabase-js `Database` type. Over HTTP:
   `/platform/v1/migrations` and `/platform/v1/types`.
+- Session lifetime: `auth.session_ttl_s` (how long a session lasts from sign-in) and `auth.inactivity_ttl_s` (how
+  long it may go unrefreshed), both `0` or `"never"` by default, as in Supabase: a session now lasts until sign-out
+  instead of ending after 30 days without a refresh. Both, and the access token lifetime (`auth.access_ttl_s`, the
+  JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
+  settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
+  `session_expired`.
 
 ## 0.5.0 (2026-12-05)
 

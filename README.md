@@ -81,6 +81,8 @@ agents still work in worlds and merge.
 | `FORKBASE_REDIRECT_URLS`, `FORKBASE_ORIGINS` | `auth.redirect_urls`, `auth.origins` (comma-separated) |
 | `FORKBASE_SIGNUPS`, `FORKBASE_PASSWORDS`, `FORKBASE_MAGIC_LINKS`, `FORKBASE_REQUIRE_VERIFIED` | `auth.*` switches |
 | `FORKBASE_ACCESS_TTL_S` | `auth.access_ttl_s` (default 3600) |
+| `FORKBASE_SESSION_TTL_S` | `auth.session_ttl_s` (default 0: sessions last until sign-out) |
+| `FORKBASE_INACTIVITY_TTL_S` | `auth.inactivity_ttl_s` (default 0: no inactivity timeout) |
 | `FORKBASE_MAIL` | `auth.email.mode`: `log` (default), `smtp`, `file`, `off` |
 | `FORKBASE_MAIL_FROM`, `FORKBASE_SMTP_HOST`, `FORKBASE_SMTP_PORT`, `FORKBASE_SMTP_USER`, `FORKBASE_SMTP_PASSWORD`, `FORKBASE_SMTP_TLS` | `auth.email.*` |
 | `FORKBASE_GOOGLE_CLIENT_ID`, `FORKBASE_GOOGLE_CLIENT_SECRET`, `FORKBASE_GITHUB_CLIENT_ID`, `FORKBASE_GITHUB_CLIENT_SECRET` | `auth.google`, `auth.github` |
