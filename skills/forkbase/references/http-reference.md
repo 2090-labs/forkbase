@@ -211,6 +211,11 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | GET | `/audit?limit=&before=&actor=` | S, T |
 | GET | `/migrations`, `/types?lang=typescript&schemas=` ([migrations](migrations.md)) | S, T |
 | POST | `/migrations` | S, T admin |
+| GET | `/vault/secrets`, `/vault/secrets/{id}` ([vault](vault.md); never a value) | S, T |
+| POST | `/vault/secrets` | S, T admin |
+| PATCH, DELETE | `/vault/secrets/{id}` | S, T admin |
+| POST | `/vault/secrets/{id}/reveal` (audited) | S, T admin |
+| GET | `/advisors?type=security\|performance`, `/advisors/security`, `/advisors/performance` ([advisors](advisors.md)) | S, T |
 
 T is a [team member's key](dashboard.md#team) (`fbtm_`): viewers read, operators also decide runs and jobs, admins do
 everything S does.

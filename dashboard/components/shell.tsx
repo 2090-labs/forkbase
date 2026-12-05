@@ -258,7 +258,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 }
 
 // ---- frame ----
-type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "api" | "settings";
+type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "advisors" | "api" | "settings";
 type NavItem = { s: Section; href: string; icon: string; label: string };
 const NAV: { label?: string; items: NavItem[] }[] = [
   { items: [{ s: "home", href: "/", icon: "home", label: "Overview" }] },
@@ -284,6 +284,7 @@ const NAV: { label?: string; items: NavItem[] }[] = [
     items: [
       { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
       { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
+      { s: "advisors", href: "/advisors/", icon: "shield", label: "Advisors" },
       { s: "api", href: "/api/", icon: "code", label: "API docs" },
     ],
   },
@@ -327,6 +328,9 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
     localStorage.setItem("fb.side", next ? "pinned" : "auto");
   };
   const held = project.counts.held ?? 0;
+  // the security advisor's errors and warnings, as Supabase's sidebar shows them
+  const advisors = useApi<{ counts: { error: number; warn: number } }>("/platform/v1/advisors?type=security", 120000);
+  const issues = advisors.data ? advisors.data.counts.error + advisors.data.counts.warn : 0;
   return (
     <div className={`app ${pinned ? "" : "rail"} ${collapsed ? "collapsed" : ""} ${peek && !pinned ? "peek" : ""} ${nav ? "nav-open" : ""}`}>
       <nav
@@ -352,7 +356,7 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
           <div className="side-group" key={i}>
             {g.label && <h6>{g.label}</h6>}
             {g.items.map((r) => (
-              <SideLink key={r.s} r={r} on={r.s === section} count={r.s === "agents" ? held : 0} collapsed={collapsed} />
+              <SideLink key={r.s} r={r} on={r.s === section} count={r.s === "agents" ? held : r.s === "advisors" ? issues : 0} collapsed={collapsed} />
             ))}
           </div>
         ))}
@@ -385,7 +389,7 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
 
 function SideLink({ r, on, count, collapsed }: { r: NavItem; on: boolean; count: number; collapsed: boolean }) {
   const link = (
-    <Link className="nav" href={r.href} aria-label={count ? `${r.label}, ${count} waiting` : r.label} aria-current={on ? "page" : undefined}>
+    <Link className="nav" href={r.href} aria-label={count ? `${r.label}, ${count} ${r.s === "advisors" ? "to fix" : "waiting"}` : r.label} aria-current={on ? "page" : undefined}>
       <Icon name={r.icon} />
       <span className="tx">{r.label}</span>
       {count > 0 && <span className="count">{count}</span>}

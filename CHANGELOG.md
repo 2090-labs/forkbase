@@ -33,6 +33,17 @@
   JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
   settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
   `session_expired`.
+- Vault, as in Supabase: secrets kept encrypted in the database (`vault.secrets`), read in SQL from
+  `vault.decrypted_secrets` by the service role or a role you grant it, and made or changed with
+  `vault.create_secret(...)` and `vault.update_secret(...)`. It needs no extension and works the same in both modes; the
+  key is made when Forkbase first starts. Over HTTP at `/platform/v1/vault/secrets` (values never listed; revealing one
+  is for admins and goes in the audit log), and on the dashboard's Database, Vault page. See docs/vault.md for what it
+  protects against and what it does not.
+- Advisors, like Supabase's database linter: `GET /platform/v1/advisors?type=security|performance` finds tables open
+  to the API without row-level security, policies that let anon write anything, security definer views and functions,
+  mutable search paths, keys written into functions, unindexed foreign keys, unused and duplicate indexes, tables
+  without a primary key, policies calling `auth.uid()` per row and overlapping permissive policies, each with SQL that
+  fixes it. The dashboard has an Advisors page, with the security advisor's count in the sidebar.
 
 ## 0.5.0 (2026-12-05)
 

@@ -105,6 +105,8 @@ fn admin_only(path: &str) -> bool {
     path.starts_with(&format!("{PREFIX}/members"))
         || path == format!("{PREFIX}/sql")
         || path == format!("{PREFIX}/backups/dump")
+        // a vault secret's value
+        || path.starts_with(&format!("{PREFIX}/vault/")) && path.ends_with("/reveal")
         || path.starts_with("/auth/v1/admin/keys")
         || path.starts_with("/mcp")
         || path.starts_with("/gateway/v1/connections")
@@ -177,6 +179,7 @@ fn audited(path: &str) -> bool {
         || path.starts_with(&format!("{PREFIX}/projects"))
         || path.starts_with(&format!("{PREFIX}/backups"))
         || path.starts_with(&format!("{PREFIX}/migrations"))
+        || path.starts_with(&format!("{PREFIX}/vault/"))
         || path.starts_with("/vectors/v1/collections") && path.matches('/').count() <= 4
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
         || path.starts_with("/agents/v1/approvals/")
@@ -193,6 +196,7 @@ fn target_of(path: &str) -> Option<String> {
         "/jobs/v1/jobs/",
         "/agents/v1/policies/",
         &format!("{PREFIX}/members/"),
+        &format!("{PREFIX}/vault/secrets/"),
         "/rest/v1/",
         "/gateway/v1/connections/",
         "/gateway/v1/actions/",

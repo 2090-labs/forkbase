@@ -29,4 +29,5 @@ mod storage;
 mod studio;
 mod tools;
 mod trials;
+mod vault_advisors;
 mod vectors;

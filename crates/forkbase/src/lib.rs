@@ -9,6 +9,7 @@
 //!
 //! `Running::stop` takes it down in the other order.
 
+pub mod advisors;
 pub mod eval_runs;
 pub mod evals;
 pub mod http;
@@ -20,6 +21,7 @@ pub mod studio;
 pub mod team;
 pub mod ops;
 pub mod migrations;
+pub mod vault;
 pub mod vectors;
 
 use fb_auth::{ApiKeys, Auth};
@@ -228,6 +230,7 @@ async fn bring_up(
     fb_core::write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     let rest = fb_rest::Rest::new(db.clone(), auth.clone(), cfg.rest.clone());
     rest.prepare().await.map_err(|e| format!("the REST API: {e}"))?;
+    vault::prepare(&db).await.map_err(|e| format!("the vault: {e}"))?;
     let realtime = fb_realtime::Realtime::new(rest.clone(), cfg.realtime.clone());
     let listening = realtime.start().await.map_err(|e| format!("realtime: {e}"))?;
     let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone())

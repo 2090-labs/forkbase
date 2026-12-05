@@ -122,6 +122,7 @@ export function DatabaseMenu() {
       </MenuSec>
       <MenuSec label="Operations">
         <MenuLink href="/database/vectors/">Vectors</MenuLink>
+        <MenuLink href="/database/vault/">Vault</MenuLink>
         <MenuLink href="/database/backups/">Backups</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
         <MenuLink href="/realtime/" on={false}>Realtime</MenuLink>
