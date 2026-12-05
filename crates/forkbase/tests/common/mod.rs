@@ -96,6 +96,10 @@ pub fn config(mode: DbMode, data: PathBuf, url: Option<String>) -> Config {
 
 /// `config` with a `forkbase.toml` text and more variables.
 pub fn config_with(mode: DbMode, data: PathBuf, url: Option<String>, toml: Option<&str>, extra: &[(&str, &str)]) -> Config {
+    // the servers' logs on stderr, for a test that fails: FORKBASE_TEST_LOG="warn,fb_agents=debug"
+    if let Ok(f) = std::env::var("FORKBASE_TEST_LOG") {
+        let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::new(f)).with_writer(std::io::stderr).try_init();
+    }
     let mut env = vec![
         ("FORKBASE_DATA".to_string(), data.display().to_string()),
         ("FORKBASE_LISTEN".to_string(), "127.0.0.1:0".to_string()),
