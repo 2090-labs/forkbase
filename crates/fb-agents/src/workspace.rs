@@ -12,6 +12,8 @@ use axum::http::StatusCode;
 use fb_engine::{Engine, Spec, Supervisor};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub struct Workspace {
     spec: Spec,
@@ -23,6 +25,27 @@ struct Attached {
     sup: Supervisor,
     tables: Vec<String>,
     epoch: String,
+    /// Runs being made on this attach whose rows aren't in `agents.runs` yet: busy as an open run is.
+    creating: Arc<AtomicUsize>,
+}
+
+/// A run being made on an attach: while it is held, that attach isn't replaced (its folder, and the run's world in
+/// it, stays). Held from `ensure_for_run` until the run's row is written.
+pub struct Creating {
+    epoch: String,
+    count: Arc<AtomicUsize>,
+}
+
+impl Creating {
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+}
+
+impl Drop for Creating {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Workspace {
@@ -59,7 +82,7 @@ impl Workspace {
             if !epoch.is_empty() && self.folder(&epoch).is_dir() {
                 let mut st = self.state.lock().await;
                 let sup = self.serve(&epoch).await.map_err(Fail::internal)?;
-                *st = Some(Attached { sup, tables, epoch: epoch.clone() });
+                *st = Some(Attached { sup, tables, epoch: epoch.clone(), creating: Default::default() });
                 drop(st);
                 agents.sync_policies().await.map_err(Fail::internal)?;
             }
@@ -70,11 +93,26 @@ impl Workspace {
     /// The engine attached to the app's tables as they are now, attaching again if they changed and no run of the
     /// attach in use is open or held. Returns the epoch.
     pub async fn ensure(&self, agents: &Agents) -> Res<String> {
+        Ok(self.ensure_for_run(agents).await?.epoch().to_string())
+    }
+
+    /// `ensure`, for a run about to be made: the attach it gives isn't replaced while the `Creating` is held, though
+    /// the run has no row yet to count as busy.
+    pub async fn ensure_for_run(&self, agents: &Agents) -> Res<Creating> {
         let tables = keyed_tables(agents).await?;
         let mut st = self.state.lock().await;
+        let lease = |a: &Attached| {
+            a.creating.fetch_add(1, Ordering::SeqCst);
+            Creating { epoch: a.epoch.clone(), count: a.creating.clone() }
+        };
         if let Some(a) = st.as_ref() {
             if a.tables == tables {
-                return Ok(a.epoch.clone());
+                return Ok(lease(a));
+            }
+            let creating = a.creating.load(Ordering::SeqCst);
+            if creating > 0 {
+                tracing::info!(creating, "agents: the app's tables changed; attaching again once the runs being made are made");
+                return Ok(lease(a));
             }
             let c = agents.db().conn().await?;
             let busy: i64 = c
@@ -83,7 +121,7 @@ impl Workspace {
                 .get(0);
             if busy > 0 {
                 tracing::info!(busy, "agents: the app's tables changed; attaching again once its runs end");
-                return Ok(a.epoch.clone());
+                return Ok(lease(a));
             }
         }
         if tables.is_empty() {
@@ -112,10 +150,12 @@ impl Workspace {
             let _ = std::fs::remove_dir_all(self.folder(&a.epoch));
         }
         tracing::info!(?tables, %epoch, "agents: the engine is attached to the app's Postgres");
-        *st = Some(Attached { sup, tables, epoch: epoch.clone() });
+        let a = Attached { sup, tables, epoch, creating: Default::default() };
+        let out = lease(&a);
+        *st = Some(a);
         drop(st);
         agents.sync_policies().await.map_err(Fail::internal)?;
-        Ok(epoch)
+        Ok(out)
     }
 
     async fn serve(&self, epoch: &str) -> Result<Supervisor, String> {

@@ -27,6 +27,7 @@ mod ops;
 mod ops_more;
 mod observe;
 mod projects;
+mod races;
 mod realtime_private;
 mod rest;
 mod rest_embeds;

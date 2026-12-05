@@ -179,29 +179,40 @@ impl Storage {
     /// Writes the row for `bucket/name` pointing at `version` (whose bytes are already in the backend) as `who`.
     /// On failure the new bytes are removed; on success the bytes it replaced are, if nothing else uses them.
     pub(crate) async fn record(&self, who: &Caller, bucket: &str, name: &str, f: &Facts, version: &str, mode: Mode, owner: &str) -> Res<String> {
-        let old = if mode == Mode::New {
-            None
-        } else {
-            self.admin_rows("select version from storage.objects where bucket_id = $1::text and name = $2::text", &[bucket.into(), name.into()])
-                .await?
-                .first()
-                .and_then(|r| r["version"].as_str().map(String::from))
-        };
+        // an upsert that found no file, then met one another request had just made, replaced a version it never read:
+        // it is rolled back and tried again (now reading that version under the lock)
+        for _ in 0..5 {
+            match self.record_once(who, bucket, name, f, version, mode, owner).await {
+                Ok(Some(id)) => return Ok(id),
+                Ok(None) => continue,
+                Err(e) => {
+                    self.drop_if_unused(version).await;
+                    return Err(e);
+                }
+            }
+        }
+        self.drop_if_unused(version).await;
+        Err(StorageError::new(StatusCode::CONFLICT, "conflict", "the file kept changing while it was written: try again"))
+    }
+
+    /// One try of `record`: None when it must be tried again.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_once(&self, who: &Caller, bucket: &str, name: &str, f: &Facts, version: &str, mode: Mode, owner: &str) -> Res<Option<String>> {
         let at = now_ms().to_string();
         let facts = [version.to_string(), f.size.to_string(), f.mime.clone(), f.etag.clone(), f.cache.clone().unwrap_or_default(), f.user.clone().unwrap_or_default(), at];
-        let ran = if mode == Mode::Replace {
+        let new_id = fb_core::id("obj_");
+        let (sql, params) = if mode == Mode::Replace {
             let mut params = vec![bucket.to_string(), name.to_string()];
             params.extend(facts);
-            self.rows(
-                who,
+            (
                 "update storage.objects set version = $3::text, size = cast($4::text as bigint), mime_type = $5::text, \
                  etag = $6::text, cache_control = nullif($7::text, ''), user_metadata = nullif($8::text, ''), \
-                 updated_at = cast($9::text as bigint) where bucket_id = $1::text and name = $2::text returning id",
-                &params,
+                 updated_at = cast($9::text as bigint) where bucket_id = $1::text and name = $2::text returning id"
+                    .to_string(),
+                params,
             )
-            .await
         } else {
-            let mut params = vec![fb_core::id("obj_"), bucket.to_string(), name.to_string(), owner.to_string()];
+            let mut params = vec![new_id.clone(), bucket.to_string(), name.to_string(), owner.to_string()];
             params.extend(facts);
             let on = if mode == Mode::Upsert {
                 " on conflict (bucket_id, name) do update set version = excluded.version, size = excluded.size, \
@@ -210,33 +221,30 @@ impl Storage {
             } else {
                 ""
             };
-            self.rows(
-                who,
-                &format!(
+            (
+                format!(
                     "insert into storage.objects (id, bucket_id, name, owner, version, size, mime_type, etag, cache_control, \
                      user_metadata, created_at, updated_at) values ($1::text, $2::text, $3::text, nullif($4::text, ''), \
                      $5::text, cast($6::text as bigint), $7::text, $8::text, nullif($9::text, ''), nullif($10::text, ''), \
                      cast($11::text as bigint), cast($11::text as bigint)){on} returning id"
                 ),
-                &params,
+                params,
             )
-            .await
         };
-        let id = match ran {
-            Ok(rows) => rows.first().and_then(|r| r["id"].as_str().map(String::from)),
-            Err(e) => {
-                self.drop_if_unused(version).await;
-                return Err(e);
-            }
+        let keep = |old: &Option<String>, rows: &[Value]| {
+            let id = rows.first().and_then(|r| r["id"].as_str());
+            !(mode == Mode::Upsert && old.is_none() && id.is_some_and(|id| id != new_id))
         };
-        let Some(id) = id else {
-            self.drop_if_unused(version).await;
+        let Some((old, rows)) = self.write_replacing(who, bucket, name, &sql, &params, keep).await? else {
+            return Ok(None);
+        };
+        let Some(id) = rows.first().and_then(|r| r["id"].as_str().map(String::from)) else {
             return Err(StorageError::not_found("Object"));
         };
         if let Some(old) = old.filter(|o| o != version) {
             self.drop_if_unused(&old).await;
         }
-        Ok(id)
+        Ok(Some(id))
     }
 
     /// Stores an upload's bytes as a new version and writes its row.

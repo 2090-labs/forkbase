@@ -57,12 +57,40 @@ impl Secrets {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let s = Secrets::fresh();
                 let text = serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?;
-                crate::write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok(s)
+                match create_private(&path, &text) {
+                    Ok(()) => Ok(s),
+                    // another first start made it meanwhile: theirs is the one, as theirs may already be in use
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Secrets::load_or_create(data),
+                    Err(e) => Err(format!("{}: {e}", path.display())),
+                }
             }
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
+}
+
+/// Writes `bytes` to a new file at `path` (mode 600 on Unix), failing with `AlreadyExists` if one is there: written
+/// whole in a temporary file first, then linked in place (a link never replaces), so a reader never sees half of it.
+fn create_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"), crate::id("tmp")));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let result = (|| {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::hard_link(&tmp, path)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
 #[cfg(test)]
@@ -84,6 +112,41 @@ mod tests {
             std::fs::set_permissions(Secrets::path(&dir), std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(Secrets::load_or_create(&dir).is_err(), "a damaged file is an error, not replaced");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn first_starts_at_once_agree() {
+        // many first starts on one empty folder at once: one writes, the rest read what it wrote
+        for _ in 0..20 {
+            let dir = std::env::temp_dir().join(crate::id("fb-secrets-"));
+            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    let (dir, start) = (dir.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        Secrets::load_or_create(&dir).unwrap()
+                    })
+                })
+                .collect();
+            let all: Vec<Secrets> = all.into_iter().map(|h| h.join().unwrap()).collect();
+            assert!(all.windows(2).all(|w| w[0] == w[1]), "every start has the same secrets");
+            assert_eq!(Secrets::load_or_create(&dir).unwrap(), all[0], "the ones kept");
+            let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+            assert_eq!(names, [std::ffi::OsString::from("secrets.json")], "no temporary file left");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_secrets_file_there_is_never_replaced() {
+        let dir = std::env::temp_dir().join(crate::id("fb-secrets-"));
+        std::fs::create_dir_all(&dir).unwrap();
+        create_private(&Secrets::path(&dir), b"first").unwrap();
+        let e = create_private(&Secrets::path(&dir), b"second").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(Secrets::path(&dir)).unwrap(), b"first");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

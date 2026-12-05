@@ -115,6 +115,12 @@
   agents' open and held runs, and a Version graph page: main, dev branches, agent runs (merged, held, open, rejected,
   undone, discarded), migrations and backups on one time axis, with zoom and pan, filters, keyboard steps and a side
   panel to review, approve, reject or undo a run, or switch to a branch.
+- Data safety under races and crashes: a schedule's occurrence is moved on and its job queued in one transaction, so a
+  server stopping between them no longer loses it; two replacements (or upserts) of one file at once take turns on
+  the row's lock and remove the version each really replaced, leaving no bytes behind; in Postgres mode a re-attach
+  waits for runs still being made, so their worlds aren't deleted; expiry ends a run only in the status and at the
+  time it was selected with; two first starts on one database share one instance row (a unique key, migration 32,
+  which keeps the first row where a database already has two), and on one data folder share one `secrets.json`.
 
 ## 0.7.0 (2026-12-05)
 
