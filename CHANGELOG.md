@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-05)
 
 - Functions over REST: `GET`/`POST /rest/v1/rpc/<function>` calls a function of a served schema by its argument names,
   as PostgREST does, so `supabase.rpc()` works. Rows come back filtered, ordered and paged like a table's; one value as
