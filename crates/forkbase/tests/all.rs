@@ -22,6 +22,7 @@ mod migrations;
 mod ops;
 mod observe;
 mod projects;
+mod realtime_private;
 mod rest;
 mod rpc;
 mod slack;

@@ -99,6 +99,8 @@ A provider is on when it has both an id and a secret.
 | Key | Variable | Default | |
 |---|---|---|---|
 | `tables` | `FORKBASE_REALTIME_TABLES` (commas) | `[]` | tables whose changes are sent: `schema.table` or `table` |
+| `private_only` | `FORKBASE_REALTIME_PRIVATE_ONLY` | `false` | only private channels may be joined (the dashboard's choice, if set, wins) |
+| `presence_limit` | `FORKBASE_REALTIME_PRESENCE_LIMIT` | `1000` | most clients tracked in one channel's presence (1 to 100000) |
 
 ## `[storage]`
 

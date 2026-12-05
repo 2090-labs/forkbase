@@ -34,6 +34,20 @@
   settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
   `session_expired`.
 
+- Realtime presence: supabase-js's `channel.track()` / `untrack()` and its `presence` events work. A channel's
+  state comes after joining (`presence_state`) and every change after that (`presence_diff`), keyed by
+  `config.presence.key`; an entry ends when its client untracks, leaves, or its socket closes or goes silent. One
+  channel tracks at most `realtime.presence_limit` clients (1000), each state up to 16 KB.
+- Private realtime channels (`supabase.channel(name, { config: { private: true } })`): joining takes a person's
+  access token, and row-level security policies on `realtime.messages`, as in Supabase, decide who may join and
+  receive (select) and who may send broadcasts and track presence (insert), with `realtime.topic()` naming the
+  channel. Broadcast from the database with `realtime.send(payload, event, topic, private)` (or an insert into
+  `realtime.messages`), and over HTTP with `POST /realtime/v1/api/broadcast`, which honours private channels.
+- A setting to allow only private channels: `realtime.private_only` in `forkbase.toml`
+  (`FORKBASE_REALTIME_PRIVATE_ONLY`), or the toggle on the dashboard's Realtime page (Access), which also lists the
+  realtime policies and opens them in the policy editor. Channels there show whether they are private and who is
+  present.
+
 ## 0.5.0 (2026-12-05)
 
 - Tool gateway: agents call the tools of other MCP servers (connections of kind `mcp`) through Forkbase. Each tool
