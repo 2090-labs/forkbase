@@ -334,6 +334,37 @@ async fn flow(mode: DbMode) {
     assert_eq!(s, 200);
     let kinds: Vec<&str> = ev["events"].as_array().unwrap().iter().filter_map(|e| e["type"].as_str()).collect();
     assert_eq!(kinds, ["run.created", "run.held", "run.merged", "run.undone"]);
+
+    // events made in one millisecond: paged by (created_at, id), none skipped or repeated
+    let c = db.conn().await.unwrap();
+    for i in 0..5 {
+        c.execute(
+            "insert into agents.events (id, type, run_id, payload, created_at) values ($1, 'test.tie', 'run_tie', '{}', 1000)",
+            &[&format!("evt_tie_{i}")],
+        )
+        .await
+        .unwrap();
+    }
+    let (mut seen, mut after) = (vec![], String::new());
+    for _ in 0..10 {
+        let (s, ev) = t.svc(M::GET, &format!("/events?run=run_tie&limit=2&after={after}"), None).await;
+        assert_eq!(s, 200, "{ev}");
+        let page = ev["events"].as_array().unwrap().clone();
+        if page.is_empty() {
+            assert_eq!(ev["next"].as_str(), Some(after.as_str()), "an empty page keeps the cursor: {ev}");
+            break;
+        }
+        seen.extend(page.iter().map(|e| e["id"].as_str().unwrap().to_string()));
+        after = ev["next"].as_str().unwrap().to_string();
+    }
+    assert_eq!(seen, (0..5).map(|i| format!("evt_tie_{i}")).collect::<Vec<_>>());
+    // a bare time, as older clients send: after that whole millisecond
+    let (_, ev) = t.svc(M::GET, "/events?run=run_tie&after=999", None).await;
+    assert_eq!(ev["events"].as_array().unwrap().len(), 5, "{ev}");
+    let (_, ev) = t.svc(M::GET, "/events?run=run_tie&after=1000", None).await;
+    assert_eq!(ev["events"].as_array().unwrap().len(), 0, "{ev}");
+    let (s, _) = t.svc(M::GET, "/events?after=soon", None).await;
+    assert_eq!(s, 400);
     r.stop().await;
     let _ = std::fs::remove_dir_all(data);
 }

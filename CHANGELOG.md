@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- API fixes: `GET /agents/v1/events` pages by `(created_at, id)`, so events made in the same millisecond are neither
+  skipped nor repeated; each page returns `next`, the cursor to pass as `after` (a bare time in ms still works). A
+  function deploy (`POST /jobs/v1/functions`) takes bodies up to 8 MB, so the 5 MB limit on its files answers with its
+  own error instead of axum's 2 MB one. MCP's `propose_run` and `propose()` in the TypeScript and Python SDKs answer
+  `conflict` only for a real conflict; a run already decided answers its status now with `code: "not_open"`, and
+  other refusals are errors. Storage listings (`POST /storage/v1/object/list/{bucket}`) group folders, order and
+  page in the database, so a prefix with more than 10,000 files lists every folder and file, in order.
+
 ## 0.8.1 (2026-12-05)
 
 - REST answers as PostgREST does in three more cases, on Postgres and on the Chronos engine: writes with

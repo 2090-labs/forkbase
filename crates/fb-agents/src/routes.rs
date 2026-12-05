@@ -417,19 +417,34 @@ async fn delete_webhook(State(a): State<Agents>, h: HeaderMap, Path(id): Path<St
     ok(json!({ "id": id, "deleted": true }))
 }
 
+/// `GET /events?after=<cursor>&limit=&run=`: events oldest first, each page with `next`, the cursor to pass as
+/// `after` for the page after it. A cursor is `<created_at>:<id>`, so events made in the same millisecond are neither
+/// skipped nor repeated; a bare `<created_at>` (what older clients send) still means "after that millisecond".
 async fn events(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
     service(&a.who(&h).await?)?;
-    let after: i64 = q.get("after").and_then(|x| x.parse().ok()).unwrap_or(0);
+    let (after, after_id) = event_cursor(q.get("after").map(String::as_str))?;
     let limit: i64 = q.get("limit").and_then(|x| x.parse().ok()).unwrap_or(100).clamp(1, 1000);
     let run = q.get("run").cloned();
     let c = a.db().conn().await?;
-    let rows = c
-        .query(
-            "select id, type, run_id, payload, created_at from agents.events where created_at > $1 \
-             and ($3::text is null or run_id = $3) order by created_at, id limit $2",
-            &[&after, &limit, &run],
-        )
-        .await?;
+    let rows = match &after_id {
+        Some(id) => {
+            c.query(
+                "select id, type, run_id, payload, created_at from agents.events \
+                 where (created_at > $1 or (created_at = $1 and id > $4)) \
+                 and ($3::text is null or run_id = $3) order by created_at, id limit $2",
+                &[&after, &limit, &run, id],
+            )
+            .await?
+        }
+        None => {
+            c.query(
+                "select id, type, run_id, payload, created_at from agents.events where created_at > $1 \
+                 and ($3::text is null or run_id = $3) order by created_at, id limit $2",
+                &[&after, &limit, &run],
+            )
+            .await?
+        }
+    };
     let list: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -438,7 +453,26 @@ async fn events(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<S
                     "data": data, "created_at": r.get::<_, i64>(4) })
         })
         .collect();
-    ok(json!({ "events": list }))
+    // the last event's cursor; with none, where this page started (poll again with it)
+    let next = match list.last() {
+        Some(e) => Some(format!("{}:{}", e["created_at"], e["id"].as_str().unwrap_or(""))),
+        None => q.get("after").cloned(),
+    };
+    ok(json!({ "events": list, "next": next }))
+}
+
+/// `after` as `(created_at, id)`: `<ms>:<id>` (the `next` of a page) or a bare `<ms>` (id None: after that whole
+/// millisecond). Missing: from the start.
+fn event_cursor(after: Option<&str>) -> Result<(i64, Option<String>), Fail> {
+    let bad = || Fail::bad("after: the `next` of the page before (<created_at>:<id>), or a time in ms");
+    match after.map(str::trim).filter(|x| !x.is_empty()) {
+        None => Ok((0, None)),
+        Some(x) => match x.split_once(':') {
+            Some((t, id)) if !id.is_empty() => Ok((t.parse().map_err(|_| bad())?, Some(id.to_string()))),
+            Some(_) => Err(bad()),
+            None => Ok((x.parse().map_err(|_| bad())?, None)),
+        },
+    }
 }
 
 /// `GET /spend?days=7`: each agent's model spend a day at a time, beside its policy's budgets.

@@ -1647,7 +1647,7 @@ create policy own_folder on storage.objects for all to authenticated
 | `GET /object/{bucket}/{path}` | download (`?download` to save it); byte ranges, `etag`, conditions (below) |
 | `GET /object/public/{bucket}/{path}` | download from a public bucket, no key |
 | `GET /object/info/{bucket}/{path}` | its size, type, owner, times |
-| `POST /object/list/{bucket}` | `{prefix, search, limit, offset, sortBy}`; folders come back with `id: null` |
+| `POST /object/list/{bucket}` | `{prefix, search, limit, offset, sortBy}`; folders come back with `id: null`, ordered and paged with the files, however many a prefix holds |
 | `POST /object/move`, `POST /object/copy` | `{bucketId, sourceKey, destinationKey, destinationBucket?}` |
 | `DELETE /object/{bucket}/{path}` | delete one |
 | `DELETE /object/{bucket}` | `{"prefixes": ["a.png", "b/c.png"]}`: delete several |
@@ -2141,7 +2141,11 @@ A held run that nobody decides within `agents.hold_ttl_s` (seven days) is discar
 
 ## Webhooks and events
 
-Everything that happens to a run is an **event**. `GET /agents/v1/events` (service key) lists them.
+Everything that happens to a run is an **event**. `GET /agents/v1/events` (service key) lists them, oldest first:
+`?run=` one run's, `?limit=` up to 1000 a page (100). Each page has `next`, a cursor (`<created_at>:<id>`): pass it as
+`?after=` for the page after it, so events made in the same millisecond are neither skipped nor repeated. An empty
+page gives back the cursor it was asked with, to poll again. A bare time in ms (`?after=1733140000000`) still works and
+means after that whole millisecond.
 
 | Event | When |
 |---|---|
@@ -2944,6 +2948,9 @@ forkbase deploy ./nightly.py --cron "0 3 * * *"
 | `disabled` | false | stop starting jobs of it |
 | `http` | off | who may call it at `/functions/v1/<name>`: `public` (any API key) or `user` (a signed-in person); [below](#called-over-http) |
 
+A deploy holds at most 200 files and 5 MB of them in all (past that, 400 with what's allowed); the request body may be
+up to 8 MB, the room 5 MB of files take escaped as JSON.
+
 `GET /functions` lists; `GET /functions/{name}` shows one (variable names, never values); `PATCH` changes settings
 without new files; `DELETE` removes it. `GET /jobs/v1/runtimes` says which runtimes this server found.
 
@@ -3706,7 +3713,7 @@ accepted as an MCP token.
 | `start_run` | `intent`, `ttl_seconds?` | a new run (a private world) |
 | `run_sql` | `run`, `sql`, `params?` | one statement in the run's world |
 | `run_changes` | `run`, `limit?` | the rows the run changed (default 200 per table) |
-| `propose_run` | `run` | `merged`, `held` (with `reasons`) or `conflict` |
+| `propose_run` | `run` | `merged`, `held` (with `reasons`) or `conflict`; a run already decided answers its status now, with `code: "not_open"` |
 | `discard_run` | `run` | throw an open run away |
 | `list_runs` | `status?`, `limit?` | this agent's runs |
 | `get_run` | `run` | one run: status, intent, policy, outcome |
@@ -3978,7 +3985,8 @@ if (outcome.status === "held") console.log("waiting for a person:", outcome.reas
 ```
 
 `withRun` proposes when the block returns and discards the run when it throws. `propose()` never throws for
-`merged`, `held` or `conflict`: read `outcome.status`.
+`merged`, `held` or `conflict`: read `outcome.status`. Proposing a run that was already decided answers the run's
+status now (`merged`, `held`, ...) with `code: "not_open"`; any other refusal throws.
 
 ### `createClient(url, key, { fetch?, headers? })`
 

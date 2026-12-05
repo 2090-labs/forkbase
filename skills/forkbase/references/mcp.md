@@ -52,7 +52,7 @@ accepted as an MCP token.
 | `start_run` | `intent`, `ttl_seconds?` | a new run (a private world) |
 | `run_sql` | `run`, `sql`, `params?` | one statement in the run's world |
 | `run_changes` | `run`, `limit?` | the rows the run changed (default 200 per table) |
-| `propose_run` | `run` | `merged`, `held` (with `reasons`) or `conflict` |
+| `propose_run` | `run` | `merged`, `held` (with `reasons`) or `conflict`; a run already decided answers its status now, with `code: "not_open"` |
 | `discard_run` | `run` | throw an open run away |
 | `list_runs` | `status?`, `limit?` | this agent's runs |
 | `get_run` | `run` | one run: status, intent, policy, outcome |

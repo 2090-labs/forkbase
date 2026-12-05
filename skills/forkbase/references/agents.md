@@ -369,7 +369,11 @@ A held run that nobody decides within `agents.hold_ttl_s` (seven days) is discar
 
 ## Webhooks and events
 
-Everything that happens to a run is an **event**. `GET /agents/v1/events` (service key) lists them.
+Everything that happens to a run is an **event**. `GET /agents/v1/events` (service key) lists them, oldest first:
+`?run=` one run's, `?limit=` up to 1000 a page (100). Each page has `next`, a cursor (`<created_at>:<id>`): pass it as
+`?after=` for the page after it, so events made in the same millisecond are neither skipped nor repeated. An empty
+page gives back the cursor it was asked with, to poll again. A bare time in ms (`?after=1733140000000`) still works and
+means after that whole millisecond.
 
 | Event | When |
 |---|---|

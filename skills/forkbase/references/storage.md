@@ -60,7 +60,7 @@ create policy own_folder on storage.objects for all to authenticated
 | `GET /object/{bucket}/{path}` | download (`?download` to save it); byte ranges, `etag`, conditions (below) |
 | `GET /object/public/{bucket}/{path}` | download from a public bucket, no key |
 | `GET /object/info/{bucket}/{path}` | its size, type, owner, times |
-| `POST /object/list/{bucket}` | `{prefix, search, limit, offset, sortBy}`; folders come back with `id: null` |
+| `POST /object/list/{bucket}` | `{prefix, search, limit, offset, sortBy}`; folders come back with `id: null`, ordered and paged with the files, however many a prefix holds |
 | `POST /object/move`, `POST /object/copy` | `{bucketId, sourceKey, destinationKey, destinationBucket?}` |
 | `DELETE /object/{bucket}/{path}` | delete one |
 | `DELETE /object/{bucket}` | `{"prefixes": ["a.png", "b/c.png"]}`: delete several |

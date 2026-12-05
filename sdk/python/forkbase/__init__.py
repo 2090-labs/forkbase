@@ -85,11 +85,18 @@ class Run:
         return self._call("GET", f"/changes?limit={int(limit)}" if limit else "/changes")
 
     def propose(self):
-        """``{"status": "merged"}``, ``{"status": "held", "reasons": [...]}`` or ``{"status": "conflict"}``."""
+        """``{"status": "merged"}``, ``{"status": "held", "reasons": [...]}`` or ``{"status": "conflict"}``.
+
+        A run already decided answers ``{"status": <its status now>, "code": "not_open"}``; any other refusal raises.
+        """
         path = f"/agents/v1/runs/{_q(self.id)}/propose"
         status, v = self._client._raw("POST", path, None, self.token)
-        if status == 409:
-            return {"status": "conflict", **(v if isinstance(v, dict) else {})}
+        d = v if isinstance(v, dict) else {}
+        if status == 409 and d.get("code") in ("conflict", "stale_reads"):
+            return {**d, "status": "conflict"}
+        if status == 409 and d.get("code") == "not_open":
+            self.status = d.get("run_status") or self.refresh().status
+            return {**d, "status": self.status}
         if status >= 400:
             raise _fail("POST", path, status, v)
         self.status = v.get("status")

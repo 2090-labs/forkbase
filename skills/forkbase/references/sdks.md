@@ -55,7 +55,8 @@ if (outcome.status === "held") console.log("waiting for a person:", outcome.reas
 ```
 
 `withRun` proposes when the block returns and discards the run when it throws. `propose()` never throws for
-`merged`, `held` or `conflict`: read `outcome.status`.
+`merged`, `held` or `conflict`: read `outcome.status`. Proposing a run that was already decided answers the run's
+status now (`merged`, `held`, ...) with `code: "not_open"`; any other refusal throws.
 
 ### `createClient(url, key, { fetch?, headers? })`
 
