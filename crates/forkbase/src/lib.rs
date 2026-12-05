@@ -4,7 +4,7 @@
 //! 2. in chronos mode, the bundled engine (`fb_engine::Supervisor`), which then is the database;
 //! 3. the database pool, and Forkbase's own schemas (`fb_db::migrate`);
 //! 4. the services: auth (`fb_auth`), whose API keys are written to `<data>/api-keys.json`; the REST API
-//!    (`fb_rest`), which makes the roles requests run as; realtime (`fb_realtime`), listening for changes;
+//!    (`fb_rest`), which makes the roles requests run as, and GraphQL over it (`fb_graphql`); realtime (`fb_realtime`), listening for changes;
 //! 5. the HTTP server (`http`).
 //!
 //! `Running::stop` takes it down in the other order.
@@ -39,6 +39,8 @@ pub struct App {
     pub started: std::time::Instant,
     pub auth: Auth,
     pub rest: fb_rest::Rest,
+    /// The GraphQL API, over the REST API's schema cache.
+    pub graphql: fb_graphql::Graphql,
     pub realtime: fb_realtime::Realtime,
     pub storage: fb_storage::Storage,
     /// Agents' runs; None in postgres mode when no chronos engine is installed.
@@ -228,6 +230,7 @@ async fn bring_up(
     fb_core::write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     let rest = fb_rest::Rest::new(db.clone(), auth.clone(), cfg.rest.clone());
     rest.prepare().await.map_err(|e| format!("the REST API: {e}"))?;
+    let graphql = fb_graphql::Graphql::new(rest.clone());
     let realtime = fb_realtime::Realtime::new(rest.clone(), cfg.realtime.clone());
     let listening = realtime.start().await.map_err(|e| format!("realtime: {e}"))?;
     let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone())
@@ -273,6 +276,7 @@ async fn bring_up(
         started: std::time::Instant::now(),
         auth,
         rest,
+        graphql,
         realtime,
         storage,
         agents,

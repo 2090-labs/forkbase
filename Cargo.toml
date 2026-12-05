@@ -16,6 +16,7 @@ fb-engine = { path = "crates/fb-engine" }
 fb-db = { path = "crates/fb-db" }
 fb-auth = { path = "crates/fb-auth" }
 fb-rest = { path = "crates/fb-rest" }
+fb-graphql = { path = "crates/fb-graphql" }
 fb-realtime = { path = "crates/fb-realtime" }
 fb-storage = { path = "crates/fb-storage" }
 fb-agents = { path = "crates/fb-agents" }

@@ -52,6 +52,15 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, POST, PATCH, DELETE | `/{table}` | A, U, S (as RLS allows) |
 | GET (stable functions), POST | `/rpc/{function}` | A, U, S (as grants and RLS allow) |
 
+## `/graphql/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| POST | `/` (`{"query", "variables"?, "operationName"?}`, or `application/graphql`) | A, U, S (as grants and RLS allow) |
+| GET | `/?query=&variables=&operationName=` (queries only) | A, U, S |
+
+See [GraphQL](graphql.md).
+
 ## `/realtime/v1`
 
 | Method | Path | Key |
@@ -218,6 +227,7 @@ everything S does.
 | Where | Shape |
 |---|---|
 | `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
+| `/graphql/v1` | `{"data": null, "errors": [{"message", "locations"?}]}` with status 200 (GraphQL's); 401 without a valid key |
 | `/auth/v1` | `{"error", "message"}` |
 | `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
 | `/agents/v1`, `/jobs/v1`, `/functions/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |

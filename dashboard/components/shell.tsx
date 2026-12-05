@@ -600,6 +600,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Email and SMTP", href: "/auth/settings/?tab=email", g: "Auth" },
   { label: "Email templates", href: "/auth/settings/?tab=templates", g: "Auth" },
   { label: "API docs", href: "/api/", g: "Page" },
+  { label: "GraphQL", href: "/api/graphql/", g: "Page" },
   { label: "Storage buckets", href: "/storage/", g: "Storage" },
   { label: "Approvals", href: "/agents/approvals/", g: "Agents" },
   { label: "Runs", href: "/agents/runs/", g: "Agents" },

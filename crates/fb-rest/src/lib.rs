@@ -80,6 +80,11 @@ impl Rest {
         &self.inner.cfg.schemas
     }
 
+    /// The most rows one read gives back (`rest.max_rows`).
+    pub fn max_rows(&self) -> u64 {
+        self.inner.cfg.max_rows
+    }
+
     /// Makes the roles requests run as, if missing, and lets this connection's user act as them; then grants the
     /// served schemas' use to them and every table in them to `service_role`. Run at start.
     pub async fn prepare(&self) -> Result<(), String> {
