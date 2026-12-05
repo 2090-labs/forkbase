@@ -9,6 +9,10 @@
   `conflict` only for a real conflict; a run already decided answers its status now with `code: "not_open"`, and
   other refusals are errors. Storage listings (`POST /storage/v1/object/list/{bucket}`) group folders, order and
   page in the database, so a prefix with more than 10,000 files lists every folder and file, in order.
+- MFA enroll's `totp.qr_code` stays the raw SVG, exactly as Supabase's auth server (GoTrue) answers it; supabase-js
+  (and supabase-py, supabase_flutter) turn it into a `data:image/svg+xml;utf-8,` data URL for `<img src>`. Not a
+  format change: an end-to-end test now runs supabase-js's own `auth.mfa.enroll()` in both database modes and checks
+  the prefix appears once, and the auth docs say who adds it.
 
 ## 0.8.1 (2026-12-05)
 
