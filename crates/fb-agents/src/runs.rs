@@ -167,6 +167,10 @@ impl Agents {
         let act_as = self.act_as(who, &req["act_as"]).await?;
         let tenant = tenant_of(who, &req["tenant"])?;
         let trial = crate::trials::TrialSpec::parse(req)?;
+        // a trial is a test, not work: it doesn't count toward the agent's runs an hour
+        if let (Some(a), None) = (&agent, &trial) {
+            self.runs_per_hour(a, &policy).await?;
+        }
         let epoch = match self.ws() {
             Some(ws) => Some(ws.ensure(self).await?),
             None => None,
@@ -420,6 +424,16 @@ impl Agents {
                 problems.push(why);
             }
         }
+        // what the guardrails found while it worked, and the policy's checks in its world
+        match self.guardrail_verdict(&run, &policy, &rules.guardrails).await {
+            Ok(GuardVerdict::Reject(why)) => return self.reject_by_guardrail(&run, why, actions).await,
+            Ok(GuardVerdict::Hold(why)) => problems.extend(why),
+            Ok(GuardVerdict::Pass) => {}
+            Err(e) => {
+                self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                return Err(e);
+            }
+        }
         if !problems.is_empty() {
             return self.hold_for_actions(&run, problems, actions, &count).await;
         }
@@ -503,6 +517,72 @@ impl Agents {
                 Err(e.into())
             }
         }
+    }
+
+    /// The guardrails' say on a run being proposed: the holds its model calls and tool results earned, and the policy's
+    /// checks (queries in its world that must find nothing). A failed check is kept as a finding.
+    pub(crate) async fn guardrail_verdict(&self, run: &Run, policy: &str, g: &crate::guardrails::Guardrails) -> Res<GuardVerdict> {
+        let mut holds = self.guardrail_holds(&run.id).await?;
+        if !g.checks.is_empty() {
+            let results = self.guardrail_checks(run, &g.checks).await;
+            let failed: Vec<&Value> = results.iter().filter(|c| c["ok"] != true).collect();
+            if !failed.is_empty() {
+                use crate::guardrails::{Act, Hit, HitCtx};
+                let act = if g.reject_failed_checks { Act::Block } else { Act::Hold };
+                let hits: Vec<Hit> = failed
+                    .iter()
+                    .map(|c| {
+                        let sample = match c["error"].as_str() {
+                            Some(e) => format!("failed: {e}"),
+                            None => format!("{} row(s): {}", c["found"], c["rows"]),
+                        };
+                        Hit::new("check", c["name"].as_str().unwrap_or("check"), "merge", act, sample.chars().take(300).collect::<String>())
+                    })
+                    .collect();
+                let ctx = HitCtx { run: Some(run.id.clone()), agent_id: run.agent_id.clone(), agent: None, policy: Some(policy.to_string()), actor: "forkbase".into() };
+                // kept as a hold: a reject is the run's outcome, not a finding to hold it again on
+                let kept: Vec<Hit> = hits.iter().cloned().map(|mut h| { if h.act == Act::Block { h.act = Act::Flag; } h }).collect();
+                self.record_hits(&ctx, &kept).await;
+                let why: Vec<String> = failed
+                    .iter()
+                    .map(|c| match c["error"].as_str() {
+                        Some(e) => format!("guardrail: check {} failed: {e}", c["name"].as_str().unwrap_or("check")),
+                        None => format!("guardrail: check {} found {} row(s)", c["name"].as_str().unwrap_or("check"), c["found"]),
+                    })
+                    .collect();
+                if g.reject_failed_checks {
+                    return Ok(GuardVerdict::Reject(why.join("; ")));
+                }
+                // held already by these findings: say it once
+                holds.retain(|h| !h.starts_with("guardrail: check "));
+                holds.extend(why);
+            }
+        }
+        Ok(if holds.is_empty() { GuardVerdict::Pass } else { GuardVerdict::Hold(holds) })
+    }
+
+    /// Rejects a run whose guardrail checks failed (`on_check_fail = "reject"`): its world is discarded and nothing it
+    /// changed or queued goes out.
+    async fn reject_by_guardrail(&self, run: &Run, why: String, actions: Vec<Value>) -> Res<(StatusCode, Value)> {
+        let id = run.id.as_str();
+        let outcome = json!({ "reasons": why, "by": "forkbase", "rejected": { "reason": why } });
+        if !self.set_status(id, &[status::MERGING], status::REJECTED, Some(&outcome), Some("forkbase")).await? {
+            return Err(Fail::conflict("not_open", format!("run {id} is being decided by another request")));
+        }
+        self.end_world(run).await;
+        if !actions.is_empty() {
+            self.observe().record(
+                id,
+                "effect.dropped",
+                true,
+                None,
+                Some("forkbase"),
+                format!("{} queued action(s) dropped with the run: none was sent", actions.len()),
+                json!({ "actions": actions }),
+            );
+        }
+        self.emit("run.rejected", Some(id), json!({ "run": id, "by": "forkbase", "reason": why })).await;
+        Err(Fail::new(StatusCode::UNPROCESSABLE_ENTITY, "guardrail_rejected", format!("run {id}: {why}: rejected, as its policy says")))
     }
 
     /// The effects in a world's diff count that Forkbase will perform when it merges.
@@ -970,3 +1050,12 @@ pub(crate) fn tenant_of(who: &Who, given: &Value) -> Res<Option<String>> {
     Ok(Some(format!("{col} = {}", crate::lit(&value))))
 }
 
+
+/// What the guardrails say of a run being proposed.
+pub(crate) enum GuardVerdict {
+    Pass,
+    /// Held for a person, for these reasons.
+    Hold(Vec<String>),
+    /// Rejected (a failed check, with `on_check_fail = "reject"`).
+    Reject(String),
+}

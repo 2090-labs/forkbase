@@ -504,8 +504,21 @@ impl Agents {
                 return Err(e);
             }
         };
-        let would = self.verdict(run).await;
+        let mut would = self.verdict(run).await;
         let checks = self.checks(run, &trial.checks).await;
+        // the policy's guardrails: what they found while it worked, and what they would say of the merge
+        let policy = run.policy.clone().unwrap_or_else(|| self.cfg().default_policy.clone());
+        let rules = crate::policies::forkbase_rules(self.cfg(), &policy);
+        let gv = match self.guardrail_verdict(run, &policy, &rules.guardrails).await {
+            Ok(crate::runs::GuardVerdict::Pass) => json!({ "decision": "pass" }),
+            Ok(crate::runs::GuardVerdict::Hold(why)) => json!({ "decision": "hold", "reasons": why.join("; ") }),
+            Ok(crate::runs::GuardVerdict::Reject(why)) => json!({ "decision": "refuse", "reasons": why }),
+            Err(e) => json!({ "decision": "error", "reasons": e.message }),
+        };
+        if would["decision"] == "merge" && matches!(gv["decision"].as_str(), Some("hold" | "refuse")) {
+            would = json!({ "decision": gv["decision"], "reasons": gv["reasons"], "by": "guardrails" });
+        }
+        snap["guardrails"] = json!({ "verdict": gv, "hits": self.run_hits(&run.id).await.unwrap_or_default() });
         snap["would"] = would.clone();
         snap["checks"] = json!(checks);
         if let Err(e) = self.keep_snapshot(&run.id, &snap).await {

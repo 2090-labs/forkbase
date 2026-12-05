@@ -570,6 +570,33 @@ impl Tools {
         };
         let run = args.as_object_mut().and_then(|o| o.remove(RUN_ARG)).and_then(|v| v.as_str().map(String::from));
         let actor = format!("agent:{}", agent.name);
+        // the policy's guardrails: limits on the arguments, and on how many calls a run makes
+        let ctx = fb_agents::guardrails::HitCtx {
+            run: run.clone(),
+            agent_id: Some(agent.id.clone()),
+            agent: Some(agent.name.clone()),
+            policy: Some(agent.policy.clone().unwrap_or_else(|| agents.default_policy().to_string())),
+            actor: actor.clone(),
+        };
+        let g = &rules.guardrails;
+        let broken = g.tool_args(id, &args);
+        if !broken.is_empty() {
+            let hit = fb_agents::guardrails::Hit::new("tool_args", id, "tool", fb_agents::guardrails::Act::Block, broken.join("; "));
+            agents.record_hits(&ctx, std::slice::from_ref(&hit)).await;
+            return Err(Fail::new(axum::http::StatusCode::FORBIDDEN, "guardrail_blocked", format!("the policy's guardrails refuse {id}: {}", broken.join("; "))));
+        }
+        if let (Some(max), Some(run)) = (g.max_tool_calls, &run) {
+            let n = agents.count_tool_call(run);
+            if n > max {
+                let hit = fb_agents::guardrails::Hit::new("limit", "max_tool_calls", "run", fb_agents::guardrails::Act::Block, format!("tool call {n}, the policy allows {max}"));
+                agents.record_hits(&ctx, std::slice::from_ref(&hit)).await;
+                return Err(Fail::new(
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    "guardrail_limit",
+                    format!("run {run} has made {max} tool calls: its policy allows {max} (max_tool_calls)"),
+                ));
+            }
+        }
         if kind == "write" {
             let run = run.ok_or_else(|| Fail::bad(format!("{id} changes something outside the database: start a run first and pass its id as {RUN_ARG}")))?;
             let r = agents.run_for(who, &run).await?;

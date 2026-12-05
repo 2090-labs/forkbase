@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Guardrails: a policy's `[forkbase.guardrails]` checks what its agents send models and get back (personal data,
+  keys and tokens, your own words, prompt injection in tool results) and flags, redacts, holds or blocks it; limits
+  tool arguments (`amount = "<= 500"`), checked again when a staged write is sent; runs `select` checks in the run's
+  world before the merge (hold or reject); caps model calls and tool calls per run and runs per hour per agent. Every
+  finding is kept without its value, in `agents.guardrail_hits` and the ledger. Trials and evals report them
+  (`guardrail` / `no_guardrail` expectations). API under `/agents/v1/guardrails`; dashboard **Agents, Guardrails**
+  edits them as a form, tries them on text and lists findings, and each agent's page shows its own.
+
 ## 0.6.0 (2026-12-05)
 
 - Functions over REST: `GET`/`POST /rest/v1/rpc/<function>` calls a function of a served schema by its argument names,

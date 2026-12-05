@@ -610,6 +610,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Declared agents", href: "/agents/declared/", g: "Agents" },
   { label: "Tools", href: "/agents/tools/", g: "Agents" },
   { label: "Merge policies", href: "/agents/policies/", g: "Agents" },
+  { label: "Guardrails", href: "/agents/guardrails/", g: "Agents" },
   { label: "Webhooks", href: "/agents/webhooks/", g: "Agents" },
   { label: "Connected apps", href: "/agents/connections/", g: "Agents" },
   { label: "Jobs", href: "/jobs/", g: "Jobs" },
