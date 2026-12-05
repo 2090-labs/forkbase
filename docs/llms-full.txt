@@ -728,7 +728,7 @@ Run it after each `migration push`.
 | Method | Path | |
 |---|---|---|
 | GET | `/platform/v1/migrations` | `{"migrations": [{version, name, checksum, applied_at, applied_by, ms}]}`, by version |
-| POST | `/platform/v1/migrations` | `{version, name, sql, dry_run?}`: `status` is `applied`, `already_applied` or `tried`; 409 `changed` or `busy`, 400 `sql` |
+| POST | `/platform/v1/migrations` | `{version, name, sql, dry_run?}`: `status` is `applied`, `already_applied` or `tried`; 409 `changed` or `busy`, 400 `sql` (with the SQLSTATE as `code`) |
 | GET | `/platform/v1/types?lang=typescript&schemas=` | the TypeScript file, as text |
 
 The service key or a team admin applies; anyone on the team reads. See [HTTP reference](http-reference.md).

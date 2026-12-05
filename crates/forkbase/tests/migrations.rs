@@ -67,12 +67,13 @@ async fn flow(r: &forkbase::Running) {
     let (s, v) = t.push("20261205000001", "todos", FIRST).await;
     assert_eq!((s, v["status"].as_str()), (200, Some("already_applied")), "{v}");
     let (s, v) = t.push("20261205000001", "todos", &format!("{FIRST}\n-- an edit")).await;
-    assert_eq!((s, v["code"].as_str()), (409, Some("changed")), "{v}");
+    assert_eq!((s, v["error"].as_str()), (409, Some("changed")), "{v}");
 
     // ---- a failure leaves nothing ----
     let (s, v) = t.push("20261205000002", "half", "create table half_done (id integer primary key);\nselect * from no_such_table;").await;
-    assert_eq!((s, v["code"].as_str()), (400, Some("sql")), "{v}");
+    assert_eq!((s, v["error"].as_str()), (400, Some("sql")), "{v}");
     assert!(v["message"].as_str().unwrap().contains("no_such_table"), "{v}");
+    assert_eq!(v["code"], "42P01", "the SQLSTATE: {v}");
     let c = r.app.db.conn().await.unwrap();
     let n: i64 = c.query_one("select count(*) from information_schema.tables where table_name = 'half_done'", &[]).await.unwrap().get(0);
     assert_eq!(n, 0, "its first statement was rolled back");

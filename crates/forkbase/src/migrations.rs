@@ -88,9 +88,9 @@ pub fn by_version(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn sql_error(e: &fb_db::tokio_postgres::Error, ms: u64) -> Response {
-    let mut v = json!({ "code": "sql", "message": fb_db::sql_words(e), "ms": ms });
+    let mut v = json!({ "error": "sql", "message": fb_db::sql_words(e), "ms": ms });
     if let Some(d) = e.as_db_error() {
-        v["sqlstate"] = d.code().code().into();
+        v["code"] = d.code().code().into();
         v["detail"] = d.detail().into();
         v["hint"] = d.hint().into();
         if let Some(fb_db::tokio_postgres::error::ErrorPosition::Original(p)) = d.position() {
@@ -136,13 +136,12 @@ async fn apply(State(app): State<App>, h: HeaderMap, b: Bytes) -> Response {
                 if was == sum {
                     return Json(json!({ "version": version, "name": name, "status": "already_applied", "applied_at": at })).into_response();
                 }
-                return Fail::new(
+                let message = format!("migration {version} was applied with other SQL: write a new migration instead of changing one that ran");
+                return (
                     StatusCode::CONFLICT,
-                    "changed",
-                    format!("migration {version} was applied with other SQL: write a new migration instead of changing one that ran"),
+                    Json(json!({ "error": "changed", "message": message, "checksum": sum, "applied_checksum": was })),
                 )
-                .with(json!({ "checksum": sum, "applied_checksum": was }))
-                .into_response();
+                    .into_response();
             }
         }
         Err(e) => return Fail::internal(fb_db::sql_words(&e)).into_response(),
