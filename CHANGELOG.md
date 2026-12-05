@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 (2026-12-05)
 
+- REST answers as PostgREST does in three more cases, on Postgres and on the Chronos engine: writes with
+  `Prefer: return=representation` return only the columns the `select` reads, so tables with column-level grants
+  work (`select=*` still needs every column, as in PostgREST); enums and other types from a served schema that is not
+  on the search path are named with their schema; embeds of more than 50 columns, embeds two or more levels down, and
+  pages of embeds from tables without a primary key now run on the engine.
+- The Dart, .NET and Swift SDKs are built and tested against a real Forkbase, with live tests
+  (`sdk/live-test.sh`) beside their unit tests. Their code is unchanged.
 - Data safety under races and crashes: a schedule's occurrence is moved on and its job queued in one transaction, so a
   server stopping between them no longer loses it; two replacements (or upserts) of one file at once take turns on
   the row's lock and remove the version each really replaced, leaving no bytes behind; in Postgres mode a re-attach

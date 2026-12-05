@@ -57,14 +57,14 @@ start and uninstall. Forkbase keeps running after the installer ends and after y
 Each option is a flag (after `sh -s --`) or an environment variable. Both of these do the same:
 
 ```bash
-curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --version v0.8.0
-curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION=v0.8.0 sh
+curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --version v0.8.1
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION=v0.8.1 sh
 ```
 
 | Flag | Variable | What it does |
 |---|---|---|
 | `--engine`, `--no-engine` | `FORKBASE_ENGINE=1\|0` | install the Chronos engine too, or not (asked in a terminal) |
-| `--version <tag>` | `FORKBASE_VERSION` | a release tag such as `v0.8.0` (default: the release the script came from, the latest) |
+| `--version <tag>` | `FORKBASE_VERSION` | a release tag such as `v0.8.1` (default: the release the script came from, the latest) |
 | `--dir <folder>` | `FORKBASE_INSTALL_DIR` | where the programs go (default `~/.local/bin`) |
 | `--add-path` | `FORKBASE_ADD_PATH=1` | add that folder to your shell's `PATH` (asked in a terminal) |
 | `--force` | `FORKBASE_FORCE=1` | reinstall even when the same version is there |
@@ -159,7 +159,7 @@ For a machine with no internet access, or to see each step. The release files ar
 | `aarch64-unknown-linux-musl` | Linux, ARM64 |
 
 ```bash
-T=x86_64-unknown-linux-musl V=v0.8.0
+T=x86_64-unknown-linux-musl V=v0.8.1
 curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/forkbase-$T.tar.gz
 curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/SHA256SUMS
 grep " forkbase-$T.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
@@ -167,7 +167,7 @@ tar -xzf forkbase-$T.tar.gz && install -m 755 forkbase ~/.local/bin/
 ```
 
 The engine is the same, from [Chronos-DB's releases](https://github.com/2090-labs/Chronos-DB/releases): get the
-version the Forkbase release names (its notes say which; 0.8.0 uses `v0.9.3`) and put `chronos` beside `forkbase`,
+version the Forkbase release names (its notes say which; 0.8.1 uses `v0.9.3`) and put `chronos` beside `forkbase`,
 or anywhere and set `FORKBASE_CHRONOS_BIN`.
 
 ## Build from source
