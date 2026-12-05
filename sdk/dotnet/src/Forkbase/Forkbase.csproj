@@ -9,17 +9,22 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <RootNamespace>Forkbase</RootNamespace>
     <PackageId>Forkbase</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.8.1</Version>
     <Authors>2090 Labs</Authors>
     <Description>Forkbase for .NET: agents' runs (a world per run, propose, review), jobs, chat with declared agents, evals, vectors and the gateway. Use supabase-csharp beside it for tables, auth, storage and realtime.</Description>
     <PackageTags>forkbase;supabase;agents;database</PackageTags>
     <PackageProjectUrl>https://forkbase.tech</PackageProjectUrl>
     <RepositoryUrl>https://github.com/2090-labs/forkbase</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageReleaseNotes>https://github.com/2090-labs/forkbase/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Copyright>2090 Labs</Copyright>
   </PropertyGroup>
 
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../../../LICENSE" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="Forkbase.Tests" />
   </ItemGroup>
 

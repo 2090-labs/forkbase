@@ -7,6 +7,7 @@
 # one in chronos mode, in a temporary folder, from FORKBASE_BIN (default: `forkbase` on PATH; the engine, `chronos`,
 # must be on PATH too), and stops it at the end. Live tests fail rather than skip here (FORKBASE_E2E_REQUIRED=1).
 # On the Chronos dev machines, run it under the build lock: `ctest exec -- sdk/live-test.sh`.
+# SWIFT_TEST_FLAGS adds flags to `swift test` (e.g. the Command Line Tools workaround in sdk/swift/README.md).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 sdks=("$@")
@@ -39,7 +40,7 @@ for sdk in "${sdks[@]}"; do
   if ! case "$sdk" in
     dart) (cd "$here/dart" && dart pub get >/dev/null && dart analyze && dart test) ;;
     dotnet) (cd "$here/dotnet" && dotnet test tests/Forkbase.Tests) ;;
-    swift) (cd "$here/swift" && swift test) ;;
+    swift) (cd "$here/swift" && swift test ${SWIFT_TEST_FLAGS:-}) ;;
     *) echo "live-test: unknown SDK $sdk" >&2; exit 2 ;;
   esac; then failed+=("$sdk"); fi
 done
