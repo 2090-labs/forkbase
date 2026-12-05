@@ -475,6 +475,24 @@ impl Jobs {
                 &[&id, &status, &error, &exit, &logs, &now_ms()],
             )
             .await;
+        if let Some(o) = self.observe() {
+            let level = match status {
+                "succeeded" | "slept" => "info",
+                _ => "error",
+            };
+            let function = c
+                .query_opt("select function from jobs.jobs where id = $1", &[&id])
+                .await
+                .ok()
+                .flatten()
+                .map(|r| r.get::<_, String>(0))
+                .unwrap_or_default();
+            let message = match error {
+                Some(e) => format!("job {id} ({function}) attempt {n} {status}: {e}"),
+                None => format!("job {id} ({function}) attempt {n} {status}"),
+            };
+            o.log("functions", level, message, serde_json::json!({ "job": id, "function": function, "attempt": n, "status": status, "error": error, "exit_code": exit }));
+        }
         self.ledger_attempt(&c, id, n, status, error).await;
     }
 

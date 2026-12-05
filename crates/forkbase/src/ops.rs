@@ -3,10 +3,12 @@
 //! - `GET /database?schema=public`: the schema's indexes, views, functions, triggers and enums, and the database's
 //!   roles, read from `pg_catalog` (the same in both modes). The tables and their keys are `GET /tables`.
 //! - `GET /connection`: where apps reach the database and this server, with no secrets (where to find them instead).
-//! - `GET /backups`: chronos mode: main's checkpoints and the backups in the data folder's `backups/`; postgres mode:
-//!   whether `pg_dump` is installed.
-//! - `POST /backups`: chronos mode: a backup of the engine's folder into `backups/<UTC time>`, made while it runs.
-//! - `DELETE /backups/<name>`: chronos mode: deletes a backup from `backups/` (admins only).
+//! - `GET /backups`: the backups (data folder or S3), the schedule and its last run; chronos mode: main's checkpoints
+//!   too; postgres mode: the `pg_dump`/`pg_restore` found.
+//! - `POST /backups`: a backup now (see `backups`): `pg_dump` in postgres mode, the engine's folder in chronos mode.
+//! - `DELETE /backups/<name>`: deletes a backup. `GET /backups/<name>/download`: its bytes (admins only).
+//! - `POST /backups/restore {backup, confirm: true}`: postgres mode: the database back as a backup holds it, after a
+//!   `pre-restore` backup.
 //! - `POST /backups/checkpoints {name}`: chronos mode: marks main as it is now, to restore later.
 //! - `POST /backups/restore {checkpoint | at, confirm: true}`: chronos mode: puts main back as it was at a checkpoint or
 //!   a time (`"2026-12-02 09:00:00"`, `"10 minutes ago"`). The rows are written back as an ordinary write, so history
@@ -24,7 +26,7 @@ use fb_core::{Config, DbMode};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const PREFIX: &str = crate::studio::PREFIX;
 
@@ -37,6 +39,7 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/backups/restore"), post(restore))
         .route(&format!("{PREFIX}/backups/dump"), get(dump))
         .route(&format!("{PREFIX}/backups/{{name}}"), axum::routing::delete(delete_backup))
+        .route(&format!("{PREFIX}/backups/{{name}}/download"), get(download_backup))
         .with_state(app.clone())
         .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
@@ -247,14 +250,10 @@ async fn connection_info(State(app): State<App>, h: HeaderMap) -> Res<Json<Value
     Ok(Json(app.connection.clone()))
 }
 
-// ---- backups ----
-
-fn backups_dir(app: &App) -> PathBuf {
-    app.data.join("backups")
-}
+// ---- backups (see `backups`) ----
 
 /// Files and bytes under `p` (at most 100,000 files counted).
-fn size_of(p: &Path) -> (u64, u64) {
+pub(crate) fn size_of(p: &Path) -> (u64, u64) {
     let (mut files, mut bytes) = (0u64, 0u64);
     let mut stack = vec![p.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -275,69 +274,46 @@ fn size_of(p: &Path) -> (u64, u64) {
     (files, bytes)
 }
 
-fn mtime_ms(p: &Path) -> Option<i64> {
-    let t = std::fs::metadata(p).ok()?.modified().ok()?;
-    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
-}
-
-fn list_backups(app: &App) -> Vec<Value> {
-    let dir = backups_dir(app);
-    let mut out: Vec<Value> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
-                .map(|e| {
-                    let (files, bytes) = size_of(&e.path());
-                    json!({ "name": e.file_name().to_string_lossy(), "at": mtime_ms(&e.path()), "files": files, "bytes": bytes })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort_by(|a, b| b["name"].as_str().cmp(&a["name"].as_str()));
-    out
-}
-
-fn pg_dump_bin() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("FORKBASE_PG_DUMP") {
-        return Some(PathBuf::from(p)).filter(|p| p.is_file());
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join("pg_dump")).find(|p| p.is_file())
-}
-
-async fn pg_dump_version(bin: &Path) -> Option<String> {
-    let out = tokio::process::Command::new(bin).arg("--version").output().await.ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 async fn backups(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     service(&app, &h).await?;
-    let folder = backups_dir(&app);
-    let restore_from = format!(
-        "stop forkbase; mv {data}/chronos/db {data}/chronos/db.before-restore; cp -R {folder}/<name> {data}/chronos/db; start forkbase",
-        data = app.data.display(),
-        folder = folder.display()
-    );
+    let folder = app.backups.folder();
+    let list: Vec<Value> = app.backups.list().await.map_err(Fail::upstream)?.iter().map(crate::backups::Item::json).collect();
+    let schedule = app.backups.about();
     Ok(Json(match &app.engine {
         Some(e) => {
             let main = e.op("world", json!({ "branch": "main" }), None).await.map_err(engine_err)?;
+            let restore_from = format!(
+                "stop forkbase; mv {data}/chronos/db {data}/chronos/db.before-restore; cp -R {folder}/<name> {data}/chronos/db; start forkbase \
+                 (a backup kept on S3 or downloaded is a .tar.gz of that folder: extract it there instead)",
+                data = app.data.display(),
+                folder = folder.display()
+            );
             json!({
                 "mode": "chronos",
                 "checkpoints": main["checkpoints"].clone(),
-                "backups": list_backups(&app),
+                "backups": list,
                 "folder": folder,
+                "schedule": schedule,
                 "restore_from_backup": restore_from,
             })
         }
         None => {
-            let bin = pg_dump_bin();
-            let version = match &bin {
-                Some(b) => pg_dump_version(b).await,
-                None => None,
+            let tool = |name: &'static str| {
+                let app = app.clone();
+                async move {
+                    match crate::backups::tool(name, app.db.version()).await {
+                        Ok((path, version)) => json!({ "path": path, "version": version }),
+                        Err(e) => json!({ "error": e.message }),
+                    }
+                }
             };
             json!({
                 "mode": "postgres",
-                "pg_dump": bin.as_ref().map(|b| json!({ "path": b, "version": version })),
+                "backups": list,
+                "folder": folder,
+                "schedule": schedule,
+                "pg_dump": tool("pg_dump").await,
+                "pg_restore": tool("pg_restore").await,
                 "server_version": app.db.version(),
             })
         }
@@ -345,7 +321,7 @@ async fn backups(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
-fn stamp(ms: i64) -> String {
+pub(crate) fn stamp(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // civil from days (Howard Hinnant's algorithm)
@@ -365,35 +341,30 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-async fn backup_now(State(app): State<App>, h: HeaderMap) -> Res<Response> {
-    service(&app, &h).await?;
-    let e = chronos_only(&app, "a backup from here")?;
-    let dir = backups_dir(&app);
-    std::fs::create_dir_all(&dir).map_err(|e| Fail::internal(format!("{}: {e}", dir.display())))?;
-    let mut name = stamp(now_ms());
-    if dir.join(&name).exists() {
-        name = format!("{name}-{}", &fb_core::id("")[..6]);
-    }
-    let to = dir.join(&name);
-    let to_abs = std::fs::canonicalize(&dir).map(|d| d.join(&name)).unwrap_or(to);
-    let v = e.op("backup", json!({ "to": to_abs }), None).await.map_err(engine_err)?;
-    Ok((StatusCode::CREATED, Json(json!({ "name": name, "files": v["files"], "bytes": v["bytes"], "at": now_ms() }))).into_response())
+fn busy() -> Fail {
+    Fail::new(StatusCode::CONFLICT, "busy", "a backup or a restore is running: wait for it")
 }
 
-/// Deletes a backup the dashboard listed: a folder directly in `backups/`, named as `list_backups` names it.
+async fn backup_now(State(app): State<App>, h: HeaderMap) -> Res<Response> {
+    service(&app, &h).await?;
+    let Ok(_one) = app.backups.busy.try_lock() else { return Err(busy()) };
+    let b = app.backups.make(&app, "manual").await?;
+    Ok((StatusCode::CREATED, Json(b.json())).into_response())
+}
+
+/// Deletes a backup the list shows, by its name (never a path).
 async fn delete_backup(State(app): State<App>, h: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>) -> Res<StatusCode> {
     service(&app, &h).await?;
-    let known = list_backups(&app).iter().any(|b| b["name"] == name.as_str());
-    // (a name is one folder: never a path out of backups/)
-    if !known || name.contains(['/', '\\']) || name.starts_with('.') {
-        return Err(Fail::not_found(format!("there is no backup {name:?}")));
-    }
-    let dir = backups_dir(&app).join(&name);
-    tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())))
-        .await
-        .map_err(Fail::internal)?
-        .map_err(Fail::internal)?;
+    let b = app.backups.find(&name).await?;
+    app.backups.delete(&b).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A backup's bytes (admins only): the `.dump`, or a `.tar.gz` of an engine folder.
+async fn download_backup(State(app): State<App>, h: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>) -> Res<Response> {
+    service(&app, &h).await?;
+    let b = app.backups.find(&name).await?;
+    app.backups.download(&b).await
 }
 
 async fn checkpoint(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
@@ -411,8 +382,19 @@ async fn checkpoint(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Respo
 
 async fn restore(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Json<Value>> {
     service(&app, &h).await?;
-    let e = chronos_only(&app, "restoring to a point in time")?;
     let req = body(&b)?;
+    if let Some(name) = req["backup"].as_str() {
+        if req["confirm"] != true {
+            return Err(Fail::bad(
+                "send confirm: true. The whole database goes back as the backup holds it, Forkbase's own tables (users, keys, jobs) included; a pre-restore backup is made first",
+            ));
+        }
+        let item = app.backups.find(name).await?;
+        let Ok(_one) = app.backups.busy.try_lock() else { return Err(busy()) };
+        let safety = app.backups.restore(&app, &item).await?;
+        return Ok(Json(json!({ "restored": item.name, "safety_backup": safety.name })));
+    }
+    let e = chronos_only(&app, "restoring to a checkpoint or a time (postgres mode restores a backup: send backup)")?;
     if req["confirm"] != true {
         return Err(Fail::bad(
             "send confirm: true. main goes back as it was then, Forkbase's own tables (users, runs, jobs) included; history keeps what it replaces",
@@ -440,9 +422,7 @@ async fn dump(State(app): State<App>, h: HeaderMap) -> Res<Response> {
             "chronos mode: make a backup (POST /platform/v1/backups) instead; it is a folder the engine opens as it is",
         ));
     };
-    let bin = pg_dump_bin().ok_or_else(|| {
-        Fail::new(StatusCode::NOT_IMPLEMENTED, "no_pg_dump", "pg_dump isn't installed on this server (install the Postgres client tools, or set FORKBASE_PG_DUMP)")
-    })?;
+    let (bin, _) = crate::backups::tool("pg_dump", app.db.version()).await?;
     let Ok(guard) = DUMPING.try_lock() else {
         return Err(Fail::new(StatusCode::CONFLICT, "busy", "a dump is already being made: wait for it"));
     };
@@ -501,7 +481,7 @@ async fn dump(State(app): State<App>, h: HeaderMap) -> Res<Response> {
         .into_response())
 }
 
-fn url_decode(s: &str) -> String {
+pub(crate) fn url_decode(s: &str) -> String {
     url::form_urlencoded::parse(format!("x={}", s.replace('+', "%2B")).as_bytes())
         .next()
         .map(|(_, v)| v.into_owned())

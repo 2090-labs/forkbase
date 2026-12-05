@@ -25,12 +25,38 @@ apikey: <anon key>
 Authorization: Bearer <access token>     (when someone is signed in)
 ```
 
-- `select`: columns, `*`, renames (`title:body`), and one level of embedding along single-column foreign keys either
-  way: `tags(name)`, `note:notes(body)`, `rel!column(...)` when two keys join the same tables.
+- `select`: columns, `*`, renames (`title:body`), and embedded tables (see below).
 - `order=col.asc|desc[.nullsfirst|.nullslast]`, several separated by commas.
 - `limit`, `offset`. A read returns at most `rest.max_rows` (1000).
 - `Prefer: count=exact` adds the total to `Content-Range`.
 - `Accept: application/vnd.pgrst.object+json` asks for exactly one row (406 otherwise).
+
+## Embedded tables
+
+Foreign keys join tables in one read, to any depth (eight levels), as PostgREST does. One SQL statement answers it.
+
+```http
+GET /rest/v1/books?select=title,author:authors(name,orgs(name,countries(name))),tags(name)
+```
+
+- Either way along a foreign key: `books?select=authors(name)` (to one: an object, or `null`) and
+  `authors?select=books(title)` (to many: an array, `[]` when none).
+- Many to many through a junction table whose primary key holds both keys: `books?select=tags(name)` through
+  `book_tags (book_id, tag_id)`.
+- When two keys join the same tables, name one: `authors!books_editor_id_fkey(name)` (the key's name),
+  `authors!editor_id(name)` (its column), or the junction table's name. Without it the answer is `300` `PGRST201`
+  listing them.
+- `!inner` keeps only the rows with a match (`books!inner(title)`), at any level; `!left` is the default.
+- Filters, order and paging inside an embed, by its name or alias: `books.year=gte.2002`, `books.order=year.desc`,
+  `books.limit=2`, `books.offset=2`, `books.or=(year.eq.2001,year.eq.2003)`, `author.orgs.name=eq.Acme`. A filter on
+  an embed without `!inner` trims the embed, not the parent rows.
+- `embed=is.null` / `embed=not.is.null` keeps the rows without / with a match.
+- Order the parent by a to-one embed's column: `order=author(name).desc,id`.
+- Spread a to-one embed's columns into the parent: `select=title,...authors(author:name)` gives
+  `{"title": ..., "author": ...}`.
+- Embeds work the same on what a write returns (`Prefer: return=representation`) and on a function's rows when it
+  returns a table's type (`rpc/books_since?select=title,authors(name)`).
+- An embed path the select doesn't have is a `400`, never ignored.
 
 ## Filters
 

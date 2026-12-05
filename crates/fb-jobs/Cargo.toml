@@ -11,6 +11,7 @@ publish.workspace = true
 reqwest.workspace = true
 axum.workspace = true
 fb-agents.workspace = true
+fb-observe.workspace = true
 fb-auth.workspace = true
 fb-gateway.workspace = true
 fb-core.workspace = true

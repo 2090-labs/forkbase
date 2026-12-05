@@ -86,6 +86,8 @@ export function SettingsMenu() {
         <MenuLink href="/settings/?tab=keys" on={tab === "keys"}>API keys</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
         <MenuLink href="/settings/server/">Server</MenuLink>
+        <MenuLink href="/settings/branches/">Branches</MenuLink>
+        <MenuLink href="/settings/log-drains/">Log drains</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
         <MenuLink href="/settings/connections/">Connections</MenuLink>
         <MenuLink href="/settings/slack/"><Branded name="Slack" brand="slack" size={14} /></MenuLink>

@@ -665,12 +665,38 @@ apikey: <anon key>
 Authorization: Bearer <access token>     (when someone is signed in)
 ```
 
-- `select`: columns, `*`, renames (`title:body`), and one level of embedding along single-column foreign keys either
-  way: `tags(name)`, `note:notes(body)`, `rel!column(...)` when two keys join the same tables.
+- `select`: columns, `*`, renames (`title:body`), and embedded tables (see below).
 - `order=col.asc|desc[.nullsfirst|.nullslast]`, several separated by commas.
 - `limit`, `offset`. A read returns at most `rest.max_rows` (1000).
 - `Prefer: count=exact` adds the total to `Content-Range`.
 - `Accept: application/vnd.pgrst.object+json` asks for exactly one row (406 otherwise).
+
+## Embedded tables
+
+Foreign keys join tables in one read, to any depth (eight levels), as PostgREST does. One SQL statement answers it.
+
+```http
+GET /rest/v1/books?select=title,author:authors(name,orgs(name,countries(name))),tags(name)
+```
+
+- Either way along a foreign key: `books?select=authors(name)` (to one: an object, or `null`) and
+  `authors?select=books(title)` (to many: an array, `[]` when none).
+- Many to many through a junction table whose primary key holds both keys: `books?select=tags(name)` through
+  `book_tags (book_id, tag_id)`.
+- When two keys join the same tables, name one: `authors!books_editor_id_fkey(name)` (the key's name),
+  `authors!editor_id(name)` (its column), or the junction table's name. Without it the answer is `300` `PGRST201`
+  listing them.
+- `!inner` keeps only the rows with a match (`books!inner(title)`), at any level; `!left` is the default.
+- Filters, order and paging inside an embed, by its name or alias: `books.year=gte.2002`, `books.order=year.desc`,
+  `books.limit=2`, `books.offset=2`, `books.or=(year.eq.2001,year.eq.2003)`, `author.orgs.name=eq.Acme`. A filter on
+  an embed without `!inner` trims the embed, not the parent rows.
+- `embed=is.null` / `embed=not.is.null` keeps the rows without / with a match.
+- Order the parent by a to-one embed's column: `order=author(name).desc,id`.
+- Spread a to-one embed's columns into the parent: `select=title,...authors(author:name)` gives
+  `{"title": ..., "author": ...}`.
+- Embeds work the same on what a write returns (`Prefer: return=representation`) and on a function's rows when it
+  returns a table's type (`rpc/books_since?select=title,authors(name)`).
+- An embed path the select doesn't have is a `400`, never ignored.
 
 ## Filters
 
@@ -2826,6 +2852,36 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io OTEL_EXPORTER_OTLP_HEADERS=
 With an endpoint set, the same go out over OTLP as `forkbase.ledger.entries`, `forkbase.ledger.dropped`,
 `forkbase.runs` and `forkbase.agent.tool.duration`. Counters start at zero when the server starts.
 
+## Log drains
+
+A log drain sends the server's logs, as they happen, to a tool of yours. Add them on **Settings, Log drains** or at
+`/platform/v1/log-drains` (the service key or an admin):
+
+```http
+POST /platform/v1/log-drains
+{"name": "datadog", "kind": "datadog", "site": "datadoghq.eu", "api_key": "...", "sources": ["api", "database"]}
+```
+
+| `kind` | Where | Settings |
+|---|---|---|
+| `http` | a JSON webhook: a `POST` of an array of events | `url`, `headers`, `gzip` |
+| `datadog` | Datadog's logs intake (`https://http-intake.logs.<site>/api/v2/logs`) | `site` (default `datadoghq.com`), `api_key` |
+| `loki` | Grafana Loki's push API (`<url>/loki/api/v1/push`) | `url`, `username` and `password`, or `headers` |
+| `syslog` | syslog over TCP, RFC 5424 frames | `url` as `host:port`, `tls` |
+
+Every kind takes `sources` (default all), `batch_size` (1 to 1000, default 100) and `paused`. An event is
+`{"at", "source", "level", "message", "fields"}`; the sources are `api` (every request: method, path, status, ms),
+`auth` (requests to `/auth/v1`), `functions` (each job or function run that ends), `database` (SQL errors from the REST
+API, the SQL editor and migrations, with their code) and `agents` (each run ledger entry).
+
+Events are batched (up to `batch_size`, at most a second), sent with retries (1, 2, 4 and 8 s apart for network errors,
+5xx, 408 and 429), and counted per drain: `GET /log-drains` shows `sent`, `failed`, `dropped` (a full queue of 5,000),
+`queued`, the last delivery and the last error. `POST /log-drains/<id>/test` sends one test event and answers how it
+went; `PATCH /log-drains/<id> {"paused": true}` pauses one; `DELETE` removes it.
+
+Headers, the API key and the password are sealed in the database with the server's secret and never shown again (the
+list names the headers only). A drain is never logged with its secrets.
+
 ## Configuration
 
 `[observe]` in `forkbase.toml`; see [Configuration](configuration.md#observe).
@@ -3429,6 +3485,18 @@ sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
 | `allow_private_urls` | `FORKBASE_ALLOW_PRIVATE_URLS` | `false` | connections may reach private, loopback and link-local addresses (one connection can allow it alone: `allow_private`) |
 | `retry_waits_s` | | `[60, 300, 1800, 7200, 21600]` | seconds before each try again of an action that may go through later; one try more than the list is long |
 
+## `[backups]`
+
+[Backups](self-hosting.md#backups), in both modes. Log drains are set in the dashboard or the API, not here.
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `schedule` | `FORKBASE_BACKUP_SCHEDULE` | | cron (5 fields, UTC) for scheduled backups; unset: none |
+| `retain` | `FORKBASE_BACKUP_RETAIN` | `7` | scheduled backups kept (at least 1); manual and pre-restore ones are never deleted by it |
+| `destination` | `FORKBASE_BACKUP_DESTINATION` | `local` | `local` (`<data>/backups/`) or `s3` |
+| `s3_bucket` | `FORKBASE_BACKUP_S3_BUCKET` | `storage.s3_bucket` | the bucket, with `[storage]`'s S3 region, endpoint and credentials |
+| `s3_prefix` | `FORKBASE_BACKUP_S3_PREFIX` | `forkbase-backups/` | the folder in the bucket |
+
 ## `[observe]`
 
 The [run ledger and OpenTelemetry export](observability.md).
@@ -3451,7 +3519,7 @@ The [run ledger and OpenTelemetry export](observability.md).
 | `FORKBASE_PROJECTS` | `off` stops this server making or running other projects (default on; set off inside a project's own server) |
 | `FORKBASE_BIN` | the forkbase program projects run (default: the one running) |
 | `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
-| `FORKBASE_PG_DUMP` | the `pg_dump` the dashboard's dump download runs (postgres mode); default: the one on `PATH` |
+| `FORKBASE_PG_DUMP`, `FORKBASE_PG_RESTORE` | the `pg_dump` and `pg_restore` backups, restores and branch copies run (postgres mode); default: the newest of the server's major version or later on `PATH` or in the usual install folders |
 | `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |
 
 ## A production file
@@ -3562,6 +3630,19 @@ storage, and is reached at `<server>/p/<name>`. Against a running server (`--url
 
 A project's own keys are in `<data>/projects/<name>/api-keys.json`, and `forkbase --config <data>/projects/<name>/forkbase.toml keys`
 prints them.
+
+## `forkbase branch list|create|delete|reset|merge`
+
+Dev branches of this project (see [Branches](branches.md)): each its own database, keys and URL `<server>/b/<name>`.
+Against a running server (`--url`, `--service-key`).
+
+| | |
+|---|---|
+| `forkbase branch list` | every branch, how it started, its state and URL |
+| `forkbase branch create <name> [--from copy\|migrations]` | make one from a copy of main's data (default) or from main's migrations on an empty database, and wait until it runs |
+| `forkbase branch delete <name> [--yes]` | stop it and delete its database, folder and keys |
+| `forkbase branch reset <name> [--yes]` | make its database again from main, the way it was made; its data, users and keys are replaced |
+| `forkbase branch merge <name> [--dry-run]` | apply the branch's migrations main doesn't have to main, in order; `--dry-run` runs each and rolls it back |
 
 ## `forkbase status`
 
@@ -4527,8 +4608,17 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | GET | `/project`, `/tables`, `/logs`, `/stats?range=1h\|24h\|7d`, `/me` | S, T |
 | POST | `/sql` | S, T admin |
 | GET | `/database?schema=`, `/connection`, `/backups` | S, T |
-| POST | `/backups`, `/backups/checkpoints`, `/backups/restore` (chronos mode) | S, T admin |
-| GET | `/backups/dump` (postgres mode) | S, T admin |
+| POST | `/backups` (both modes), `/backups/checkpoints` (chronos), `/backups/restore` (`{backup, confirm}` postgres; `{checkpoint \| at, confirm}` chronos) | S, T admin |
+| DELETE | `/backups/{name}` | S, T admin |
+| GET | `/backups/{name}/download`, `/backups/dump` (postgres mode) | S, T admin |
+| GET, POST | `/log-drains` ([observability](observability.md#log-drains)) | S, T (POST admin) |
+| PATCH, DELETE | `/log-drains/{id}` | S, T admin |
+| POST | `/log-drains/{id}/test` | S, T admin |
+| GET, POST | `/branches` ([branches](branches.md)) | S, T (POST admin) |
+| GET, DELETE | `/branches/{name}` | S, T (DELETE admin) |
+| POST | `/branches/{name}/reset` (`{confirm: true}`), `/branches/{name}/merge` (`{dry_run}`) | S, T admin |
+| GET | `/branches/{name}/keys` | S, T admin |
+| any | `/b/{name}/...`: the branch's own API (its keys; this server's service key or a member is passed as the branch's) | the branch's |
 | GET, POST | `/members` | S, T admin |
 | PATCH, DELETE | `/members/{id}` | S, T admin |
 | POST | `/members/{id}/key` | S, T admin |
@@ -4651,14 +4741,33 @@ are signed with.
 
 ## Backups
 
-- **postgres mode**: back up your Postgres as you do now (it holds your data and Forkbase's state), plus the data
-  folder.
-- **chronos mode**: the dashboard's **Database, Backups** (or `POST /platform/v1/backups`) copies the engine's folder
-  into `<data>/backups/<time>` while it serves; copy that off the server. main also keeps its history: restore it to
-  a checkpoint or a time from the same page, which also deletes a backup (`DELETE /platform/v1/backups/<name>`). To start from a backup, stop Forkbase, put the backup in place of
-  `<data>/chronos/db`, and start it.
-- **a dump**: in postgres mode, **Database, Backups** downloads a `pg_dump` (custom format, for `pg_restore`); it needs
-  the Postgres client tools on the server (`FORKBASE_PG_DUMP` names the binary).
+The dashboard's **Database, Backups** (or `/platform/v1/backups`) makes, lists, downloads and deletes backups in both
+modes, by hand or on a schedule:
+
+```toml
+[backups]
+schedule = "0 3 * * *"      # cron, UTC; unset: no scheduled backups
+retain = 7                  # scheduled backups kept; older ones are deleted (manual ones never)
+destination = "local"       # or "s3": the bucket below, with storage's S3 credentials and endpoint
+s3_bucket = "my-backups"    # default: storage.s3_bucket
+s3_prefix = "forkbase-backups/"
+```
+
+- **postgres mode**: a backup is `pg_dump --format=custom --no-owner` of the whole database (your tables and
+  Forkbase's), a `<data>/backups/<time>-<kind>.dump` file (or the same name in the bucket). It needs the Postgres
+  client tools of the server's major version or newer: Forkbase looks on `PATH`, in the usual install folders
+  (`/usr/lib/postgresql/*/bin`, Homebrew, Postgres.app), or `FORKBASE_PG_DUMP` / `FORKBASE_PG_RESTORE`; without them
+  the page and the API say what to install. **Restore** (`POST /platform/v1/backups/restore {"backup": "<name>",
+  "confirm": true}`) first makes a `pre-restore` backup of the database as it is, then runs `pg_restore --clean
+  --if-exists --single-transaction` into the same database: all of it goes back, or nothing does. Apps may see errors
+  while it runs. Point-in-time recovery stays your Postgres host's job (WAL archiving, your provider's PITR).
+- **chronos mode**: a backup copies the engine's folder while it serves into `<data>/backups/<time>-<kind>` (on S3, and
+  when downloaded, a `.tar.gz` of it). main also keeps its history: restore it to a checkpoint or a time from the same
+  page. To start from a backup folder, stop Forkbase, put it in place of `<data>/chronos/db` (extract the `.tar.gz`
+  there), and start it.
+- A backup's name says its kind: `manual`, `scheduled` or `pre-restore`. One backup or restore runs at a time.
+- Copy the data folder off the server too: `secrets.json` holds the key the signing keys are sealed with.
+- `GET /platform/v1/backups/dump` still streams a `pg_dump` straight to you, without keeping it.
 - **storage**: the local folder or your S3 bucket.
 
 ## Upgrades
@@ -4675,6 +4784,87 @@ Read the release's notes first: [releases](https://github.com/2090-labs/forkbase
 - Each agent run's steps: `GET /agents/v1/runs/{id}/ledger`, and as OpenTelemetry traces with
   `FORKBASE_OTLP_ENDPOINT`. See [Observability](observability.md).
 - Logs on stderr; `FORKBASE_LOG=debug` for more.
+
+
+---
+<!-- docs/branches.md -->
+
+# Branches
+
+A branch is a copy of your project to try a change on: a migration, a feature, a data fix. It has its own database,
+its own API keys and its own URL, `<server>/b/<name>`. When the change works, merge the branch's migrations into main.
+Data never moves between them.
+
+```sh
+forkbase branch create dev                  # a copy of main's data
+forkbase migration push --url http://127.0.0.1:8000/b/dev --service-key "$DEV_SERVICE_KEY"
+forkbase branch merge dev --dry-run         # what would run on main
+forkbase branch merge dev
+forkbase branch delete dev --yes
+```
+
+Or on the dashboard: the branch switcher in the top bar, and **Settings, Branches**.
+
+## How a branch starts
+
+| `from` | The branch's database |
+|---|---|
+| `copy` (default) | main's data as it is now: tables, rows, users, buckets, functions, policies |
+| `migrations` | an empty database, then main's app migrations applied in order |
+
+- **postgres mode**: the copy is `pg_dump` of main restored into a new database `fb_br_<name>` on the same Postgres
+  server, so the Postgres client tools are needed (see [Backups](self-hosting.md#backups)); `migrations` needs only
+  the database. The user in `database.url` must be allowed to create databases.
+- **chronos mode**: the copy is the engine's backup of main, opened by an engine of the branch's own.
+- Main's migrations are the ones in `forkbase.app_migrations`. Those pushed before 0.7 kept no SQL, so a
+  `migrations` branch skips them and says so.
+
+A copy is made safe before the branch first serves: main's signing keys, sessions, refresh tokens and MCP tokens are
+removed (the branch signs its own keys, so main's tokens are refused there and the branch's are refused on main), log
+drains and agents' webhooks are removed, job schedules are paused, and the branch gets an instance id of its own.
+Connections sealed with main's secret can't be opened on the branch: add the ones you need there again.
+
+A branch keeps its stored files in its own data folder: a copy has main's buckets and file records, not the files.
+
+## Keys and access
+
+Each branch writes its keys to `<data>/branches/<name>/api-keys.json`; admins read them at
+`GET /platform/v1/branches/<name>/keys` or in the branch's **API keys** menu. Apps use the branch URL and its anon
+key exactly as they use main's.
+
+Through `/b/<name>/...`, this server's service key and a dashboard member's key are passed on as the branch's service
+key, after the member's role is checked against the path. Any other key goes through as it is, for the branch to
+check. Realtime (WebSockets) isn't passed through: connect to the branch's own port.
+
+## Merge
+
+`POST /platform/v1/branches/<name>/merge` (`forkbase branch merge`) reads the branch's migrations and applies, in
+version order, each one main doesn't have, through main's own migrations API: each in a transaction, recorded on main.
+
+- A version on both with the same SQL is skipped (`already_on_main`).
+- A version on both with other SQL stops the merge with a `409`: nothing after it runs.
+- `{"dry_run": true}` runs each on main and rolls it back.
+- `main_only` lists main's migrations the branch doesn't have: reset the branch to take them.
+
+## Reset and delete
+
+`POST /platform/v1/branches/<name>/reset {"confirm": true}` stops the branch, makes its database again the way it
+was first made (a new copy, or main's migrations), and starts it. Its data and users are replaced, and its API keys
+change. `DELETE /platform/v1/branches/<name>` stops it and deletes its database, folder and keys.
+
+## API
+
+| Method | Path | |
+|---|---|---|
+| GET | `/platform/v1/branches` | main and every branch: `name`, `from`, `status`, `url`, `created_at` |
+| POST | `/platform/v1/branches` | `{"name": "dev", "from": "copy"}` (`branch_name` works too) |
+| GET | `/platform/v1/branches/<name>` | one branch |
+| DELETE | `/platform/v1/branches/<name>` | |
+| POST | `/platform/v1/branches/<name>/reset` | `{"confirm": true}` |
+| POST | `/platform/v1/branches/<name>/merge` | `{"dry_run": false}` |
+| GET | `/platform/v1/branches/<name>/keys` | admins: `url`, `anon`, `service_role` |
+
+Branches are made on the main server only, not inside a project or another branch. At most 50.
 
 
 ---

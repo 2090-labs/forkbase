@@ -172,6 +172,12 @@ enum Command {
         #[command(subcommand)]
         what: ProjectCmd,
     },
+    /// Dev branches of this project: each a copy of main (or main's migrations on an empty database) with its own
+    /// keys, reached at `/b/<name>`.
+    Branch {
+        #[command(subcommand)]
+        what: BranchCmd,
+    },
     /// Your app's migrations: SQL files in `migrations/`, applied in order by `migration push`.
     Migration {
         #[command(subcommand)]
@@ -226,6 +232,51 @@ enum GenCmd {
         /// Write to this file instead of standard output.
         #[arg(long, short)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        to: Target,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum BranchCmd {
+    /// Every branch, with its state and URL.
+    List {
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Make a branch and start it.
+    Create {
+        name: String,
+        /// copy (main's data, the default) or migrations (an empty database, then main's migrations).
+        #[arg(long, default_value = "copy")]
+        from: String,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Stop a branch and delete it: its database, files and keys.
+    Delete {
+        name: String,
+        /// Don't ask.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Make the branch's database again from main, as it was made (its data and users are replaced, its keys change).
+    Reset {
+        name: String,
+        /// Don't ask.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Apply the branch's migrations that main doesn't have to main, in order.
+    Merge {
+        name: String,
+        /// Run each on main and roll it back: what would fail, without changing anything.
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         to: Target,
     },
@@ -379,6 +430,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Owner { email, role, to } => owner(&cli.config, email, role, to).await,
         Command::Project { what } => project(&cli.config, what).await,
+        Command::Branch { what } => branch(&cli.config, what).await,
         Command::Migration { what } => migration(&cli.config, what).await,
         Command::Gen { what: GenCmd::Types { lang, schema, out, to } } => gen_types(&cli.config, &lang, schema, out, to).await,
         Command::Try { name, payload, setup_sql, version, wait, to } => {
@@ -643,6 +695,98 @@ async fn project(config: &std::path::Path, what: ProjectCmd) -> Result<ExitCode,
             }
             call(&url, &key, reqwest::Method::DELETE, &format!("/platform/v1/projects/{name}"), None).await?;
             eprintln!("forkbase: {name} is deleted");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Asks to type `name` before something that can't be undone; Ok(false) when not confirmed.
+fn confirm_name(name: &str, question: &str) -> Result<bool, String> {
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Err("this can't be undone: pass --yes".into());
+    }
+    eprint!("{question} This can't be undone. Type its name to confirm: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(line.trim() == name)
+}
+
+async fn branch(config: &std::path::Path, what: BranchCmd) -> Result<ExitCode, String> {
+    use reqwest::Method;
+    match what {
+        BranchCmd::List { to } => {
+            let (url, key) = target(config, to)?;
+            let v = call(&url, &key, Method::GET, "/platform/v1/branches", None).await?;
+            println!("{:<20} {:<11} {:<9} {}", "NAME", "FROM", "STATUS", "URL");
+            println!("{:<20} {:<11} {:<9} {}", "main", "", "running", v["main"]["url"].as_str().unwrap_or(""));
+            for b in v["branches"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<20} {:<11} {:<9} {}",
+                    b["name"].as_str().unwrap_or(""),
+                    b["from"].as_str().unwrap_or(""),
+                    b["status"].as_str().unwrap_or(""),
+                    b["url"].as_str().unwrap_or("")
+                );
+                if let Some(e) = b["error"].as_str() {
+                    println!("  {e}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        BranchCmd::Create { name, from, to } => {
+            let (url, key) = target(config, to)?;
+            eprintln!("forkbase: making the branch {name} from main ({from})");
+            let b = call(&url, &key, Method::POST, "/platform/v1/branches", Some(serde_json::json!({ "name": name, "from": from }))).await?;
+            for m in b["migrations"].as_array().into_iter().flatten() {
+                eprintln!("  {} {}: {}", m["version"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["status"].as_str().unwrap_or(""));
+            }
+            for _ in 0..600 {
+                let v = call(&url, &key, Method::GET, &format!("/platform/v1/branches/{name}"), None).await?;
+                match v["status"].as_str() {
+                    Some("running") => {
+                        eprintln!("forkbase: {name} is running at {}", v["url"].as_str().unwrap_or(""));
+                        eprintln!("forkbase: its keys: {}", v["keys_file"].as_str().unwrap_or(""));
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    Some("failed") => return Err(format!("{name} did not start: {}", v["error"].as_str().unwrap_or("see its forkbase.log"))),
+                    _ => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+                }
+            }
+            Err(format!("{name} is still starting; see forkbase branch list"))
+        }
+        BranchCmd::Delete { name, yes, to } => {
+            let (url, key) = target(config, to)?;
+            if !yes && !confirm_name(&name, &format!("Delete the branch {name}, its database, files and keys?"))? {
+                eprintln!("forkbase: not deleted");
+                return Ok(ExitCode::FAILURE);
+            }
+            call(&url, &key, Method::DELETE, &format!("/platform/v1/branches/{name}"), None).await?;
+            eprintln!("forkbase: {name} is deleted");
+            Ok(ExitCode::SUCCESS)
+        }
+        BranchCmd::Reset { name, yes, to } => {
+            let (url, key) = target(config, to)?;
+            if !yes && !confirm_name(&name, &format!("Make the branch {name} again from main? Its data and users are replaced and its keys change."))? {
+                eprintln!("forkbase: not reset");
+                return Ok(ExitCode::FAILURE);
+            }
+            call(&url, &key, Method::POST, &format!("/platform/v1/branches/{name}/reset"), Some(serde_json::json!({ "confirm": true }))).await?;
+            eprintln!("forkbase: {name} is made again from main; new keys in its keys file once it runs");
+            Ok(ExitCode::SUCCESS)
+        }
+        BranchCmd::Merge { name, dry_run, to } => {
+            let (url, key) = target(config, to)?;
+            let v = call(&url, &key, Method::POST, &format!("/platform/v1/branches/{name}/merge"), Some(serde_json::json!({ "dry_run": dry_run }))).await?;
+            let merged = v["merged"].as_array().cloned().unwrap_or_default();
+            if merged.is_empty() {
+                eprintln!("forkbase: main has every migration of {name}: nothing to merge");
+            }
+            for m in &merged {
+                println!("{} {}: {}", m["version"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["status"].as_str().unwrap_or(""));
+            }
+            if let Some(behind) = v["main_only"].as_array().filter(|a| !a.is_empty()) {
+                eprintln!("forkbase: main has {} migration(s) the branch doesn't; reset the branch to take them", behind.len());
+            }
             Ok(ExitCode::SUCCESS)
         }
     }

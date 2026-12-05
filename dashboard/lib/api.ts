@@ -31,6 +31,22 @@ export function currentProject(): string | null {
 export function setProject(name: string | null) {
   if (name && name !== "main") localStorage.setItem(PROJECT, name);
   else localStorage.removeItem(PROJECT);
+  localStorage.removeItem(BRANCH);
+}
+
+const BRANCH = "fb.branch";
+
+/** The dev branch the dashboard shows (of the main project): null for main itself. */
+export function currentBranch(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem(BRANCH);
+}
+
+/** Shows a branch (or main, with null): the whole dashboard reloads on it. */
+export function openBranch(name: string | null) {
+  if (name && name !== "main") localStorage.setItem(BRANCH, name);
+  else localStorage.removeItem(BRANCH);
+  window.location.assign("/dashboard/");
 }
 
 /** Shows another project: the whole dashboard reloads on it, from its home page. */
@@ -39,14 +55,16 @@ export function openProject(name: string) {
   window.location.assign("/dashboard/");
 }
 
-/** Where the shown project's API is: the server, or `<server>/p/<name>` for another project. */
+/** Where the shown project's API is: the server, `<server>/p/<name>` for another project, `<server>/b/<name>` for a branch. */
 export function apiBase(): string {
   const p = currentProject();
-  return serverBase() + (p ? `/p/${encodeURIComponent(p)}` : "");
+  if (p) return serverBase() + `/p/${encodeURIComponent(p)}`;
+  const b = currentBranch();
+  return serverBase() + (b ? `/b/${encodeURIComponent(b)}` : "");
 }
 
 /** Calls about the install, not one project: they always go to the main server. */
-const SERVER_PATHS = ["/platform/v1/login", "/platform/v1/logout", "/platform/v1/me", "/platform/v1/members", "/platform/v1/audit", "/platform/v1/projects"];
+const SERVER_PATHS = ["/platform/v1/login", "/platform/v1/logout", "/platform/v1/me", "/platform/v1/members", "/platform/v1/audit", "/platform/v1/projects", "/platform/v1/branches"];
 const baseFor = (path: string) => (SERVER_PATHS.some((p) => path === p || path.startsWith(p + "/") || path.startsWith(p + "?")) ? serverBase() : apiBase());
 
 export function setApiBase(url: string | null) {

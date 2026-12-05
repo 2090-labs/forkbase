@@ -658,6 +658,28 @@ impl Default for Observe {
     }
 }
 
+/// Backups made on a schedule, kept in the data folder's `backups/` or an S3 bucket.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Backups {
+    /// When to back up, a cron expression in UTC (`0 3 * * *`, `@daily`, `@every 6h`). Unset: only by hand.
+    pub schedule: Option<String>,
+    /// How many scheduled backups are kept; older ones are deleted (made by hand, or before a restore, are kept).
+    pub retain: u32,
+    /// `local` (the data folder's `backups/`) or `s3`.
+    pub destination: String,
+    /// The bucket for `s3` (default: `storage.s3_bucket`); `storage.s3_region`, `s3_endpoint` and its keys are used.
+    pub s3_bucket: Option<String>,
+    /// Where in the bucket.
+    pub s3_prefix: String,
+}
+
+impl Default for Backups {
+    fn default() -> Self {
+        Backups { schedule: None, retain: 7, destination: "local".into(), s3_bucket: None, s3_prefix: "forkbase-backups/".into() }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -673,6 +695,7 @@ struct File {
     jobs: Jobs,
     observe: Observe,
     gateway: Gateway,
+    backups: Backups,
 }
 
 impl Default for File {
@@ -690,6 +713,7 @@ impl Default for File {
             jobs: Jobs::default(),
             observe: Observe::default(),
             gateway: Gateway::default(),
+            backups: Backups::default(),
         }
     }
 }
@@ -754,6 +778,8 @@ pub struct Config {
     pub observe: Observe,
     /// `[gateway]`.
     pub gateway: Gateway,
+    /// `[backups]`.
+    pub backups: Backups,
     /// Every setting's effective value and where it came from, for the dashboard (secrets redacted).
     pub settings: Settings,
     /// The dashboard's first sign-in, made at start when no member has that email (`FORKBASE_OWNER_EMAIL` and
@@ -883,6 +909,11 @@ const VARS: &[(&str, &[&str])] = &[
     ("observe.otlp_endpoint", &["FORKBASE_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"]),
     ("observe.otlp_headers", &["OTEL_EXPORTER_OTLP_HEADERS"]),
     ("observe.service_name", &["OTEL_SERVICE_NAME"]),
+    ("backups.schedule", &["FORKBASE_BACKUP_SCHEDULE"]),
+    ("backups.retain", &["FORKBASE_BACKUP_RETAIN"]),
+    ("backups.destination", &["FORKBASE_BACKUP_DESTINATION"]),
+    ("backups.s3_bucket", &["FORKBASE_BACKUP_S3_BUCKET"]),
+    ("backups.s3_prefix", &["FORKBASE_BACKUP_S3_PREFIX"]),
 ];
 
 /// Settings whose values are never shown: only whether they are set. (`database.url` carries a password.)
@@ -1108,6 +1139,13 @@ impl Config {
                     f.observe.otlp_headers = list(&v).into_iter().map(Secret).collect();
                 }
                 "OTEL_SERVICE_NAME" => f.observe.service_name = v,
+                "FORKBASE_BACKUP_SCHEDULE" => f.backups.schedule = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
+                "FORKBASE_BACKUP_RETAIN" => {
+                    f.backups.retain = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
+                }
+                "FORKBASE_BACKUP_DESTINATION" => f.backups.destination = v.trim().to_string(),
+                "FORKBASE_BACKUP_S3_BUCKET" => f.backups.s3_bucket = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
+                "FORKBASE_BACKUP_S3_PREFIX" => f.backups.s3_prefix = v.trim().to_string(),
                 "FORKBASE_OWNER_EMAIL" => owner_email = Some(v.trim().to_lowercase()).filter(|e| !e.is_empty()),
                 "FORKBASE_OWNER_PASSWORD" => owner_pw = Some(v).filter(|p| !p.is_empty()),
                 "FORKBASE_OWNER_PASSWORD_FILE" => owner_pw_file = Some(PathBuf::from(v)),
@@ -1171,6 +1209,15 @@ impl Config {
         if f.gateway.retry_waits_s.len() > 20 || f.gateway.retry_waits_s.iter().any(|w| *w == 0 || *w > 86_400) {
             return Err(ConfigError::Invalid("gateway.retry_waits_s: at most 20 waits, each 1 to 86400 seconds".into()));
         }
+        if !matches!(f.backups.destination.as_str(), "local" | "s3") {
+            return Err(ConfigError::Invalid(format!("backups.destination {:?}: local or s3", f.backups.destination)));
+        }
+        if f.backups.destination == "s3" && f.backups.s3_bucket.as_deref().unwrap_or(&storage.s3_bucket).is_empty() {
+            return Err(ConfigError::Invalid("backups.destination = \"s3\" needs backups.s3_bucket (or storage.s3_bucket)".into()));
+        }
+        if f.backups.retain == 0 {
+            return Err(ConfigError::Invalid("backups.retain: at least 1".into()));
+        }
         if !matches!(f.gateway.actions.as_str(), "auto" | "on" | "off") {
             return Err(ConfigError::Invalid(format!("gateway.actions {:?}: auto, on or off", f.gateway.actions)));
         }
@@ -1194,6 +1241,7 @@ impl Config {
             settings,
             agents,
             gateway: f.gateway,
+            backups: f.backups,
             jobs: f.jobs,
             observe,
             listen,
@@ -1376,7 +1424,10 @@ impl Config {
              # assistant_model = \"anthropic/claude-sonnet-5-5\"   # the SQL editor's assistant; default: the only model connection\n\n\
              [observe]\nretention_days = 30   # the run ledger\nsql_text_bytes = 4000\n\
              # otlp_endpoint = \"http://127.0.0.1:4318\"   # or OTEL_EXPORTER_OTLP_ENDPOINT; headers: OTEL_EXPORTER_OTLP_HEADERS\n\
-             service_name = \"forkbase\"\nmetrics_every_s = 60\n"
+             service_name = \"forkbase\"\nmetrics_every_s = 60\n\n\
+             [backups]\n# schedule = \"0 3 * * *\"   # cron, UTC; unset: backups only by hand\nretain = 7\n\
+             destination = \"local\"   # or \"s3\" (storage.s3_* credentials)\n# s3_bucket = \"my-backups\"   # default: storage.s3_bucket\n\
+             s3_prefix = \"forkbase-backups/\"\n"
         )
     }
 }

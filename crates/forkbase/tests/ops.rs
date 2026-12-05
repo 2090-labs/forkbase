@@ -128,7 +128,13 @@ async fn flow(mode: DbMode) {
             assert_eq!(t.svc(M::GET, "/platform/v1/backups/dump", None).await.0, 409);
         }
         DbMode::Postgres => {
-            assert_eq!(t.svc(M::POST, "/platform/v1/backups", None).await.0, 409);
+            // a pg_dump backup when the tools are here (see ops_more), said plainly when not
+            let tools = b["pg_dump"]["path"].is_string();
+            let (s, bk) = t.svc(M::POST, "/platform/v1/backups", None).await;
+            assert_eq!(s, if tools { 201 } else { 501 }, "{bk}");
+            if tools {
+                assert_eq!(t.svc(M::DELETE, &format!("/platform/v1/backups/{}", bk["name"].as_str().unwrap()), None).await.0, 204);
+            }
             assert_eq!(t.svc(M::POST, "/platform/v1/backups/restore", Some(json!({"at": "1 minute ago", "confirm": true}))).await.0, 409);
             let res = t.http.get(format!("{}/platform/v1/backups/dump", t.base)).header("apikey", &t.service).bearer_auth(&t.service).send().await.unwrap();
             match res.status().as_u16() {
@@ -136,7 +142,7 @@ async fn flow(mode: DbMode) {
                     let body = res.bytes().await.unwrap();
                     assert!(body.starts_with(b"PGDMP"), "a custom-format dump");
                 }
-                501 => assert!(b["pg_dump"].is_null(), "{b}"),
+                501 => assert!(b["pg_dump"]["error"].is_string(), "{b}"),
                 s => panic!("dump: {s} {}", res.text().await.unwrap()),
             }
         }

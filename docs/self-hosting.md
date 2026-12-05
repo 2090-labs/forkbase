@@ -85,14 +85,33 @@ are signed with.
 
 ## Backups
 
-- **postgres mode**: back up your Postgres as you do now (it holds your data and Forkbase's state), plus the data
-  folder.
-- **chronos mode**: the dashboard's **Database, Backups** (or `POST /platform/v1/backups`) copies the engine's folder
-  into `<data>/backups/<time>` while it serves; copy that off the server. main also keeps its history: restore it to
-  a checkpoint or a time from the same page, which also deletes a backup (`DELETE /platform/v1/backups/<name>`). To start from a backup, stop Forkbase, put the backup in place of
-  `<data>/chronos/db`, and start it.
-- **a dump**: in postgres mode, **Database, Backups** downloads a `pg_dump` (custom format, for `pg_restore`); it needs
-  the Postgres client tools on the server (`FORKBASE_PG_DUMP` names the binary).
+The dashboard's **Database, Backups** (or `/platform/v1/backups`) makes, lists, downloads and deletes backups in both
+modes, by hand or on a schedule:
+
+```toml
+[backups]
+schedule = "0 3 * * *"      # cron, UTC; unset: no scheduled backups
+retain = 7                  # scheduled backups kept; older ones are deleted (manual ones never)
+destination = "local"       # or "s3": the bucket below, with storage's S3 credentials and endpoint
+s3_bucket = "my-backups"    # default: storage.s3_bucket
+s3_prefix = "forkbase-backups/"
+```
+
+- **postgres mode**: a backup is `pg_dump --format=custom --no-owner` of the whole database (your tables and
+  Forkbase's), a `<data>/backups/<time>-<kind>.dump` file (or the same name in the bucket). It needs the Postgres
+  client tools of the server's major version or newer: Forkbase looks on `PATH`, in the usual install folders
+  (`/usr/lib/postgresql/*/bin`, Homebrew, Postgres.app), or `FORKBASE_PG_DUMP` / `FORKBASE_PG_RESTORE`; without them
+  the page and the API say what to install. **Restore** (`POST /platform/v1/backups/restore {"backup": "<name>",
+  "confirm": true}`) first makes a `pre-restore` backup of the database as it is, then runs `pg_restore --clean
+  --if-exists --single-transaction` into the same database: all of it goes back, or nothing does. Apps may see errors
+  while it runs. Point-in-time recovery stays your Postgres host's job (WAL archiving, your provider's PITR).
+- **chronos mode**: a backup copies the engine's folder while it serves into `<data>/backups/<time>-<kind>` (on S3, and
+  when downloaded, a `.tar.gz` of it). main also keeps its history: restore it to a checkpoint or a time from the same
+  page. To start from a backup folder, stop Forkbase, put it in place of `<data>/chronos/db` (extract the `.tar.gz`
+  there), and start it.
+- A backup's name says its kind: `manual`, `scheduled` or `pre-restore`. One backup or restore runs at a time.
+- Copy the data folder off the server too: `secrets.json` holds the key the signing keys are sealed with.
+- `GET /platform/v1/backups/dump` still streams a `pg_dump` straight to you, without keeping it.
 - **storage**: the local folder or your S3 bucket.
 
 ## Upgrades
