@@ -6,7 +6,14 @@
 //!   `DELETE`, `schema`, `table`, `filter`); the reply gives each an id, which the changes then carry.
 //!   `access_token` (in the join, or sent later as event `access_token`) makes the subscriber that person.
 //! - `broadcast`: sent on to the topic's other sockets (and back, with `config.broadcast.self`).
-//! - `phx_leave`: the topic's subscriptions end.
+//! - `presence` (`{"type": "presence", "event": "track" | "untrack", "payload": state}`): the client's entry in the
+//!   channel's presence, under `config.presence.key` (one made up when empty); `presence_state` follows the join
+//!   reply, `presence_diff` every change, to everyone on the channel.
+//! - `phx_leave`: the topic's subscriptions end, and its presence entry.
+//!
+//! `config.private: true` joins the private channel of that name: it takes a person's access token (or the service
+//! key), and their policies on `realtime.messages` decide whether they may join, receive and send broadcasts and
+//! presence (see `access`); they are asked again when a new access token comes.
 //!
 //! A change goes to a subscriber who may see it: the service key sees every change as written. Anyone else gets an
 //! insert or update only if they can select that row now (by its primary key, under their role and policies), and
@@ -15,6 +22,8 @@
 //! without a primary key sends its changes to the service key only. A topic whose token expires stops getting
 //! changes (an `access_token` event with a fresh token continues it).
 
+use crate::access::{self, Access};
+use crate::presence::Channel;
 use crate::{Change, Realtime, Shout};
 use axum::extract::ws::{Message, WebSocket};
 use fb_auth::{Caller, Role};
@@ -43,6 +52,26 @@ struct Topic {
     bindings: Vec<Binding>,
     echo: bool,
     ack: bool,
+    /// The private channel of this name.
+    private: bool,
+    /// What the person may do here (everything, on a public channel).
+    access: Access,
+    /// The key the client's presence is tracked under.
+    presence_key: String,
+}
+
+impl Topic {
+    fn channel(&self, name: &str) -> Channel {
+        (name.to_string(), self.private)
+    }
+}
+
+/// The topic `name` ends for this socket: its presence entry goes, the others are told.
+fn left(rt: &Realtime, me: u64, name: &str, t: &Topic) {
+    let ch = t.channel(name);
+    if let Some(d) = rt.presences().untrack(&ch, me) {
+        rt.presence_diff(&ch, &d);
+    }
 }
 
 fn msg(topic: &str, event: &str, payload: Value, r: &Value, join_ref: &Value) -> String {
@@ -132,13 +161,14 @@ fn expired(caller: &Caller) -> bool {
 }
 
 /// Ends the topics whose token has expired, telling the client why.
-fn end_expired(topics: &mut HashMap<String, Topic>, out: &tokio::sync::mpsc::Sender<String>) {
+fn end_expired(rt: &Realtime, me: u64, topics: &mut HashMap<String, Topic>, out: &tokio::sync::mpsc::Sender<String>) {
     topics.retain(|name, t| {
         if !expired(&t.caller) {
             return true;
         }
         let m = json!({"status": "error", "message": "the access token expired: send a new one with access_token and join again", "extension": "system"});
         let _ = out.try_send(msg(name, "system", m, &Value::Null, &t.join_ref));
+        left(rt, me, name, t);
         false
     });
 }
@@ -148,7 +178,7 @@ fn described(topics: &HashMap<String, Topic>) -> Vec<Value> {
     let mut v: Vec<Value> = topics
         .iter()
         .map(|(n, t)| {
-            json!({ "name": n, "role": t.caller.role.as_str(),
+            json!({ "name": n, "role": t.caller.role.as_str(), "private": t.private,
                     "user": t.caller.claims["email"].as_str().or(t.caller.claims["sub"].as_str()),
                     "listens": t.listens })
         })
@@ -195,7 +225,14 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     "heartbeat" => send(reply(&topic, &r, &jr, true, json!({}))),
                     "phx_join" => match join(&rt, &apikey, &base, &topic, p, &mut next_id).await {
                         Ok((t, response)) => {
+                            if let Some(old) = topics.remove(&topic) {
+                                left(&rt, me, &topic, &old);
+                            }
                             send(reply(&topic, &r, &jr, true, response));
+                            if t.access.read_presence {
+                                let state = rt.presences().state(&t.channel(&topic));
+                                send(msg(&topic, "presence_state", state, &Value::Null, &jr));
+                            }
                             topics.insert(topic, Topic { join_ref: jr, ..t });
                             rt.set_topics(me, described(&topics));
                         }
@@ -204,11 +241,27 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     "access_token" => {
                         let token = p["access_token"].as_str();
                         if let Some(t) = topics.get_mut(&topic) {
-                            match rt.caller(&apikey, token).await {
-                                Ok(c) => t.caller = c,
+                            let now = match rt.caller(&apikey, token).await {
+                                Ok(c) if t.private => match private_access(&rt, &c, &topic).await {
+                                    Ok(a) => Ok((c, a)),
+                                    Err(e) => Err(e),
+                                },
+                                Ok(c) => Ok((c, Access::ALL)),
+                                Err(e) => Err(e.message),
+                            };
+                            match now {
+                                Ok((c, a)) => {
+                                    t.caller = c;
+                                    if !a.write_presence && let Some(d) = rt.presences().untrack(&t.channel(&topic), me) {
+                                        rt.presence_diff(&t.channel(&topic), &d);
+                                    }
+                                    t.access = a;
+                                }
                                 Err(e) => {
-                                    send(msg(&topic, "system", json!({"status": "error", "message": e.message, "extension": "system"}), &Value::Null, &t.join_ref));
-                                    topics.remove(&topic);
+                                    send(msg(&topic, "system", json!({"status": "error", "message": e, "extension": "system"}), &Value::Null, &t.join_ref));
+                                    if let Some(t) = topics.remove(&topic) {
+                                        left(&rt, me, &topic, &t);
+                                    }
                                     rt.set_topics(me, described(&topics));
                                 }
                             }
@@ -216,15 +269,44 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     }
                     "broadcast" => {
                         if let Some(t) = topics.get(&topic) {
-                            rt.shout(Shout { from: if t.echo { 0 } else { me }, topic: topic.clone(), payload: p.clone() });
+                            if !t.access.write_broadcast {
+                                if t.ack {
+                                    send(reply(&topic, &r, &jr, false, json!({"reason": format!("Unauthorized: you may not send broadcasts to {}", subtopic(&topic))})));
+                                }
+                                continue;
+                            }
+                            rt.shout(Shout { from: if t.echo { 0 } else { me }, topic: topic.clone(), private: t.private, event: "broadcast", payload: p.clone() });
                             if t.ack {
                                 send(reply(&topic, &r, &jr, true, json!({})));
                             }
                         }
                     }
-                    "presence" => send(reply(&topic, &r, &jr, true, json!({}))),
+                    "presence" => {
+                        let Some(t) = topics.get(&topic) else {
+                            send(reply(&topic, &r, &jr, false, json!({"reason": "join the channel before tracking presence"})));
+                            continue;
+                        };
+                        let ch = t.channel(&topic);
+                        let done = match p["event"].as_str().unwrap_or("") {
+                            "untrack" => Ok(rt.presences().untrack(&ch, me)),
+                            "track" if !t.access.write_presence => Err(format!("Unauthorized: you may not track presence on {}", subtopic(&topic))),
+                            "track" => rt.presences().track(&ch, me, &t.presence_key, &p["payload"], rt.presence_limit()).map(Some),
+                            other => Err(format!("presence event {other:?}: use track or untrack")),
+                        };
+                        match done {
+                            Ok(d) => {
+                                if let Some(d) = d {
+                                    rt.presence_diff(&ch, &d);
+                                }
+                                send(reply(&topic, &r, &jr, true, json!({})));
+                            }
+                            Err(reason) => send(reply(&topic, &r, &jr, false, json!({"reason": reason}))),
+                        }
+                    }
                     "phx_leave" => {
-                        topics.remove(&topic);
+                        if let Some(t) = topics.remove(&topic) {
+                            left(&rt, me, &topic, &t);
+                        }
                         rt.set_topics(me, described(&topics));
                         send(reply(&topic, &r, &jr, true, json!({})));
                     }
@@ -241,7 +323,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     Err(_) => break,
                 };
                 let before = topics.len();
-                end_expired(&mut topics, &out);
+                end_expired(&rt, me, &mut topics, &out);
                 if topics.len() != before {
                     rt.set_topics(me, described(&topics));
                 }
@@ -258,10 +340,22 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                 }
             }
             s = shouts.recv() => {
-                let Ok(s) = s else { continue };
-                if s.from != me && let Some(t) = topics.get(&s.topic)
-                    && out.try_send(msg(&s.topic, "broadcast", s.payload.clone(), &Value::Null, &t.join_ref)).is_ok()
-                {
+                let s = match s {
+                    Ok(s) => s,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!("realtime: a slow socket missed {n} broadcasts");
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let Some(t) = topics.get(&s.topic) else { continue };
+                let wanted = s.from != me
+                    && t.private == s.private
+                    && match s.event {
+                        "presence_diff" => t.access.read_presence,
+                        _ => t.access.read_broadcast,
+                    };
+                if wanted && out.try_send(msg(&s.topic, s.event, s.payload.clone(), &Value::Null, &t.join_ref)).is_ok() {
                     sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
@@ -270,12 +364,15 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     break;
                 }
                 let before = topics.len();
-                end_expired(&mut topics, &out);
+                end_expired(&rt, me, &mut topics, &out);
                 if topics.len() != before {
                     rt.set_topics(me, described(&topics));
                 }
             }
         }
+    }
+    for (ch, d) in rt.presences().forget(me) {
+        rt.presence_diff(&ch, &d);
     }
     rt.closed(me);
     drop(out);
@@ -294,12 +391,27 @@ async fn join(
         return Err("topics are realtime:<name>".into());
     }
     let cfg = &p["config"];
-    if cfg["private"].as_bool() == Some(true) {
-        return Err("private channels are not supported yet".into());
-    }
+    let private = cfg["private"].as_bool() == Some(true);
     let caller = match p["access_token"].as_str() {
         Some(t) => rt.caller(apikey, Some(t)).await.map_err(|e| e.message)?,
         None => base.clone(),
+    };
+    let access = if private {
+        private_access(rt, &caller, topic).await?
+    } else {
+        if caller.role != Role::Service && rt.private_only().await {
+            return Err("only private channels are allowed here: join with config.private = true".into());
+        }
+        Access::ALL
+    };
+    let presence_key = match cfg["presence"]["key"].as_str().map(str::trim) {
+        Some(k) if !k.is_empty() => {
+            if k.len() > 256 {
+                return Err("presence key: at most 256 characters".into());
+            }
+            k.to_string()
+        }
+        _ => fb_core::id(""),
     };
     let mut bindings = vec![];
     let mut echoed = vec![];
@@ -345,8 +457,29 @@ async fn join(
         bindings,
         echo: cfg["broadcast"]["self"].as_bool().unwrap_or(false),
         ack: cfg["broadcast"]["ack"].as_bool().unwrap_or(false),
+        private,
+        access,
+        presence_key,
     };
     Ok((t, json!({"postgres_changes": echoed})))
+}
+
+/// `realtime:<name>` as `name`, what policies see as `realtime.topic()`.
+fn subtopic(topic: &str) -> &str {
+    topic.strip_prefix("realtime:").unwrap_or(topic)
+}
+
+/// What `caller` may do on the private channel `topic`; an error if they may not join it.
+async fn private_access(rt: &Realtime, caller: &Caller, topic: &str) -> Result<Access, String> {
+    let name = subtopic(topic);
+    if caller.role == Role::Anon {
+        return Err(format!("{name} is private: join with a person's access token (or the service key)"));
+    }
+    let a = access::authorize(rt, caller, name).await?;
+    if !a.can_join() {
+        return Err(format!("Unauthorized: You do not have permissions to read from this Channel topic: {name}"));
+    }
+    Ok(a)
 }
 
 /// The change as `caller` may see it (supabase-js's `data`), and the row its filters are checked on; or None.

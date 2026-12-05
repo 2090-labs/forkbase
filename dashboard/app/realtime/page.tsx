@@ -3,20 +3,24 @@
 import "../platform-a.css";
 import "../storage-rt.css";
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Frame, useCan } from "@/components/shell";
-import { Btn, Cli, Empty, Failed, LoadingRows, Pill, Num, SearchField, Tabs, useToast, Select } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, LoadingRows, Pill, Num, SearchField, Tabs, Toggle, useToast, Select } from "@/components/ui";
 import { BarList, Card, ConsoleHead, Fact, Health, Kpi, Kpis, SegBar, Spark } from "@/components/console";
-import { api, Table } from "@/lib/api";
+import { api, objects, pgArray, runSql, Table } from "@/lib/api";
 import { useApi, useStored } from "@/lib/hooks";
 import { ago, bytes, num, when } from "@/lib/format";
 
 type Listen = { id: number; event: string; schema: string; table?: string; filter?: string };
-type Topic = { name: string; role: string; user: string | null; listens: Listen[] };
+type Topic = { name: string; role: string; user: string | null; private?: boolean; listens: Listen[] };
 type Socket = { id: number; role: string; user: string | null; since: number; topics: Topic[]; sent: number };
-type Recent = { at: number; kind: "change" | "broadcast"; table?: string; op?: string; too_big?: boolean; topic?: string; event?: string; bytes?: number };
-type Inspect = { sockets: Socket[]; channels: { name: string; sockets: number }[]; tables: string[]; recent: Recent[]; heard: number };
+type Recent = { at: number; kind: "change" | "broadcast"; table?: string; op?: string; too_big?: boolean; topic?: string; private?: boolean; event?: string; bytes?: number };
+type Channel = { name: string; private: boolean; sockets: number; presence: number };
+type Inspect = { sockets: Socket[]; channels: Channel[]; tables: string[]; recent: Recent[]; heard: number; private_only: boolean };
+type Settings = { private_only: boolean; private_only_source: "file" | "dashboard"; presence_limit: number };
+type RtPolicy = { name: string; cmd: string; roles: string[]; using: string | null; check: string | null };
 
-type Tab = "clients" | "channels" | "messages" | "tables";
+type Tab = "clients" | "channels" | "messages" | "tables" | "policies";
 type Live = "1000" | "3000" | "10000" | "off";
 type Kind = "all" | "change" | "broadcast";
 const OPS = ["INSERT", "UPDATE", "DELETE"] as const;
@@ -30,11 +34,13 @@ const listensTo = (l: Listen, table: string) => {
   return l.schema === s && (!l.table || l.table === "*" || l.table === t);
 };
 const topicOf = (n: string) => n.replace(/^realtime:/, "");
+const chKey = (name: string, priv?: boolean) => `${priv ? "p" : "o"}:${name}`;
 
 export default function Realtime() {
   const [live, setLive] = useStored<Live>("fb.realtime.live", "3000");
   const r = useApi<Inspect>("/realtime/v1/inspect", live === "off" ? undefined : Number(live));
   const tables = useApi<{ tables: Table[] }>("/platform/v1/tables");
+  const settings = useApi<Settings>("/realtime/v1/settings");
   const [tab, setTab] = useState<Tab>("clients");
   const { admin } = useCan();
   const toast = useToast();
@@ -66,6 +72,16 @@ export default function Realtime() {
       toast.bad(e.message);
     }
   };
+  const setPrivateOnly = async (on: boolean | null) => {
+    try {
+      await api("/realtime/v1/settings", { method: "PATCH", body: { private_only: on } });
+      toast.ok(on === null ? "Back to the file's setting" : on ? "Only private channels can be joined now" : "Public channels can be joined again");
+      void settings.reload();
+      void r.reload();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
   const disable = async (name: string) => {
     try {
       await api(`/realtime/v1/tables/${encodeURIComponent(name)}`, { method: "DELETE" });
@@ -91,6 +107,8 @@ export default function Realtime() {
   const byTable = count(changes, (m) => m.table ?? "?");
   const ops = count(changes, (m) => (m.op ?? "?").toUpperCase());
   const busiest = [...(d?.channels ?? [])].sort((a, b) => b.sockets - a.sockets).slice(0, 6);
+  const present = (d?.channels ?? []).reduce((n, c) => n + (c.presence ?? 0), 0);
+  const privateCh = (d?.channels ?? []).filter((c) => c.private).length;
   // messages per 10s over the last 5 minutes, from the recent list (the server keeps the last 200)
   const series = useMemo(() => {
     const end = Date.now();
@@ -108,12 +126,13 @@ export default function Realtime() {
     const m = new Map<string, { sockets: number; listens: number; roles: Set<string>; changes: boolean }>();
     for (const s of sockets)
       for (const t of s.topics) {
-        const x = m.get(t.name) ?? { sockets: 0, listens: 0, roles: new Set<string>(), changes: false };
+        const k = chKey(t.name, t.private);
+        const x = m.get(k) ?? { sockets: 0, listens: 0, roles: new Set<string>(), changes: false };
         x.sockets++;
         x.listens += t.listens.length;
         x.roles.add(t.role);
         x.changes ||= t.listens.length > 0;
-        m.set(t.name, x);
+        m.set(k, x);
       }
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -129,6 +148,7 @@ export default function Realtime() {
             {d && <Fact label="Clients">{num(d.sockets.length)}</Fact>}
             {d && <Fact label="Channels">{num(d.channels.length)}</Fact>}
             {d && <Fact label="Tables" tone={d.tables.length ? undefined : "warn"}>{num(d.tables.length)}</Fact>}
+            {d && <Fact label="Public channels">{d.private_only ? "off" : "on"}</Fact>}
           </>
         }
       >
@@ -138,7 +158,8 @@ export default function Realtime() {
       <Failed error={r.error} what="realtime" />
       <Kpis label="Realtime now">
         <Kpi label="Clients" value={d ? <Num n={d.sockets.length} /> : "—"} sub={d ? (roles.length ? roles.map(([k, n]) => `${num(n)} ${k}`).join(", ") : "none connected") : "…"} />
-        <Kpi label="Subscriptions" value={d ? <Num n={topics} /> : "—"} sub={d ? `${num(allListens.length)} change ${allListens.length === 1 ? "listener" : "listeners"}` : "…"} />
+        <Kpi label="Subscriptions" value={d ? <Num n={topics} /> : "—"} sub={d ? `${num(allListens.length)} change ${allListens.length === 1 ? "listener" : "listeners"} · ${num(privateCh)} private` : "…"} />
+        <Kpi label="Present" value={d ? <Num n={present} /> : "—"} sub="clients tracked in presence" />
         <Kpi label="Tables sending" value={d ? <Num n={d.tables.length} /> : "—"} sub="with Forkbase's trigger" />
         <Kpi
           label="Changes heard"
@@ -156,23 +177,28 @@ export default function Realtime() {
               { id: "channels", label: "Channels", n: d?.channels.length },
               { id: "messages", label: "Messages", n: d?.recent.length },
               { id: "tables", label: "Tables", n: d?.tables.length },
+              { id: "policies", label: "Access" },
             ]} />
           </div>
           {tab === "clients" && <Clients d={d} />}
           {tab === "channels" && (
             <div className="scroll" tabIndex={0} role="region" aria-label="Channels">
               <table className="ov-table pa-table">
-                <thead><tr><th>Channel</th><th>Kind</th><th>Roles</th><th className="right">Listeners</th><th className="right">Clients</th></tr></thead>
-                {!d ? <LoadingRows cols={5} /> : (
+                <thead><tr><th>Channel</th><th>Kind</th><th>Roles</th><th className="right">Listeners</th><th className="right">Present</th><th className="right">Clients</th></tr></thead>
+                {!d ? <LoadingRows cols={6} /> : (
                   <tbody>
                     {[...d.channels].sort((a, b) => b.sockets - a.sockets).map((c) => {
-                      const x = ch.get(c.name);
+                      const x = ch.get(chKey(c.name, c.private));
                       return (
-                        <tr key={c.name}>
+                        <tr key={chKey(c.name, c.private)}>
                           <td><span className="t mono">{topicOf(c.name)}</span></td>
-                          <td>{x?.changes ? <Pill tone="brand">changes</Pill> : <Pill>broadcast</Pill>}</td>
+                          <td>
+                            {c.private ? <Pill tone="warn-p">private</Pill> : <Pill>public</Pill>}{" "}
+                            {x?.changes ? <Pill tone="brand">changes</Pill> : <Pill>broadcast</Pill>}
+                          </td>
                           <td className="muted">{x ? [...x.roles].join(", ") : "—"}</td>
                           <td className="right num">{num(x?.listens ?? 0)}</td>
+                          <td className="right num">{num(c.presence ?? 0)}</td>
                           <td className="right num">{num(c.sockets)}</td>
                         </tr>
                       );
@@ -183,6 +209,7 @@ export default function Realtime() {
               {d && !d.channels.length && <Empty icon="radio" title="No channels open" />}
             </div>
           )}
+          {tab === "policies" && <Access settings={settings.data} admin={admin} onPrivateOnly={(v) => void setPrivateOnly(v)} />}
           {tab === "messages" && <Stream d={d} fresh={fresh} paused={live === "off"} onResume={() => setLive("3000")} onPause={() => setLive("off")} />}
           {tab === "tables" && (
             <>
@@ -240,6 +267,64 @@ export default function Realtime() {
   );
 }
 
+/** Who may use private channels: the policies on realtime.messages, and whether public channels are allowed. */
+function Access({ settings, admin, onPrivateOnly }: { settings: Settings | undefined; admin: boolean; onPrivateOnly: (v: boolean | null) => void }) {
+  const [pols, setPols] = useState<RtPolicy[] | null>(null);
+  const [error, setError] = useState<Error | null>(null);
+  useEffect(() => {
+    runSql(
+      `select policyname as name, cmd, roles::text as roles, qual, with_check from pg_policies
+        where schemaname = 'realtime' and tablename = 'messages' order by policyname`,
+    )
+      .then(([a]) => setPols(objects(a).map((p) => ({ name: p.name!, cmd: (p.cmd ?? "ALL").toUpperCase(), roles: pgArray(p.roles), using: p.qual, check: p.with_check }))))
+      .catch((e) => {
+        setError(e);
+        setPols([]);
+      });
+  }, []);
+  const edit = "/auth/policies/?t=realtime.messages";
+  return (
+    <div className="scroll" tabIndex={0} role="region" aria-label="Access">
+      <div className="sr-bar">
+        {settings ? (
+          <Toggle checked={settings.private_only} disabled={!admin} onChange={(v) => onPrivateOnly(v)}>Only private channels</Toggle>
+        ) : <span className="muted">…</span>}
+        {settings && <span className="muted">{settings.private_only_source === "dashboard" ? "set here" : "from realtime.private_only"}</span>}
+        {admin && settings?.private_only_source === "dashboard" && <Btn small kind="ghost" onClick={() => onPrivateOnly(null)}>Use the file&apos;s</Btn>}
+        <span className="sp" />
+        {admin && <Link className="btn btn-sm" href={`${edit}&new=1`}>New policy</Link>}
+        <Link className="btn btn-sm btn-ghost" href={edit}>Open in Policies</Link>
+      </div>
+      <Failed error={error} what="realtime policies" />
+      <table className="ov-table pa-table">
+        <thead><tr><th>Policy</th><th>Allows</th><th>Roles</th><th>When</th></tr></thead>
+        {!pols ? <LoadingRows cols={4} /> : (
+          <tbody>
+            {pols.map((p) => (
+              <tr key={p.name}>
+                <td><span className="t">{p.name}</span></td>
+                <td>{p.cmd === "SELECT" ? <Pill>join, receive</Pill> : p.cmd === "INSERT" ? <Pill tone="brand">send, track</Pill> : <Pill>{p.cmd.toLowerCase()}</Pill>}</td>
+                <td className="muted">{p.roles.join(", ") || "public"}</td>
+                <td className="mono muted">{p.using ?? p.check ?? "true"}</td>
+              </tr>
+            ))}
+          </tbody>
+        )}
+      </table>
+      {pols && !pols.length && !error && (
+        <Empty icon="radio" title="No realtime policy">
+          Private channels (<code className="inline">config: {"{ private: true }"}</code>) admit only the service key until a policy on <code className="inline">realtime.messages</code> lets people in.
+        </Empty>
+      )}
+      {settings && (
+        <Callout tone="info" title="How access is decided">
+          Select policies let a person join a private channel and receive its broadcasts and presence; insert policies let them send. <code className="inline">realtime.topic()</code> is the channel&apos;s name; <code className="inline">extension</code> is <code className="inline">broadcast</code> or <code className="inline">presence</code>. Presence holds at most {num(settings.presence_limit)} clients a channel.
+        </Callout>
+      )}
+    </div>
+  );
+}
+
 function Clients({ d }: { d: Inspect | undefined }) {
   const [find, setFind] = useState("");
   const f = find.trim().toLowerCase();
@@ -269,7 +354,7 @@ function Clients({ d }: { d: Inspect | undefined }) {
                   <td>
                     {s.topics.length ? s.topics.map((t) => (
                       <div key={t.name} className="mono sr-topic">
-                        <b>{topicOf(t.name)}</b>{" "}
+                        <b>{topicOf(t.name)}</b>{t.private ? " (private)" : ""}{" "}
                         <span className="muted">{t.listens.length ? t.listens.map((l) => `${l.event} ${l.schema}.${l.table ?? "*"}${l.filter ? ` ${l.filter}` : ""}`).join("; ") : "broadcast"}</span>
                       </div>
                     )) : <span className="muted">nothing yet</span>}

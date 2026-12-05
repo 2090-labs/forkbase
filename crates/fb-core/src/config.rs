@@ -279,12 +279,23 @@ impl Default for Rest {
 }
 
 /// Changes pushed to browsers over WebSocket (`/realtime/v1`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Realtime {
     /// The tables whose changes are sent (`schema.table`, or `table` in the first REST schema). Tables can also be
     /// added while running, with the service key (`POST /realtime/v1/tables`).
     pub tables: Vec<String>,
+    /// Only private channels (`config.private: true`, decided by the policies on `realtime.messages`) may be joined;
+    /// public ones are refused. The dashboard can change it while running (its choice wins over this).
+    pub private_only: bool,
+    /// The most clients tracked in one channel's presence (a client tracks one entry per channel).
+    pub presence_limit: usize,
+}
+
+impl Default for Realtime {
+    fn default() -> Self {
+        Realtime { tables: vec![], private_only: false, presence_limit: 1000 }
+    }
 }
 
 /// Where storage keeps files' bytes.
@@ -679,6 +690,8 @@ const VARS: &[(&str, &[&str])] = &[
     ("rest.schemas", &["FORKBASE_REST_SCHEMAS"]),
     ("rest.max_rows", &["FORKBASE_MAX_ROWS"]),
     ("realtime.tables", &["FORKBASE_REALTIME_TABLES"]),
+    ("realtime.private_only", &["FORKBASE_REALTIME_PRIVATE_ONLY"]),
+    ("realtime.presence_limit", &["FORKBASE_REALTIME_PRESENCE_LIMIT"]),
     ("storage.backend", &["FORKBASE_STORAGE_BACKEND"]),
     ("storage.path", &["FORKBASE_STORAGE_PATH"]),
     ("storage.file_size_limit", &["FORKBASE_FILE_SIZE_LIMIT"]),
@@ -857,6 +870,11 @@ impl Config {
                         v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of rows")))?
                 }
                 "FORKBASE_REALTIME_TABLES" => f.realtime.tables = list(&v),
+                "FORKBASE_REALTIME_PRIVATE_ONLY" => f.realtime.private_only = flag(&k, &v)?,
+                "FORKBASE_REALTIME_PRESENCE_LIMIT" => {
+                    f.realtime.presence_limit =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of clients")))?
+                }
                 "FORKBASE_STORAGE_BACKEND" => f.storage.backend = v.parse()?,
                 "FORKBASE_STORAGE_PATH" => f.storage.path = Some(PathBuf::from(v)),
                 "FORKBASE_FILE_SIZE_LIMIT" => {
@@ -1033,7 +1051,7 @@ impl Config {
         if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
             return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
         }
-        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "forkbase" | "agents" | "jobs" | "mcp" | "observe" | "pg_catalog" | "information_schema")) {
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "forkbase" | "agents" | "jobs" | "mcp" | "observe" | "realtime" | "pg_catalog" | "information_schema")) {
             return Err(ConfigError::Invalid("rest.schemas: Forkbase's own and the system's schemas are not served".into()));
         }
         if self.rest.max_rows == 0 {
@@ -1043,6 +1061,9 @@ impl Config {
             if !t.split('.').all(ident) || t.split('.').count() > 2 {
                 return Err(ConfigError::Invalid(format!("realtime.tables {t:?}: schema.table or table")));
             }
+        }
+        if self.realtime.presence_limit == 0 || self.realtime.presence_limit > 100_000 {
+            return Err(ConfigError::Invalid("realtime.presence_limit: between 1 and 100000 clients".into()));
         }
         let st = &self.storage;
         if st.file_size_limit == 0 {
@@ -1149,7 +1170,9 @@ impl Config {
              # [auth.google]\n# client_id = \"...\"   # client_secret: FORKBASE_GOOGLE_CLIENT_SECRET\n\
              # [auth.github]\n# client_id = \"...\"   # client_secret: FORKBASE_GITHUB_CLIENT_SECRET\n\n\
              [rest]\nschemas = [\"public\"]\nmax_rows = 1000\n\n\
-             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\n\
+             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\
+             private_only = false   # true: only private channels, decided by policies on realtime.messages\n\
+             presence_limit = 1000   # clients tracked in one channel's presence\n\n\
              [storage]\nbackend = \"local\"   # or \"s3\" (s3_bucket, s3_region, s3_endpoint; AWS_* credentials)\n\
              # path = \"storage\"   # local backend: inside the data folder\n\
              file_size_limit = 52428800   # bytes\n\n\

@@ -756,8 +756,9 @@ The service key or a team admin applies; anyone on the team reads. See [HTTP ref
 
 # Realtime
 
-`/realtime/v1/websocket?apikey=<key>&vsn=1.0.0` speaks the protocol supabase-js uses. Two things travel over it:
-**table changes** and **broadcast** messages.
+`/realtime/v1/websocket?apikey=<key>&vsn=1.0.0` speaks the protocol supabase-js uses. Three things travel over it:
+**table changes**, **broadcast** messages and **presence**, on public channels or on private ones that row-level
+security policies guard.
 
 ```ts
 const channel = supabase
@@ -806,13 +807,98 @@ room.on("broadcast", { event: "cursor" }, ({ payload }) => draw(payload)).subscr
 room.send({ type: "broadcast", event: "cursor", payload: { x: 10, y: 20 } });
 ```
 
+A broadcast can also come from the database, or over HTTP (supabase-js does this when it sends on a channel it
+has not joined):
+
+```sql
+select realtime.send('{"text": "hi"}'::jsonb, 'message', 'room-1', false);   -- payload, event, topic, private
+```
+
+```bash
+curl -X POST $URL/realtime/v1/api/broadcast -H "apikey: $ANON" -H "content-type: application/json" \
+  -d '{"messages": [{"topic": "room-1", "event": "message", "payload": {"text": "hi"}, "private": false}]}'
+```
+
+`realtime.send` writes a row to `realtime.messages`, which every Forkbase on the database sends on. Its `private`
+defaults to `true`. It runs as its caller, so for anyone but the database owner the insert policies below apply; a
+refused send is a warning, not an error. The HTTP endpoint answers `202`; it takes up to 100 messages, and a private
+one needs the service key or a person (`Authorization: Bearer <access token>`) whose insert policies allow it.
+Forkbase removes rows from `realtime.messages` after three days.
+
+## Presence
+
+Who is on a channel, as supabase-js tracks it:
+
+```ts
+const room = supabase.channel("room-1", { config: { presence: { key: user.id } } });
+room
+  .on("presence", { event: "sync" }, () => console.log(room.presenceState()))
+  .on("presence", { event: "join" }, ({ key, newPresences }) => console.log(key, newPresences))
+  .on("presence", { event: "leave" }, ({ key, leftPresences }) => console.log(key, leftPresences))
+  .subscribe(async (status) => {
+    if (status === "SUBSCRIBED") await room.track({ online_at: new Date().toISOString() });
+  });
+```
+
+- After joining, a client gets the channel's state (`presence_state`), then every change (`presence_diff`).
+- Each client has one entry a channel, under its presence key (made up when empty). Tracking again replaces it.
+- An entry ends when its client calls `untrack()`, leaves the channel, or its socket closes or is silent for 60 s.
+- A channel holds at most `realtime.presence_limit` clients (default 1000); a state is at most 16 KB of JSON.
+
+## Private channels
+
+A channel joined with `private: true` is guarded by row-level security policies on `realtime.messages`, as in
+Supabase. Joining one takes a signed-in person's access token (supabase-js sends it) or the service key.
+
+```ts
+const room = supabase.channel("room:1", { config: { private: true } });
+```
+
+When someone joins, Forkbase asks the database as that person (their role and claims, with `realtime.topic()` set to
+the channel's name) and rolls everything back afterwards:
+
+- **select** on a row with `extension = 'broadcast'` or `'presence'`: they may join and receive that kind of
+  message. With neither, the join is refused.
+- **insert** of such a row: they may send broadcasts, or track presence.
+
+```sql
+create policy "members receive" on realtime.messages for select to authenticated
+  using (realtime.topic() = 'room:1' and extension in ('broadcast', 'presence'));
+
+create policy "members send" on realtime.messages for insert to authenticated
+  with check (realtime.topic() = 'room:1' and extension in ('broadcast', 'presence'));
+
+-- a channel per person: user:<their id>
+create policy "own channel" on realtime.messages for all to authenticated
+  using (realtime.topic() = 'user:' || auth.uid())
+  with check (realtime.topic() = 'user:' || auth.uid());
+```
+
+With no policy, a private channel admits only the service key. The policies are asked again when supabase-js sends a
+fresh access token. A public and a private channel with the same name are separate channels: messages to one never
+reach the other. The dashboard's Policies page edits these policies too (`realtime.messages`).
+
+### Only private channels
+
+Set `realtime.private_only = true` (or `FORKBASE_REALTIME_PRIVATE_ONLY=true`), or turn on **Only private channels**
+on the dashboard's Realtime page (Access). Then joining a public channel, or sending a public broadcast over HTTP, is
+refused for everyone but the service key. The dashboard's choice is kept in the database, reaches every server
+within seconds, and wins over the file's until you go back to it. With the service key:
+
+```bash
+curl $URL/realtime/v1/settings -H "authorization: Bearer $SERVICE"
+curl -X PATCH $URL/realtime/v1/settings -H "authorization: Bearer $SERVICE" -d '{"private_only": true}'   # null: the file's
+```
+
 ## Limits
 
 - Changes travel by Postgres `LISTEN`/`NOTIFY`, so every Forkbase server on the same database sends them.
 - A row over about 8 KB arrives without its values (`too_big`); read it over REST.
 - Changes made while Forkbase reconnects to the database are not sent. Read the table again when a channel reconnects.
 - In chronos mode, rows an agent's merge wrote are not sent (the engine merges without running triggers).
-- Not yet: presence, private channels.
+- Presence, and broadcasts between sockets, stay on the server the sockets are connected to. With several servers
+  on one database, put a channel's clients on one server (sticky sessions); broadcasts from the database and over
+  HTTP reach every server.
 
 
 ---
@@ -2830,6 +2916,8 @@ A provider is on when it has both an id and a secret.
 | Key | Variable | Default | |
 |---|---|---|---|
 | `tables` | `FORKBASE_REALTIME_TABLES` (commas) | `[]` | tables whose changes are sent: `schema.table` or `table` |
+| `private_only` | `FORKBASE_REALTIME_PRIVATE_ONLY` | `false` | only private channels may be joined (the dashboard's choice, if set, wins) |
+| `presence_limit` | `FORKBASE_REALTIME_PRESENCE_LIMIT` | `1000` | most clients tracked in one channel's presence (1 to 100000) |
 
 ## `[storage]`
 
@@ -3829,6 +3917,8 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, POST | `/tables` | S |
 | DELETE | `/tables/{schema.table}` | S |
 | GET | `/inspect` | S |
+| POST | `/api/broadcast` | A, U, S (private messages: S, or U as `realtime.messages` insert policies allow) |
+| GET, PATCH | `/settings` (`private_only`) | S |
 
 ## `/storage/v1`
 

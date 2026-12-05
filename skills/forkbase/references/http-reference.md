@@ -62,6 +62,8 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, POST | `/tables` | S |
 | DELETE | `/tables/{schema.table}` | S |
 | GET | `/inspect` | S |
+| POST | `/api/broadcast` | A, U, S (private messages: S, or U as `realtime.messages` insert policies allow) |
+| GET, PATCH | `/settings` (`private_only`) | S |
 
 ## `/storage/v1`
 

@@ -43,12 +43,16 @@ const COVER: { k: Cover; label: string; color: string }[] = [
 const CMD_COLOR: Record<Cmd, string> = { SELECT: "var(--chart-1)", INSERT: "var(--chart-2)", UPDATE: "var(--chart-4)", DELETE: "var(--chart-3)", ALL: "var(--fg-lighter)" };
 type Filter = "all" | Cover;
 
-/** The served tables (and storage.objects), whether row level security is on, and every policy on them. */
+/** Forkbase's own tables whose policies people write: storage.objects (files) and realtime.messages (private
+ *  realtime channels). */
+const OWN = (r: { schema: string }) => r.schema === "storage" || r.schema === "realtime";
+
+/** The served tables (and storage.objects, realtime.messages), whether row level security is on, and every policy on them. */
 function useRls(schemas: string[]) {
   const [rels, setRels] = useState<Rel[] | null>(null);
   const [pols, setPols] = useState<Policy[]>([]);
   const [error, setError] = useState<Error | null>(null);
-  const where = (s: string, t: string) => `(${s} in (${schemas.map(lit).join(", ") || "''"}) or (${s} = 'storage' and ${t} = 'objects'))`;
+  const where = (s: string, t: string) => `(${s} in (${schemas.map(lit).join(", ") || "''"}) or (${s} = 'storage' and ${t} = 'objects') or (${s} = 'realtime' and ${t} = 'messages'))`;
   const load = async () => {
     try {
       const [a, b] = await runSql(
@@ -56,7 +60,7 @@ function useRls(schemas: string[]) {
                 has_table_privilege('anon', c.oid, 'select,insert,update,delete') or has_table_privilege('authenticated', c.oid, 'select,insert,update,delete') as api
            from pg_class c join pg_namespace n on n.oid = c.relnamespace
           where c.relkind in ('r', 'p') and ${where("n.nspname", "c.relname")}
-          order by n.nspname = 'storage', n.nspname, c.relname;
+          order by n.nspname in ('storage', 'realtime'), n.nspname, c.relname;
          select schemaname as schema, tablename as "table", policyname as name, permissive, roles::text as roles, cmd, qual, with_check
            from pg_policies where ${where("schemaname", "tablename")} order by policyname;`,
       );
@@ -100,7 +104,7 @@ export default function Policies() {
   const state = new Map((rels ?? []).map((r) => [key(r), cover(r, count(r))]));
   const byCover = (c: Cover) => (rels ?? []).filter((r) => state.get(key(r)) === c).length;
   const shown = (rels ?? []).filter((r) => key(r).toLowerCase().includes(find.toLowerCase()) && (filter === "all" || state.get(key(r)) === filter));
-  const off = (rels ?? []).filter((r) => !r.rls && r.api && r.schema !== "storage");
+  const off = (rels ?? []).filter((r) => !r.rls && r.api && !OWN(r));
   const nRls = (rels ?? []).filter((r) => r.rls).length;
   const cmdCounts = (["SELECT", "INSERT", "UPDATE", "DELETE", "ALL"] as Cmd[]).map((c) => ({ key: c, label: <span className="mono">{c}</span>, n: pols.filter((p) => p.cmd === c).length, color: CMD_COLOR[c] }));
   const restrictive = pols.filter((p) => !p.permissive).length;
@@ -246,6 +250,7 @@ export default function Policies() {
                 {coverPill(r)}
                 {cmds.map((c) => <span key={c} className="ag-tag">{c.toLowerCase()}</span>)}
                 {r.schema === "storage" && <span>files in every bucket</span>}
+                {r.schema === "realtime" && <span>private realtime channels</span>}
               </>
             }
             aside={<span className="num muted">{mine.length ? `${mine.length} ${mine.length === 1 ? "policy" : "policies"}` : "none"}</span>}
@@ -314,7 +319,12 @@ export default function Policies() {
             {!r.rls && r.api && (
               <Callout tone="bad" title="Anyone with the anon key can reach every row">Turn on row level security, then add a policy for what people may do.</Callout>
             )}
-            {!r.api && r.schema !== "storage" && (
+            {r.schema === "realtime" && (
+              <Callout tone="info" title="Private realtime channels">
+                Select decides who may join a channel and receive its <code className="inline">broadcast</code> or <code className="inline">presence</code>; insert, who may send them. <code className="inline">realtime.topic()</code> is the channel&apos;s name.
+              </Callout>
+            )}
+            {!r.api && !OWN(r) && (
               <Callout tone="info" title="Service key only">
                 anon and authenticated have no grant on it. <Link href={`/tables/?t=${encodeURIComponent(key(r))}`} style={{ textDecoration: "underline" }}>Open it to the API</Link> under Structure.
               </Callout>
@@ -379,6 +389,24 @@ function owner(t: Table | undefined): string {
 }
 
 function templates(rel: Rel, t: Table | undefined): Template[] {
+  if (rel.schema === "realtime")
+    return [
+      {
+        label: "Signed-in people join a channel",
+        hint: "Receive broadcasts and presence on room:1",
+        d: { name: "Join room 1", cmd: "SELECT", roles: ["authenticated"], using: "realtime.topic() = 'room:1' and extension in ('broadcast', 'presence')", check: "" },
+      },
+      {
+        label: "Signed-in people send on a channel",
+        hint: "Broadcast and track presence on room:1",
+        d: { name: "Send in room 1", cmd: "INSERT", roles: ["authenticated"], using: "", check: "realtime.topic() = 'room:1' and extension in ('broadcast', 'presence')" },
+      },
+      {
+        label: "Each person has a channel of their own",
+        hint: "user:<user id>",
+        d: { name: "Own channel", cmd: "ALL", roles: ["authenticated"], using: "realtime.topic() = 'user:' || auth.uid()", check: "realtime.topic() = 'user:' || auth.uid()" },
+      },
+    ];
   if (rel.schema === "storage")
     return [
       { label: "Anyone can read files in a bucket", hint: "Public reads, one bucket", d: { name: "Anyone reads avatars", cmd: "SELECT", roles: ["anon", "authenticated"], using: "bucket_id = 'avatars'", check: "" } },
