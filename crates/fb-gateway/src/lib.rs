@@ -15,6 +15,7 @@
 
 mod actions;
 mod connections;
+mod guard;
 mod llm;
 mod net;
 mod prices;

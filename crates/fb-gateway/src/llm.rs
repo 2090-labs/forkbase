@@ -11,6 +11,10 @@
 //!   the call's `max_tokens` to what is left. One call can still go past a cost budget by what it costs.
 //! - **Metering:** from the answer's `usage` (the final SSE events when streamed; `stream_options.include_usage` is
 //!   asked of OpenAI). No usage: the call is `unmetered`, never failed.
+//! - **Guardrails:** the policy's `[forkbase.guardrails]` (`fb_agents::guardrails`): `max_model_calls`; content rules on
+//!   what is sent (redacted before it leaves, or the call refused) and on a whole answer (redacted, or refused after it
+//!   is paid for). A streamed answer is passed on as it comes and read when it ends: what an output rule would redact
+//!   or block holds the run instead, unless the policy has `streams = "refuse"`.
 
 use crate::Gateway;
 use crate::connections::Conn;
@@ -20,6 +24,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
+use crate::guard;
+use fb_agents::guardrails::{Act, Dir, Guardrails, Hit, worst};
 use fb_agents::usage::{Price, Spend, Spender, day_of, dollars, micros, usd};
 use fb_agents::{Fail, Res};
 use futures_util::StreamExt;
@@ -227,11 +233,13 @@ struct Sse {
     line: Vec<u8>,
     skipping: bool,
     usage: Usage,
+    /// The answer's text, kept (to 1 MB) when output guardrails read it at the end.
+    text: Option<String>,
 }
 
 impl Sse {
     fn new(format: Format) -> Sse {
-        Sse { format, line: vec![], skipping: false, usage: Usage::default() }
+        Sse { format, line: vec![], skipping: false, usage: Usage::default(), text: None }
     }
     fn feed(&mut self, chunk: &[u8]) {
         for &b in chunk {
@@ -260,6 +268,11 @@ impl Sse {
         }
         if let Ok(v) = serde_json::from_str::<Value>(data) {
             self.usage.read(self.format, &v);
+            if let Some(t) = &mut self.text
+                && t.len() < 1 << 20
+            {
+                guard::delta_text(self.format == Format::Anthropic, &v, t);
+            }
         }
     }
 }
@@ -388,6 +401,13 @@ impl Gateway {
             out.extend(embeddings_of(&text, chunk.len()).map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "embedding_failed", format!("{}: {e}", conn.name)))?);
         }
         Ok(out)
+    }
+
+    /// Keeps what the guardrails found.
+    async fn guarded(&self, who: &Spender, hits: &[Hit]) {
+        if let Some(a) = self.agents() {
+            a.record_hits(&who.hit_ctx(), hits).await;
+        }
     }
 
     /// Refuses a call before it is made, with its `llm` ledger entry (`result: refused`).
@@ -524,6 +544,43 @@ impl Gateway {
             (Some(a), Some(_)) => Some(agents.agent_day_spend(a, &day_of(crate::now_ms())).await?),
             _ => None,
         };
+        let g: Guardrails = who.rules.guardrails.clone();
+        if let (Some(max), Some(_)) = (g.max_model_calls, &who.run)
+            && spent.calls >= max
+        {
+            let hit = Hit::new("limit", "max_model_calls", "run", Act::Block, format!("{} model calls, the policy allows {max}", spent.calls));
+            self.guarded(&who, std::slice::from_ref(&hit)).await;
+            return Err(self.refuse(
+                &who,
+                &asked_model,
+                Fail::new(StatusCode::TOO_MANY_REQUESTS, "guardrail_limit", format!("the run made {} model calls: its policy allows {max} (max_model_calls)", spent.calls)),
+            ));
+        }
+        let stream_asked = body["stream"] == true;
+        if stream_asked && g.refuse_streams && g.checks_output() && g.output_rewrites() {
+            return Err(self.refuse(
+                &who,
+                &asked_model,
+                Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "guardrail_stream",
+                    format!("policy {}'s guardrails rewrite answers, which a stream can't take back: call without stream", who.policy),
+                ),
+            ));
+        }
+        if g.checks_content() {
+            let hits = guard::apply(&g, Dir::Input, &mut body, guard::input, f == Format::Anthropic);
+            if !hits.is_empty() {
+                self.guarded(&who, &hits).await;
+            }
+            if worst(&hits) == Some(Act::Block) {
+                return Err(self.refuse(
+                    &who,
+                    &asked_model,
+                    Fail::new(StatusCode::FORBIDDEN, "guardrail_blocked", format!("policy {}'s guardrails block this call: {}", who.policy, fb_agents::guardrails::words(&hits))),
+                ));
+            }
+        }
         let limit_key = match f {
             Format::Anthropic => "max_tokens",
             Format::OpenAi if body.get("max_completion_tokens").is_some() => "max_completion_tokens",
@@ -542,7 +599,7 @@ impl Gateway {
         {
             body[limit_key] = json!(n);
         }
-        let stream = body["stream"] == true;
+        let stream = stream_asked;
         if stream && conn.kind == "openai" {
             body["stream_options"]["include_usage"] = json!(true);
         }
@@ -621,7 +678,12 @@ impl Gateway {
         let is_sse = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("text/event-stream"));
         if is_sse && status.is_success() {
             // pass each chunk on as it comes, reading usage on the way; record when the stream ends or is dropped
-            let meter = Metered { sse: Sse::new(f), call: Some(call), failed: None };
+            let mut sse = Sse::new(f);
+            let guard_out = g.checks_output().then(|| (g.clone(), who.clone()));
+            if guard_out.is_some() {
+                sse.text = Some(String::new());
+            }
+            let meter = Metered { sse, call: Some(call), failed: None, guard: guard_out };
             let meter = Arc::new(Mutex::new(meter));
             let m2 = meter.clone();
             let s = resp.bytes_stream().map(move |chunk| {
@@ -666,6 +728,25 @@ impl Gateway {
         if let Some(e) = error {
             return Err(Fail::new(StatusCode::BAD_GATEWAY, "provider_failed", e));
         }
+        if status.is_success()
+            && g.checks_output()
+            && let Ok(mut answer) = serde_json::from_slice::<Value>(&bytes)
+        {
+            let hits = guard::apply(&g, Dir::Output, &mut answer, guard::output, f == Format::Anthropic);
+            if !hits.is_empty() {
+                self.guarded(&who, &hits).await;
+                if worst(&hits) == Some(Act::Block) {
+                    return Err(Fail::new(
+                        StatusCode::FORBIDDEN,
+                        "guardrail_blocked",
+                        format!("policy {}'s guardrails block this answer: {}", who.policy, fb_agents::guardrails::words(&hits)),
+                    ));
+                }
+                if hits.iter().any(|h| h.act == Act::Redact) {
+                    bytes = answer.to_string().into_bytes();
+                }
+            }
+        }
         Ok((status, headers, Body::from(bytes)).into_response())
     }
 }
@@ -675,6 +756,8 @@ struct Metered {
     sse: Sse,
     call: Option<Call>,
     failed: Option<String>,
+    /// Output guardrails, read over the whole answer when it ends.
+    guard: Option<(Guardrails, Spender)>,
 }
 
 /// Records the call when the stream is dropped: done, broken, or the client gone.
@@ -686,7 +769,26 @@ impl Drop for MeterDrop {
         if let Some(call) = m.call.take() {
             let usage = m.sse.usage.clone();
             let failed = m.failed.take();
-            tokio::spawn(async move { call.finish(usage, failed).await });
+            let gw = call.g.clone();
+            let guard = m.guard.take();
+            let text = m.sse.text.take();
+            tokio::spawn(async move {
+                call.finish(usage, failed).await;
+                if let (Some((g, who)), Some(mut text)) = (guard, text) {
+                    // a stream went out as it came: what would be redacted or blocked holds the run instead
+                    let hits: Vec<Hit> = g
+                        .apply(&mut text, Dir::Output, false)
+                        .into_iter()
+                        .map(|mut h| {
+                            if matches!(h.act, Act::Redact | Act::Block) {
+                                h.act = Act::Hold;
+                            }
+                            h
+                        })
+                        .collect();
+                    gw.guarded(&who, &hits).await;
+                }
+            });
         }
     }
 }

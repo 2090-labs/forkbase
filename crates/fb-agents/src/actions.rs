@@ -350,6 +350,8 @@ pub struct Rules {
     /// `tools`: the tool gateway's tools its runs may call, by id (`linear__create_issue`), `<connection>__*` or `*`.
     /// None: every tool assigned to the agent.
     pub tools: Option<Vec<String>>,
+    /// `[forkbase.guardrails]`: checks on what its runs say, send and change (`crate::guardrails`).
+    pub guardrails: crate::guardrails::Guardrails,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,6 +373,7 @@ impl Default for Rules {
             over_budget: OverBudget::Hold,
             require_run: false,
             tools: None,
+            guardrails: Default::default(),
         }
     }
 }
@@ -489,10 +492,14 @@ impl Rules {
                         .collect::<Result<Vec<_>, _>>()?;
                     rules.tools = Some(list);
                 }
+                "guardrails" => {
+                    let t = v.as_table().ok_or("forkbase.guardrails: a table ([forkbase.guardrails])")?;
+                    rules.guardrails = crate::guardrails::Guardrails::parse(t)?;
+                }
                 other => {
                     return Err(format!(
                         "forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects, models, max_cost_usd, \
-                         max_tokens, agent_daily_cost_usd, over_budget, require_run, tools)"
+                         max_tokens, agent_daily_cost_usd, over_budget, require_run, tools, guardrails)"
                     ))
                 }
             }

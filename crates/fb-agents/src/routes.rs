@@ -35,6 +35,10 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/policies"), get(policies))
         .route(&format!("{p}/policies/check"), post(check_policy))
         .route(&format!("{p}/policies/{{name}}"), put(save_policy).delete(drop_policy))
+        .route(&format!("{p}/guardrails"), get(guardrails))
+        .route(&format!("{p}/guardrails/hits"), get(guardrail_hits))
+        .route(&format!("{p}/guardrails/test"), post(test_guardrails))
+        .route(&format!("{p}/guardrails/{{policy}}"), put(save_guardrails))
         .with_state(a)
 }
 
@@ -492,20 +496,150 @@ async fn save_policy(State(a): State<Agents>, h: HeaderMap, Path(name): Path<Str
     if text.len() > POLICY_MAX {
         return Err(Fail::bad(format!("a policy file is at most {} KB", POLICY_MAX / 1024)));
     }
+    let created = write_policy(&a, &name, &path, text).await?;
+    ok(json!({ "name": name, "saved": true, "created": created }))
+}
+
+/// Writes policy `name`'s file and applies it; a file the engine refuses is put back. Whether the file is new.
+async fn write_policy(a: &Agents, name: &str, path: &std::path::Path, text: &str) -> Res<bool> {
     crate::policies::parse(text).map_err(|e| Fail::bad(format!("{name}.toml: {e}")))?;
     if let Some(ws) = a.ws() {
-        ws.ensure(&a).await?;
+        ws.ensure(a).await?;
     }
-    let before = std::fs::read_to_string(&path).ok();
-    put_file(&path, Some(text)).map_err(|e| Fail::internal(format!("{}: {e}", path.display())))?;
+    let before = std::fs::read_to_string(path).ok();
+    put_file(path, Some(text)).map_err(|e| Fail::internal(format!("{}: {e}", path.display())))?;
     if let Err(e) = a.sync_policies().await {
-        if let Err(e2) = put_file(&path, before.as_deref()) {
+        if let Err(e2) = put_file(path, before.as_deref()) {
             tracing::warn!("putting back {}: {e2}", path.display());
         }
         let _ = a.sync_policies().await;
         return Err(Fail::bad(e));
     }
-    ok(json!({ "name": name, "saved": true, "created": before.is_none() }))
+    Ok(before.is_none())
+}
+
+/// `GET /guardrails`: each policy file's guardrails (its `[forkbase.guardrails]` as JSON, one line per rule, or why
+/// it doesn't parse), the agents that keep to it, and the names the rules use.
+async fn guardrails(State(a): State<Agents>, h: HeaderMap) -> Out {
+    service(&a.who(&h).await?)?;
+    let files = crate::policies::files(a.cfg());
+    let c = a.db().conn().await?;
+    let mut users: HashMap<String, Vec<String>> = HashMap::new();
+    for r in c.query("select name, policy from agents.agents where not disabled order by name", &[]).await? {
+        let policy = r.get::<_, Option<String>>(1).unwrap_or_else(|| a.cfg().default_policy.clone());
+        users.entry(policy).or_default().push(r.get(0));
+    }
+    let mut names: Vec<String> = files.keys().cloned().collect();
+    if !names.contains(&a.cfg().default_policy) {
+        names.push(a.cfg().default_policy.clone());
+    }
+    names.sort();
+    let list: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let text = files.get(name);
+            let parsed = text.map(|t| crate::actions::Rules::parse(t));
+            let (summary, error) = match &parsed {
+                Some(Ok(r)) => (r.guardrails.summary(), None),
+                Some(Err(e)) => (vec![], Some(e.clone())),
+                None => (vec![], None),
+            };
+            json!({
+                "name": name, "file": text.is_some(), "default": *name == a.cfg().default_policy,
+                "guardrails": text.map(|t| crate::guardrails::raw_of(t)).unwrap_or(Value::Null),
+                "summary": summary, "error": error, "agents": users.get(name).cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    ok(json!({
+        "policies": list,
+        "pii_kinds": crate::guardrails::PII_KINDS,
+        "actions": ["redact", "block", "hold", "flag"],
+    }))
+}
+
+/// `PUT /guardrails/:policy {guardrails}`: sets a policy's `[forkbase.guardrails]` (an object in its shape; null or
+/// `{}` removes it), keeping the rest of its file, and applies the file. A policy with no file gets one: the default
+/// policy's keeps `max_deletes = 0`, which it has when no file defines it; any other must be made first.
+async fn save_guardrails(State(a): State<Agents>, h: HeaderMap, Path(name): Path<String>, b: axum::body::Bytes) -> Out {
+    service(&a.who(&h).await?)?;
+    let path = policy_path(&a, &name)?;
+    let req = body(&b)?;
+    let g = req.get("guardrails").filter(|g| !g.is_null());
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) if name == a.cfg().default_policy => "# the default policy: runs without one keep to it\nmax_deletes = 0\n".to_string(),
+        Err(_) => return Err(Fail::not_found(format!("no file {name}.toml: make the policy first (Agents, Policies)"))),
+    };
+    let out = crate::guardrails::set_in_policy(&text, g).map_err(|e| Fail::bad(format!("{name}.toml: {e}")))?;
+    if out.len() > POLICY_MAX {
+        return Err(Fail::bad(format!("a policy file is at most {} KB", POLICY_MAX / 1024)));
+    }
+    let created = write_policy(&a, &name, &path, &out).await?;
+    let rules = crate::actions::Rules::parse(&out).map_err(Fail::bad)?;
+    ok(json!({ "name": name, "saved": true, "created": created, "toml": out, "summary": rules.guardrails.summary() }))
+}
+
+/// `GET /guardrails/hits?run=&agent=&kind=&action=&limit=&before=`: what guardrails found, newest first, and the last
+/// day's counts.
+async fn guardrail_hits(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
+    service(&a.who(&h).await?)?;
+    ok(a.list_hits(&q).await?)
+}
+
+/// `POST /guardrails/test {policy | toml | guardrails, text, dir?, from_tool?, tool?, arguments?}`: what a policy's
+/// guardrails (as saved, a whole file's text, or a `[forkbase.guardrails]` object) would find in `text` going `dir`
+/// (`input`, the default, or `output`), and the text as it would leave; with `tool` and `arguments`, what they say of
+/// that call. Nothing is kept.
+async fn test_guardrails(State(a): State<Agents>, h: HeaderMap, b: axum::body::Bytes) -> Out {
+    use crate::guardrails::{Dir, Guardrails, worst};
+    service(&a.who(&h).await?)?;
+    let req = body(&b)?;
+    let g: Guardrails = match (&req["guardrails"], req["toml"].as_str(), req["policy"].as_str()) {
+        (Value::Object(_), _, _) => {
+            let text = crate::guardrails::set_in_policy("", Some(&req["guardrails"])).map_err(Fail::bad)?;
+            crate::actions::Rules::parse(&text).map_err(Fail::bad)?.guardrails
+        }
+        (_, Some(t), _) => {
+            if t.len() > POLICY_MAX {
+                return Err(Fail::bad(format!("a policy file is at most {} KB", POLICY_MAX / 1024)));
+            }
+            crate::actions::Rules::parse(t).map_err(Fail::bad)?.guardrails
+        }
+        (_, None, Some(p)) if plain_name(p) => a.forkbase_rules_for(Some(p)).guardrails,
+        _ => return Err(Fail::bad("policy, toml or guardrails: the guardrails to try")),
+    };
+    let mut out = json!({ "summary": g.summary() });
+    if let Some(text) = req["text"].as_str() {
+        if text.len() > 256 * 1024 {
+            return Err(Fail::bad("text: at most 256 KB"));
+        }
+        let dir = match req["dir"].as_str() {
+            None | Some("input") => Dir::Input,
+            Some("output") => Dir::Output,
+            Some(x) => return Err(Fail::bad(format!("dir is input or output, not {x}"))),
+        };
+        let from_tool = req["from_tool"].as_bool().unwrap_or(false);
+        let found: Vec<Value> = g
+            .scan(text, dir, from_tool)
+            .iter()
+            .map(|f| {
+                let start = text[..f.start].chars().count();
+                let end = start + text[f.start..f.end].chars().count();
+                json!({ "start": start, "end": end, "kind": f.kind, "what": f.what, "action": f.act.as_str() })
+            })
+            .collect();
+        let mut after = text.to_string();
+        let hits = g.apply(&mut after, dir, from_tool);
+        out["found"] = json!(found);
+        out["text"] = json!(after);
+        out["action"] = json!(worst(&hits).map(|x| x.as_str()));
+    }
+    if let Some(tool) = req["tool"].as_str() {
+        let broken = g.tool_args(tool, &req["arguments"]);
+        out["tool"] = json!({ "tool": tool, "allowed": broken.is_empty(), "broken": broken });
+    }
+    ok(out)
 }
 
 /// `DELETE /policies/:name`: drops the policy and its file. The default policy, and one an agent keeps to, stay.

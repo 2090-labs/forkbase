@@ -135,6 +135,10 @@ setup.sql = ["insert into claims (id, amount, status) values (1, 40, 'new')"]
   rows = [{ status = "approved" }]                  # or count = n
 
   [[case.expect]]
+  guardrail = "pii"                 # its policy's guardrails found this: a kind or what ("email", a tool)
+                                    # no_guardrail = true: found nothing (or "injection": nothing of that kind)
+
+  [[case.expect]]
   max_cost_usd = 0.05               # what its model calls cost, at most
   max_tokens = 20000                # tokens they used, at most
 ```
