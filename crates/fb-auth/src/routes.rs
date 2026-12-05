@@ -172,13 +172,16 @@ pub async fn open_session(auth: &Auth, user: &User, method: &str, h: &HeaderMap)
     let (ip, ua) = (ip(h), user_agent(h));
     let sid = store::open_session(auth.db(), &user.id, method, ip.as_deref(), ua.as_deref()).await?;
     event(auth, "signin", Some(&user.id), Some(&user.email), Some(h), json!({"method": method})).await;
-    issue(auth, user, &sid).await
+    let ends = store::Lifetimes::of(&auth.cfg()).ends(now());
+    issue(auth, user, &sid, ends).await
 }
 
-/// An access token and a fresh refresh token for session `sid` (Supabase's shape).
-pub async fn issue(auth: &Auth, user: &User, sid: &str) -> Res<Value> {
+/// An access token and a fresh refresh token for session `sid` (Supabase's shape). The access token lives
+/// `access_ttl_s`, but never past `ends`, when the session's lifetime is up.
+pub async fn issue(auth: &Auth, user: &User, sid: &str, ends: Option<i64>) -> Res<Value> {
     let t = now();
     let ttl = auth.cfg().access_ttl_s as i64;
+    let ttl = ends.map_or(ttl, |e| ttl.min(e - t).max(1));
     let access = auth
         .keys()
         .sign(json!({
@@ -482,19 +485,23 @@ async fn token(State(auth): State<Auth>, h: HeaderMap, Query(q): Query<GrantQuer
         "refresh_token" => {
             let rt = g.refresh_token.unwrap_or_default();
             let bad = || Fail::new(StatusCode::BAD_REQUEST, "invalid_grant", "the refresh token is not valid: sign in again");
-            match store::spend_refresh(auth.db(), &rt).await? {
+            match store::spend_refresh(auth.db(), &rt, store::Lifetimes::of(&auth.cfg())).await? {
                 Refresh::Invalid => Err(bad()),
+                Refresh::Expired { session, user_id } => {
+                    event(&auth, "session_expired", Some(&user_id), None, Some(&h), json!({"session": session})).await;
+                    Err(Fail::new(StatusCode::BAD_REQUEST, "session_expired", "the session has expired: sign in again"))
+                }
                 Refresh::Reused { session, user_id } => {
                     tracing::warn!(%session, "refresh token reused: session ended");
                     event(&auth, "refresh_reused", Some(&user_id), None, Some(&h), json!({"session": session})).await;
                     Err(bad())
                 }
-                Refresh::Ok { session, user_id } => {
+                Refresh::Ok { session, user_id, ends } => {
                     let user = store::user_by_id(auth.db(), &user_id).await?.ok_or_else(bad)?;
                     if user.disabled {
                         return Err(Fail::forbidden("this account is disabled"));
                     }
-                    Ok(Json(issue(&auth, &user, &session).await?))
+                    Ok(Json(issue(&auth, &user, &session, ends).await?))
                 }
             }
         }

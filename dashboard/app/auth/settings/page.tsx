@@ -86,7 +86,7 @@ export default function AuthSettingsPage() {
               <Health ok={data.email_on} label="Email" detail={String(value("email.mode") ?? "")} />
               <Health ok={data.google_on ? true : null} label="Google" logo={<Logo brand="google" size={13} />} />
               <Health ok={data.github_on ? true : null} label="GitHub" logo={<Logo brand="github" size={13} />} />
-              <Fact label="Session">{ttlLabel(Number(value("access_ttl_s") ?? 3600))}</Fact>
+              <Fact label="Sessions">{Number(value("session_ttl_s") ?? 0) > 0 ? ttlLabel(Number(value("session_ttl_s"))) : "never expire"}</Fact>
               {changes > 0 && <Fact label="Unsaved" tone="warn">{changes}</Fact>}
             </>
           ) : undefined
@@ -136,7 +136,27 @@ function Source({ name, st, set, draft }: P & { name: string }) {
   );
 }
 
-const ttlLabel = (s: number) => (s < 3600 ? `${s / 60} minutes` : s === 3600 ? "1 hour" : s < 86400 ? `${s / 3600} hours` : s === 86400 ? "1 day" : `${Math.round(s / 3600)} hours`);
+const unit = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const ttlLabel = (s: number) =>
+  s <= 0 ? "Never" : s < 3600 ? unit(Math.round(s / 60), "minute") : s < 86400 ? unit(Math.round(s / 3600), "hour") : s % 31536000 === 0 ? unit(s / 31536000, "year") : s % 604800 === 0 && s < 2592000 ? unit(s / 604800, "week") : unit(Math.round(s / 86400), "day");
+
+// A lifetime picked from `choices` (seconds; 0 is never), keeping a value set elsewhere that isn't one of them.
+function Ttl(p: P & { name: string; title: string; desc: React.ReactNode; choices: number[] }) {
+  const v = Number(p.value(p.name) ?? 0);
+  return (
+    <Row title={p.title} desc={p.desc}>
+      <div style={{ width: 240 }}>
+        <Select
+          label={p.title}
+          value={String(v)}
+          onChange={(x) => p.set(p.name, Number(x))}
+          options={[...p.choices, ...(p.choices.includes(v) ? [] : [v])].sort((a, b) => a - b).map((s) => ({ value: String(s), label: ttlLabel(s) }))}
+        />
+      </div>
+      <Source {...p} />
+    </Row>
+  );
+}
 
 function Row({ title, desc, children }: { title: string; desc?: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -216,7 +236,6 @@ function List(p: P & { name: string; title: string; desc?: React.ReactNode; plac
 }
 
 function Methods(p: P & { data: AuthSettings }) {
-  const ttl = Number(p.value("access_ttl_s") ?? 3600);
   const noMail = !p.data.email_on;
   return (
     <>
@@ -227,20 +246,12 @@ function Methods(p: P & { data: AuthSettings }) {
         <Bool {...p} name="require_verified" title="Verified addresses" label="A password sign-in waits until the address is verified" desc={noMail ? "Needs email, which is off." : undefined} />
       </Card>
       <Card title="Sessions" flush>
-        <Row title="Session length" desc="How long an access token lives before the app refreshes it. Shorter ends a removed person's access sooner.">
-          <div style={{ width: 240 }}>
-            <Select
-              label="Session length"
-              value={String(ttl)}
-              onChange={(v) => p.set("access_ttl_s", Number(v))}
-              options={[300, 900, 1800, 3600, 7200, 21600, 43200, 86400, ...([300, 900, 1800, 3600, 7200, 21600, 43200, 86400].includes(ttl) ? [] : [ttl])].map((s) => ({
-                value: String(s),
-                label: ttlLabel(s),
-              }))}
-            />
-          </div>
-          <Source {...p} name="access_ttl_s" />
-        </Row>
+        <Ttl {...p} name="access_ttl_s" title="Access token lifetime" choices={[300, 900, 1800, 3600, 7200, 21600, 43200, 86400, 604800]}
+          desc="How long an access token (the JWT) lives before the app refreshes it. Shorter ends a removed person's access sooner." />
+        <Ttl {...p} name="session_ttl_s" title="Session lifetime" choices={[0, 3600, 28800, 86400, 604800, 2592000, 7776000, 31536000]}
+          desc="How long people stay signed in after signing in, however often the app refreshes. Never: the refresh token keeps working until they sign out." />
+        <Ttl {...p} name="inactivity_ttl_s" title="Inactivity timeout" choices={[0, 3600, 86400, 604800, 1209600, 2592000, 7776000]}
+          desc="Signs people out when their app hasn't refreshed the session for this long. Keep it longer than the access token lifetime." />
       </Card>
     </>
   );

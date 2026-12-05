@@ -35,6 +35,8 @@ pub const REFRESH: Duration = Duration::from_secs(10);
 enum Ty {
     Bool,
     Int(u64, u64),
+    /// Seconds up to the most, or 0 / "never" for no limit.
+    Life,
     Text(usize),
     /// An absolute http(s) URL, or "" for none.
     Url,
@@ -52,6 +54,8 @@ const FIELDS: &[(&str, Ty)] = &[
     ("magic_links", Ty::Bool),
     ("require_verified", Ty::Bool),
     ("access_ttl_s", Ty::Int(60, 7 * 86_400)),
+    ("session_ttl_s", Ty::Life),
+    ("inactivity_ttl_s", Ty::Life),
     ("site_url", Ty::Url),
     ("redirect_urls", Ty::Urls),
     ("origins", Ty::Origins),
@@ -115,6 +119,17 @@ fn check(name: &str, v: &Value) -> Result<Value, String> {
             let n = v.as_u64().ok_or_else(|| want("a whole number"))?;
             if n < lo || n > hi {
                 return Err(want(&format!("from {lo} to {hi}")));
+            }
+            json!(n)
+        }
+        Ty::Life => {
+            let n = match v {
+                Value::String(s) => fb_core::config::parse_ttl(s),
+                _ => v.as_u64(),
+            }
+            .ok_or_else(|| want("a number of seconds, or \"never\""))?;
+            if n > fb_core::config::MAX_SESSION_TTL_S {
+                return Err(want(&format!("at most {} seconds (0: never)", fb_core::config::MAX_SESSION_TTL_S)));
             }
             json!(n)
         }
@@ -398,6 +413,12 @@ mod tests {
         assert!(check("signups", &json!("no")).is_err());
         assert!(check("access_ttl_s", &json!(10)).is_err());
         assert_eq!(check("access_ttl_s", &json!(900)).unwrap(), json!(900));
+        assert_eq!(check("session_ttl_s", &json!("never")).unwrap(), json!(0));
+        assert_eq!(check("session_ttl_s", &json!(86_400)).unwrap(), json!(86_400));
+        assert_eq!(check("inactivity_ttl_s", &json!(0)).unwrap(), json!(0));
+        assert!(check("inactivity_ttl_s", &json!(-5)).is_err());
+        assert!(check("session_ttl_s", &json!("later")).is_err());
+        assert!(check("session_ttl_s", &json!(u64::MAX)).is_err());
         assert!(check("site_url", &json!("ftp://x")).is_err());
         assert_eq!(check("site_url", &json!(" ")).unwrap(), json!(""));
         assert_eq!(check("origins", &json!(["https://a.test/", ""])).unwrap(), json!(["https://a.test"]));

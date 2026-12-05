@@ -8,8 +8,11 @@ use fb_db::Db;
 use fb_db::tokio_postgres::Row;
 use serde_json::{Value, json};
 
-/// How long a refresh token (and so an idle session) lives.
-pub const REFRESH_TTL_S: i64 = 30 * 86_400;
+/// How long a spent refresh token is kept, so that presenting it again (a copy) ends its session.
+pub const SPENT_KEEP_S: i64 = 30 * 86_400;
+/// An unspent refresh token's `expires`: its session's lifetime and inactivity rules decide when it stops working,
+/// at refresh, with the settings in force then (so changing them applies to sessions already open).
+const UNSPENT_KEEP_S: i64 = 100 * 365 * 86_400;
 /// Failed sign-ins allowed per email and per address in the window, before the next is refused.
 pub const MAX_FAILURES: i64 = 10;
 pub const FAILURE_WINDOW_S: i64 = 15 * 60;
@@ -196,31 +199,57 @@ pub async fn new_refresh(db: &Db, sid: &str) -> Res<String> {
     let c = db.conn().await?;
     c.execute(
         "insert into auth.refresh_tokens (token_hash, session_id, created, expires, spent) values ($1, $2, $3, $4, false)",
-        &[&hash(&rt), &sid, &t, &(t + REFRESH_TTL_S)],
+        &[&hash(&rt), &sid, &t, &(t + UNSPENT_KEEP_S)],
     )
     .await?;
     Ok(rt)
 }
 
 pub enum Refresh {
-    /// Spent now: the session and its user.
-    Ok { session: String, user_id: String },
+    /// Spent now: the session, its user, and when the session ends at the latest (its lifetime), if it does.
+    Ok { session: String, user_id: String, ends: Option<i64> },
     /// Unknown, expired, or its session ended.
     Invalid,
+    /// The session ran past its lifetime or sat unused past the inactivity timeout: it has been ended now.
+    Expired { session: String, user_id: String },
     /// Spent before: it was copied. Its session has been ended.
     Reused { session: String, user_id: String },
 }
 
-/// Spends a refresh token. One request wins even when two come at once (a conditional update).
-pub async fn spend_refresh(db: &Db, rt: &str) -> Res<Refresh> {
+/// How long sessions may last: from sign-in (`session_s`) and since their last refresh (`idle_s`), 0 for no limit.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Lifetimes {
+    pub session_s: i64,
+    pub idle_s: i64,
+}
+
+impl Lifetimes {
+    pub fn of(cfg: &fb_core::AuthConfig) -> Lifetimes {
+        Lifetimes { session_s: cfg.session_ttl_s as i64, idle_s: cfg.inactivity_ttl_s as i64 }
+    }
+
+    /// When a session begun at `created` ends at the latest, if it does.
+    pub fn ends(&self, created: i64) -> Option<i64> {
+        (self.session_s > 0).then(|| created + self.session_s)
+    }
+
+    /// Whether a session begun at `created`, last refreshed at `last_use`, is over at `t`.
+    pub fn over(&self, created: i64, last_use: i64, t: i64) -> bool {
+        self.ends(created).is_some_and(|e| t >= e) || (self.idle_s > 0 && t >= last_use + self.idle_s)
+    }
+}
+
+/// Spends a refresh token, if its session is open and within `life`. One request wins even when two come at once
+/// (a conditional update).
+pub async fn spend_refresh(db: &Db, rt: &str, life: Lifetimes) -> Res<Refresh> {
     let h = hash(rt);
     let t = now();
     let c = db.conn().await?;
     let spent = c
         .query_opt(
-            "update auth.refresh_tokens set spent = true where token_hash = $1 and spent = false and expires > $2 \
-             returning session_id",
-            &[&h, &t],
+            "update auth.refresh_tokens set spent = true, expires = $3 where token_hash = $1 and spent = false \
+             and expires > $2 returning session_id",
+            &[&h, &t, &(t + SPENT_KEEP_S)],
         )
         .await?;
     let sid: String = match spent {
@@ -237,14 +266,19 @@ pub async fn spend_refresh(db: &Db, rt: &str) -> Res<Refresh> {
             return Ok(Refresh::Reused { session: sid, user_id });
         }
     };
-    let s = c.query_opt("select user_id, ended from auth.sessions where id = $1", &[&sid]).await?;
+    let s = c.query_opt("select user_id, ended, created, last_use from auth.sessions where id = $1", &[&sid]).await?;
     let Some(s) = s else { return Ok(Refresh::Invalid) };
     let ended: Option<i64> = s.get(1);
     if ended.is_some() {
         return Ok(Refresh::Invalid);
     }
+    let (user_id, created, last_use): (String, i64, i64) = (s.get(0), s.get(2), s.get(3));
+    if life.over(created, last_use, t) {
+        c.execute("update auth.sessions set ended = $2 where id = $1 and ended is null", &[&sid, &t]).await?;
+        return Ok(Refresh::Expired { session: sid, user_id });
+    }
     c.execute("update auth.sessions set last_use = $2 where id = $1", &[&sid, &t]).await?;
-    Ok(Refresh::Ok { session: sid, user_id: s.get(0) })
+    Ok(Refresh::Ok { session: sid, user_id, ends: life.ends(created) })
 }
 
 /// Ends one session; its user, if it was open.
@@ -554,10 +588,18 @@ pub async fn events(db: &Db, user_id: Option<&str>, limit: i64) -> Res<Vec<Value
 }
 
 /// Removes what is no longer needed: old events (90 days), spent or expired tokens, old failures, abandoned social
-/// sign-ins, sessions ended a month ago.
-pub async fn prune(db: &Db) -> Res<()> {
+/// sign-ins, sessions ended a month ago. Ends open sessions past `life` first.
+pub async fn prune(db: &Db, life: Lifetimes) -> Res<()> {
     let t = now();
     let c = db.conn().await?;
+    if life.session_s > 0 {
+        c.execute("update auth.sessions set ended = $1 where ended is null and created <= $2", &[&t, &(t - life.session_s)])
+            .await?;
+    }
+    if life.idle_s > 0 {
+        c.execute("update auth.sessions set ended = $1 where ended is null and last_use <= $2", &[&t, &(t - life.idle_s)])
+            .await?;
+    }
     c.execute("delete from auth.events where at < $1", &[&(t - 90 * 86_400)]).await?;
     c.execute("delete from auth.one_time where expires < $1", &[&(t - 86_400)]).await?;
     c.execute("delete from auth.failures where at < $1", &[&(t - 86_400)]).await?;
@@ -570,4 +612,23 @@ pub async fn prune(db: &Db) -> Res<()> {
     .await?;
     c.execute("delete from auth.sessions where ended < $1", &[&(t - 30 * 86_400)]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lifetimes;
+
+    #[test]
+    fn session_lifetimes() {
+        let never = Lifetimes::default();
+        assert_eq!(never.ends(100), None);
+        assert!(!never.over(0, 0, i64::MAX / 2), "0 and 0: a session never expires");
+        let boxed = Lifetimes { session_s: 50, idle_s: 0 };
+        assert_eq!(boxed.ends(100), Some(150));
+        assert!(!boxed.over(100, 149, 149));
+        assert!(boxed.over(100, 149, 150), "past its lifetime however recently refreshed");
+        let idle = Lifetimes { session_s: 0, idle_s: 10 };
+        assert!(!idle.over(0, 1000, 1009));
+        assert!(idle.over(0, 1000, 1010), "unused for the timeout");
+    }
 }

@@ -62,7 +62,9 @@ them in a terminal instead, and the installer asks during setup.
 | `passwords` | `FORKBASE_PASSWORDS` | `true` | email and password sign-in |
 | `magic_links` | `FORKBASE_MAGIC_LINKS` | `true` | emailed links and codes |
 | `require_verified` | `FORKBASE_REQUIRE_VERIFIED` | `false` | password sign-in waits for a verified address |
-| `access_ttl_s` | `FORKBASE_ACCESS_TTL_S` | `3600` | 60 to 604800 |
+| `access_ttl_s` | `FORKBASE_ACCESS_TTL_S` | `3600` | access token (JWT) lifetime in seconds, 60 to 604800 |
+| `session_ttl_s` | `FORKBASE_SESSION_TTL_S` | `0` | session lifetime from sign-in, in seconds; `0` or `"never"`: until sign-out (up to ten years) |
+| `inactivity_ttl_s` | `FORKBASE_INACTIVITY_TTL_S` | `0` | a session not refreshed for this long ends; `0` or `"never"`: no timeout |
 
 ### `[auth.email]`
 
