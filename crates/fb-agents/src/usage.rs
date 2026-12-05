@@ -163,7 +163,9 @@ impl Agents {
                 None => None,
             };
             let policy = policy.unwrap_or_else(|| self.cfg().default_policy.clone());
-            return Ok(Spender { rules: self.forkbase_rules_for(Some(&policy)), policy, actor: format!("run:{id}"), run: Some(id), agent_id, agent });
+            let rules = self.forkbase_rules_for(Some(&policy));
+            rules.usable()?;
+            return Ok(Spender { rules, policy, actor: format!("run:{id}"), run: Some(id), agent_id, agent });
         }
         if token.starts_with("fba_") {
             let rows = c
@@ -172,6 +174,7 @@ impl Agents {
             let r = rows.first().ok_or_else(|| crate::Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "the agent token is not valid"))?;
             let (id, name, policy): (String, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
             let rules = self.forkbase_rules_for(policy.as_deref());
+            rules.usable()?;
             if rules.require_run {
                 return Err(crate::Fail::new(
                     StatusCode::FORBIDDEN,

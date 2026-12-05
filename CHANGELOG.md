@@ -115,6 +115,9 @@
   agents' open and held runs, and a Version graph page: main, dev branches, agent runs (merged, held, open, rejected,
   undone, discarded), migrations and backups on one time axis, with zoom and pan, filters, keyboard steps and a side
   panel to review, approve, reject or undo a run, or switch to a branch.
+- A policy file edited by hand into one that doesn't parse no longer turns its `[forkbase]` rules off: nothing on that
+  policy goes ahead until it is fixed. Starting a run, model calls and tool calls answer `409 policy_broken` with the
+  parse error; a run opened before it broke is held at propose; staged tool calls wait. It was a logged warning.
 - Guardrails: a policy's `[forkbase.guardrails]` checks what its agents send models and get back (personal data,
   keys and tokens, your own words, prompt injection in tool results) and flags, redacts, holds or blocks it; limits
   tool arguments (`amount = "<= 500"`), checked again when a staged write is sent; runs `select` checks in the run's
