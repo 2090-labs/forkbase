@@ -25,7 +25,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [GraphQL](graphql.md) | `/graphql/v1`: Supabase's GraphQL (pg_graphql's schema) over the same tables, as the caller |
 | [Migrations and types](migrations.md) | SQL files applied in order by `forkbase migration push`; TypeScript types for supabase-js |
 | [Realtime](realtime.md) | Table changes, broadcast, presence and private channels over WebSocket |
-| [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies |
+| [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies, resumable uploads, byte ranges, image transformations, an S3-compatible endpoint |
 | [Vault](vault.md) | Secrets kept encrypted in the database, read in SQL by the roles you allow (Supabase Vault's SQL) |
 | [Advisors](advisors.md) | Security and performance checks of your schema, each with SQL that fixes it |
 | [Vectors](vectors.md) | Collections of embedded items, searched by nearness: agents' memory and retrieval |

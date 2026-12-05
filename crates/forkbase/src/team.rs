@@ -111,6 +111,7 @@ fn admin_only(path: &str) -> bool {
         // a vault secret's value
         || path.starts_with(&format!("{PREFIX}/vault/")) && path.ends_with("/reveal")
         || path.starts_with("/auth/v1/admin/keys")
+        || path.starts_with("/storage/v1/s3-credentials")
         || path.starts_with("/mcp")
         || path.starts_with("/gateway/v1/connections")
         || path.starts_with("/gateway/v1/slack") && path != "/gateway/v1/slack/link"
@@ -189,6 +190,7 @@ fn audited(path: &str) -> bool {
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
         || path.starts_with("/agents/v1/approvals/")
         || path.starts_with("/auth/v1/admin/settings")
+        || path.starts_with("/storage/v1/s3-credentials")
         || matches!(action_on(path, "/agents/v1/runs/").as_deref(), Some("approve" | "reject" | "undo" | "discard"))
         || path.starts_with("/gateway/v1/")
         || path.starts_with("/evals/v1/suites/")

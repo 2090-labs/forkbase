@@ -55,6 +55,8 @@ object_store.workspace = true
 bytes.workspace = true
 
 [dev-dependencies]
+hmac.workspace = true
+image.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
 base64.workspace = true

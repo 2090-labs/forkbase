@@ -256,18 +256,25 @@ pub async fn cors(State(auth): State<Auth>, req: Request, next: Next) -> Respons
             h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
         }
         h.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
-        h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("content-range, location, etag, content-disposition"));
+        h.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(
+                "content-range, location, etag, content-disposition, accept-ranges, content-length, last-modified, \
+                 upload-offset, upload-length, upload-expires, tus-resumable, tus-version, tus-extension, tus-max-size",
+            ),
+        );
         h.append(header::VARY, HeaderValue::from_static("Origin"));
         if preflight {
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+                HeaderValue::from_static("GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
             );
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
                 HeaderValue::from_static(
                     "authorization, apikey, content-type, prefer, range, x-client-info, accept-profile, content-profile, \
-                     x-upsert, cache-control, x-metadata",
+                     x-upsert, cache-control, x-metadata, if-none-match, if-modified-since, if-range, tus-resumable, \
+                     upload-length, upload-defer-length, upload-metadata, upload-offset, x-http-method-override, x-signature",
                 ),
             );
             h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));

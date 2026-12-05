@@ -117,6 +117,19 @@
   mutable search paths, keys written into functions, unindexed foreign keys, unused and duplicate indexes, tables
   without a primary key, policies calling `auth.uid()` per row and overlapping permissive policies, each with SQL that
   fixes it. The dashboard has an Advisors page, with the security advisor's count in the sidebar.
+- Storage: resumable uploads with the TUS 1.0 protocol at `/storage/v1/upload/resumable`, as Supabase serves them
+  (tus-js-client, Uppy): uploads in pieces that survive a dropped connection or a restart, the length told up front
+  or later, `x-upsert`, signed upload URLs (`/upload/resumable/sign`), the bucket's limits and the caller's policies
+  checked when an upload starts and when it ends. Unfinished uploads are removed after `storage.upload_expiry_s`.
+- Storage: byte ranges on every download (`Range`, answered `206` with `Content-Range`, `416` past the end), with
+  `Accept-Ranges`, `Last-Modified`, `If-Modified-Since` and `If-Range`, so players can seek in stored video and audio.
+- Storage: image transformations at `/storage/v1/render/image/public|authenticated|sign/...` (supabase-js
+  `transform`): width, height, `cover`/`contain`/`fill`, quality, and WebP for browsers that take it, made once and
+  kept beside the file. `storage.image_transformation`, `image_max_input_bytes` and `image_max_dimension` set it.
+- Storage: an S3-compatible endpoint at `/storage/v1/s3` (AWS CLI, SDKs, rclone): buckets, listings, get with
+  ranges, put, copy, delete, and multipart uploads, signed with AWS Signature Version 4. S3 access keys are made and
+  revoked in the dashboard's Storage page or at `/storage/v1/s3-credentials` (secrets kept sealed); a person's
+  session token works too, with their policies. `storage.s3_protocol = false` turns it off.
 
 ## 0.5.0 (2026-12-05)
 

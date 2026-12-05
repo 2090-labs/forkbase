@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 bytes.workspace = true
 fb-auth.workspace = true
 fb-core.workspace = true
@@ -16,6 +17,8 @@ fb-db.workspace = true
 fb-rest.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+hmac.workspace = true
+image.workspace = true
 object_store.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

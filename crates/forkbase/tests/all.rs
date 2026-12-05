@@ -31,6 +31,7 @@ mod rest_embeds;
 mod rpc;
 mod slack;
 mod storage;
+mod storage_more;
 mod studio;
 mod studio_more;
 mod tools;
