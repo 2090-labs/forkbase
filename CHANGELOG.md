@@ -13,6 +13,12 @@
   (and supabase-py, supabase_flutter) turn it into a `data:image/svg+xml;utf-8,` data URL for `<img src>`. Not a
   format change: an end-to-end test now runs supabase-js's own `auth.mfa.enroll()` in both database modes and checks
   the prefix appears once, and the auth docs say who adds it.
+- Actions no longer wait 5 minutes after a database error. When a merge releases an effect (`NOTIFY ON MERGE`), the
+  worker that turns it into an action claimed it for 5 minutes; if the database failed while it was being kept, the
+  whole batch stayed claimed and hidden for those 5 minutes, logged only at debug. Now each effect that can't be kept
+  goes back to the engine's outbox at once (`RETRY OUTBOX`) and is kept on the next pass, about 2 s later, while the
+  rest of the batch goes on; the claim lasts 1 minute, and each failure is a warning. This was the cause of the
+  intermittent `tools_on_postgres` and `gateway_on_postgres` timeouts in full test runs.
 - Dashboard fixes, each checked in both database modes. Approvals lists past 500 runs: the held inbox loads every
   held run, the other tabs load 500 at a time with "Load more", and the counts and "merged on policy alone" come from
   the server over every run (`GET /agents/v1/runs?before=<run id>` pages newest first by `(created_at, id)` and

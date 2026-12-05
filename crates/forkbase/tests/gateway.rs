@@ -429,6 +429,30 @@ async fn flow(mode: DbMode) {
     let acts = t.queued(&run5, 1).await;
     assert_eq!(acts[0]["status"], "cancelled", "{acts:?}");
 
+    // 6. an effect that can't be kept when the engine releases it (the database failing): handed back to the outbox
+    // and kept on a later pass, within seconds, not once its claim's lease runs out; sent once
+    let posts = got.lock().unwrap().slack.len();
+    t.rows("alter table gateway.actions rename to actions_away").await;
+    let (run6, s, v) = t
+        .run("clerk", "update public.claims set status = 'paid' where id = 'c1'; notify on merge \"slack.post\", '{\"channel\": \"#claims\", \"text\": \"Claim c1 paid\"}'")
+        .await;
+    // the worker claims it every 2 s and can't keep it
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    t.rows("alter table gateway.actions_away rename to actions").await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("merged")), "{v}");
+    let back = std::time::Instant::now();
+    let mut acts = vec![];
+    while back.elapsed() < Duration::from_secs(20) {
+        let (_, v) = t.svc(M::GET, &format!("/gateway/v1/actions?run={run6}"), None).await;
+        acts = v["actions"].as_array().cloned().unwrap_or_default();
+        if acts.first().is_some_and(|a| a["status"] == "done") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(acts.first().map(|a| a["status"].clone()), Some(json!("done")), "kept and sent within 20 s: {acts:?}");
+    assert_eq!(got.lock().unwrap().slack.len(), posts + 1, "sent once");
+
     // a function sees only the connections it is bound to
     let node = std::process::Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
     let (s, v) = t.svc(M::POST, "/jobs/v1/functions", Some(json!({ "name": "bound", "source": BOUND, "connections": ["nope"] }))).await;
