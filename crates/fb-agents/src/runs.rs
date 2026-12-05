@@ -173,10 +173,15 @@ impl Agents {
         if let (Some(a), None) = (&agent, &trial) {
             self.runs_per_hour(a, &policy).await?;
         }
-        let epoch = match self.ws() {
-            Some(ws) => Some(ws.ensure(self).await?),
+        // held until the run's row is written: a re-attach meanwhile would delete the folder its world is made in
+        let creating = match self.ws() {
+            Some(ws) => Some(ws.ensure_for_run(self).await?),
             None => None,
         };
+        let epoch = creating.as_ref().map(|c| c.epoch().to_string());
+        if let Some(intent) = req["intent"].as_str() {
+            fb_core::fault::paused(&format!("agents.create_run:{intent}")).await;
+        }
         let id = fb_core::id("run_");
         // the world is named apart from the engine agent: a Postgres login whose database is its own user name
         // gets main
@@ -240,6 +245,7 @@ impl Agents {
             ],
         )
         .await?;
+        drop(creating);
         if let Some(t) = &trial {
             self.keep_trial(&id, t, setup_world.as_deref()).await?;
         }
@@ -958,7 +964,8 @@ impl Agents {
     }
 
     /// Ends runs past their time: open ones after `expires_at`, held ones `hold_ttl_s` after they were held.
-    async fn expire(&self) -> Res<usize> {
+    /// (The expiry task calls it every 30 s; tests call it directly.)
+    pub async fn expire(&self) -> Res<usize> {
         let c = self.db().conn().await?;
         let now = now_ms();
         let hold = (self.cfg().hold_ttl_s as i64) * 1000;
@@ -977,7 +984,9 @@ impl Agents {
             tracing::debug!("deleting old snapshots: {}", e.message);
         }
         for r in rows.iter().map(row) {
-            if self.set_status(&r.id, &[status::OPEN, status::HELD], status::EXPIRED, None, Some("time")).await? {
+            fb_core::fault::paused(&format!("agents.expire:{}", r.id)).await;
+            // only as it was selected: a run that moved on since (open to merging to held, say) isn't past its time
+            if self.expire_one(&r).await? {
                 self.end_world(&r).await;
                 self.emit("run.expired", Some(&r.id), json!({ "run": r.id, "was": r.status })).await;
                 n += 1;
@@ -988,6 +997,19 @@ impl Agents {
 }
 
 impl Agents {
+    /// Moves run `r` to expired if it is still in the status, and at the time, it was selected with.
+    async fn expire_one(&self, r: &Run) -> Res<bool> {
+        let c = self.db().conn().await?;
+        let n = c
+            .execute(
+                "update agents.runs set status = $2, decided_by = coalesce($3, decided_by), updated_at = $4 \
+                 where id = $1 and status = $5 and updated_at = $6 and expires_at = $7",
+                &[&r.id, &status::EXPIRED, &"time", &now_ms(), &r.status, &r.updated_at, &r.expires_at],
+            )
+            .await?;
+        Ok(n == 1)
+    }
+
     /// Runs left `merging` by a request that stopped (Forkbase restarted mid-merge): a world still there didn't
     /// merge, and goes back to held (or open); a world gone did.
     async fn recover_merging(&self) -> Res<usize> {

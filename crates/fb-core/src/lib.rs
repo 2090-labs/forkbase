@@ -2,6 +2,7 @@
 //! the secrets kept in it, and small helpers (ids, tokens, owner-only files) every other crate uses.
 
 pub mod config;
+pub mod fault;
 pub mod secrets;
 
 pub use config::{Agents as AgentsConfig, Auth as AuthConfig, Backups as BackupsConfig, Jobs as JobsConfig, Config, ConfigError, DbMode, Gateway as GatewayConfig, MailMode, Observe as ObserveConfig, Owner, Realtime as RealtimeConfig, Rest as RestConfig, Secret, Setting, Settings, Source as SettingSource, Storage as StorageConfig, StorageBackend};

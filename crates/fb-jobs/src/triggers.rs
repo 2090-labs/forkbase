@@ -76,6 +76,9 @@ pub fn matches(filter: &str, event: &str) -> bool {
 }
 
 impl Jobs {
+    /// Starts the schedules that are due. Moving a schedule's `next_at` on and queueing its job are one transaction:
+    /// a server that stops (or a database error) between them loses neither, and the move, conditional on the
+    /// `next_at` read, lets only one of several servers start each occurrence.
     async fn due_schedules(&self) -> Res<()> {
         let now = now_ms();
         let c = self.db().conn().await?;
@@ -83,25 +86,48 @@ impl Jobs {
             .query("select id, function_id, cron, payload, next_at from jobs.schedules where enabled and next_at <= $1", &[&now])
             .await?;
         drop(c);
+        let mut queued = false;
         for r in &rows {
             let (id, fid, text, payload, due): (String, String, String, String, i64) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
             let next = crate::Cron::parse(&text).ok().and_then(|c| c.next_after(now));
-            let c = self.db().conn().await?;
+            let f = self.function_by_id(&fid).await?;
+            let mut c = self.db().conn().await?;
+            let tx = c.transaction().await?;
             // whoever moves next_at on starts this one
             let taken = match next {
-                Some(n) => c.execute("update jobs.schedules set next_at = $3, last_at = $2 where id = $1 and next_at = $2", &[&id, &due, &n]).await?,
-                None => c.execute("update jobs.schedules set enabled = false, last_at = $2 where id = $1 and next_at = $2", &[&id, &due]).await?,
+                Some(n) => tx.execute("update jobs.schedules set next_at = $3, last_at = $2 where id = $1 and next_at = $2", &[&id, &due, &n]).await?,
+                None => tx.execute("update jobs.schedules set enabled = false, last_at = $2 where id = $1 and next_at = $2", &[&id, &due]).await?,
             };
-            drop(c);
             if taken == 0 {
-                continue;
+                continue; // (dropping `tx` rolls it back)
             }
-            let Some(f) = self.function_by_id(&fid).await? else { continue };
-            if f.disabled {
-                continue;
+            if fb_core::fault::failed(&format!("jobs.schedule:{id}")) {
+                return Err(crate::Fail::internal("stopped between moving a schedule on and queueing its job (a test's fault)"));
             }
-            let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            self.enqueue(&f, &payload, now, &format!("schedule:{id}"), 0, Some(format!("schedule:{id}:{due}"))).await?;
+            if let Some(f) = f.filter(|f| !f.disabled) {
+                let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+                let body = payload.to_string();
+                if body.len() > crate::store::MAX_JSON {
+                    tracing::warn!(schedule = %id, "jobs: a schedule's payload is over {} KB; not started", crate::store::MAX_JSON / 1024);
+                } else {
+                    // the occurrence's key makes a second start of it (by any server) a no-op
+                    let source = format!("schedule:{id}");
+                    let dedupe = format!("schedule:{id}:{due}");
+                    let made = tx
+                        .execute(
+                            "insert into jobs.jobs (id, function_id, function, version, status, payload, max_attempts, run_at, \
+                             source, depth, dedupe, created_at, updated_at) \
+                             values ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, 0, $9, $10, $10) on conflict do nothing",
+                            &[&fb_core::id("job_"), &f.id, &f.name, &f.version, &body, &f.max_attempts, &now, &source, &dedupe, &now_ms()],
+                        )
+                        .await?;
+                    queued |= made > 0;
+                }
+            }
+            tx.commit().await?;
+        }
+        if queued {
+            self.wake();
         }
         Ok(())
     }

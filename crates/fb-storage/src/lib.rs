@@ -266,6 +266,47 @@ impl Storage {
         Ok(parse_agg(rows.first().and_then(|r| r.get::<_, Option<String>>(0))))
     }
 
+    /// `sql`, a write of the file at `bucket/name`, run as `who` (their role, claims and policies) in one transaction
+    /// with a read of the version it replaces, taken under a row lock (`for update`, as Forkbase itself, so the
+    /// caller's policies can't hide it): two writes of one file at once take turns, and each learns the version it
+    /// really replaced. `keep` sees (that version, the rows written); false rolls it all back (and gives None).
+    pub(crate) async fn write_replacing(
+        &self,
+        who: &Caller,
+        bucket: &str,
+        name: &str,
+        sql: &str,
+        params: &[String],
+        keep: impl FnOnce(&Option<String>, &[Value]) -> bool,
+    ) -> Res<Option<(Option<String>, Vec<Value>)>> {
+        let run = |e: fb_db::tokio_postgres::Error| StorageError::from_run(RunError::Sql(e), who.role);
+        let mut c = self.inner.db.conn().await.map_err(StorageError::internal)?;
+        let tx = c.transaction().await.map_err(run)?;
+        let old: Option<String> = tx
+            .query(
+                "select version from storage.objects where bucket_id = $1::text and name = $2::text for update",
+                &[&bucket.to_string(), &name.to_string()],
+            )
+            .await
+            .map_err(run)?
+            .first()
+            .and_then(|r| r.get::<_, Option<String>>(0));
+        fb_core::fault::paused(&format!("storage.record:{bucket}/{name}")).await;
+        let (role, claims) = fb_rest::role_and_claims(who);
+        tx.batch_execute(&format!("set local role {role}")).await.map_err(run)?;
+        tx.execute("select set_config('request.jwt.claims', $1, true)", &[&claims]).await.map_err(run)?;
+        let wrapped = format!("with r as ({sql}) select cast(json_agg(r) as text) from r");
+        let refs: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> =
+            params.iter().map(|p| p as &(dyn fb_db::tokio_postgres::types::ToSql + Sync)).collect();
+        let rows = tx.query(&wrapped, &refs).await.map_err(run)?;
+        let out = parse_agg(rows.first().and_then(|r| r.get::<_, Option<String>>(0)));
+        if !keep(&old, &out) {
+            return Ok(None); // dropping `tx` rolls it back
+        }
+        tx.commit().await.map_err(run)?;
+        Ok(Some((old, out)))
+    }
+
     /// The bucket `id` as the server sees it (whatever the caller may read of it).
     async fn bucket(&self, id: &str) -> Res<Value> {
         self.admin_rows(&format!("select {} from storage.buckets where id = $1::text", buckets::COLS), &[id.into()])

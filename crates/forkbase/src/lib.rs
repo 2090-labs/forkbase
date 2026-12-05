@@ -394,21 +394,28 @@ async fn agents(
     Ok(Some(a))
 }
 
-/// This database's instance id, made on first start. A database set up in the other mode is refused.
-async fn instance(db: &Db, mode: DbMode) -> Result<String, String> {
+/// This database's instance id, made on first start. A database set up in the other mode is refused. Two processes
+/// starting together on a fresh database both try the insert; the row is one (`one`, unique), so both read the
+/// winner's.
+pub async fn instance(db: &Db, mode: DbMode) -> Result<String, String> {
     let c = db.conn().await.map_err(|e| e.to_string())?;
-    let rows = c.query("select id, mode from forkbase.instance", &[]).await.map_err(|e| fb_db::sql_words(&e))?;
-    if let Some(r) = rows.first() {
-        let (id, was): (String, String) = (r.get(0), r.get(1));
-        if was != mode.as_str() {
-            return Err(format!("this database was set up in {was} mode; Forkbase is configured for {}", mode.as_str()));
+    let read = || async {
+        let rows = c.query("select id, mode from forkbase.instance", &[]).await.map_err(|e| fb_db::sql_words(&e))?;
+        Ok::<_, String>(rows.first().map(|r| (r.get::<_, String>(0), r.get::<_, String>(1))))
+    };
+    let (id, was) = match read().await? {
+        Some(found) => found,
+        None => {
+            fb_core::fault::paused("forkbase.instance").await;
+            c.execute("insert into forkbase.instance (id, mode) values ($1, $2) on conflict do nothing", &[&fb_core::id("fbi_"), &mode.as_str()])
+                .await
+                .map_err(|e| fb_db::sql_words(&e))?;
+            read().await?.ok_or("the instance row was made but can't be read")?
         }
-        return Ok(id);
+    };
+    if was != mode.as_str() {
+        return Err(format!("this database was set up in {was} mode; Forkbase is configured for {}", mode.as_str()));
     }
-    let id = fb_core::id("fbi_");
-    c.execute("insert into forkbase.instance (id, mode) values ($1, $2)", &[&id, &mode.as_str()])
-        .await
-        .map_err(|e| fb_db::sql_words(&e))?;
     Ok(id)
 }
 
