@@ -244,10 +244,11 @@ export default function Users() {
           picked={pick.has(u.id)}
           onOpen={() => go(u.id)}
           onPick={() => pick.toggle(u.id)}
-          pickLabel={`Select ${u.email}`}
-          title={<>{u.email}{u.name && <span className="muted"> · {u.name}</span>}</>}
+          pickLabel={`Select ${u.email || u.id}`}
+          title={<>{u.email || <span className="muted">Anonymous</span>}{u.name && <span className="muted"> · {u.name}</span>}</>}
           meta={
             <>
+              {u.is_anonymous && <Pill>anonymous</Pill>}
               {u.disabled ? <Pill tone="bad-p">disabled</Pill> : u.email_verified ? <Pill tone="ok-p">verified</Pill> : <Pill>unverified</Pill>}
               <span>{u.has_password ? "password" : "link or social"}</span>
               <span title={u.last_sign_in_at ? when(u.last_sign_in_at) : undefined}>{u.last_sign_in_at ? `signed in ${ago(u.last_sign_in_at)}` : "never signed in"}</span>
@@ -337,7 +338,7 @@ function UserPane({ id, wide, onClose, onChanged, prev, next }: { id: string | n
             <Btn
               kind="danger"
               onClick={async () => {
-                if (!(await confirm({ title: `Delete ${user.email}?`, body: "Their sessions end and their row in auth.users is removed. Rows of yours that point at them stay.", ok: "Delete user", danger: true, type: user.email ?? undefined })))
+                if (!(await confirm({ title: `Delete ${user.email || "this anonymous user"}?`, body: "Their sessions end and their row in auth.users is removed. Rows of yours that point at them stay.", ok: "Delete user", danger: true, type: user.email || undefined })))
                   return;
                 await act(() => api(`/auth/v1/admin/users/${user.id}`, { method: "DELETE" }), "User deleted");
                 onClose();
@@ -352,12 +353,12 @@ function UserPane({ id, wide, onClose, onChanged, prev, next }: { id: string | n
       <Failed error={u.error} what="the user" />
       {user && (
         <>
-          <div className="sh-title">{user.email}</div>
+          <div className="sh-title">{user.email || "Anonymous user"}</div>
           <Kv
             rows={[
               ["Id", <span className="mono" key="i">{user.id}</span>],
               ["Name", user.name ?? <span className="muted">—</span>],
-              ["Status", user.disabled ? <Pill tone="bad-p">disabled</Pill> : <Pill tone="ok-p">active</Pill>],
+              ["Status", <span className="gap2" key="s">{user.disabled ? <Pill tone="bad-p">disabled</Pill> : <Pill tone="ok-p">active</Pill>}{user.is_anonymous && <Pill>anonymous</Pill>}</span>],
               ["Email", user.email_verified ? <>verified <span className="muted">{when(user.email_verified_at)}</span></> : <span className="muted">not verified</span>],
               ["Password", user.has_password ? "set" : <span className="muted">none (link or social sign-in)</span>],
               ["Created", <span className="num" key="c">{when(user.created_at)}</span>],
@@ -386,6 +387,40 @@ function UserPane({ id, wide, onClose, onChanged, prev, next }: { id: string | n
               </div>
             </div>
           )}
+          <div className="stack">
+            <span className="label">Multi-factor</span>
+            {user.factors?.length ? (
+              <div className="card">
+                <table>
+                  <thead><tr><th>Factor</th><th>Status</th><th className="right">Added</th><th /></tr></thead>
+                  <tbody>
+                    {user.factors.map((f) => (
+                      <tr key={f.id}>
+                        <td>{f.friendly_name ?? <span className="muted">{f.factor_type}</span>}</td>
+                        <td>{f.status === "verified" ? <Pill tone="ok-p">verified</Pill> : <Pill>unverified</Pill>}</td>
+                        <td className="right muted num" title={when(f.created_at)}>{ago(f.created_at)}</td>
+                        <td className="right">
+                          <Btn
+                            small
+                            kind="ghost"
+                            iconOnly
+                            icon="trash"
+                            aria-label={`Remove the factor ${f.friendly_name ?? f.id}`}
+                            onClick={async () => {
+                              if (!(await confirm({ title: "Remove this factor?", body: "Their authenticator app stops working for this account, and sessions it raised go back to aal1.", ok: "Remove", danger: true }))) return;
+                              await act(() => api(`/auth/v1/admin/users/${user.id}/factors/${f.id}`, { method: "DELETE" }), "Factor removed");
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted">No authenticator app. People add one with supabase.auth.mfa.enroll().</p>
+            )}
+          </div>
           <div className="stack">
             <span className="label">app_metadata · set by your server</span>
             <pre className="code" tabIndex={0}>{JSON.stringify(user.app_metadata ?? {}, null, 2)}</pre>

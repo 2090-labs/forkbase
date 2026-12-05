@@ -219,6 +219,17 @@ export type User = {
   app_metadata: any;
   user_metadata: any;
   identities?: { provider: string; email: string | null; created_at: string; last_use_at: string }[];
+  is_anonymous?: boolean;
+  factors?: Factor[];
+};
+
+export type Factor = {
+  id: string;
+  friendly_name: string | null;
+  factor_type: string;
+  status: "verified" | "unverified";
+  created_at: string;
+  updated_at: string;
 };
 
 export type Bucket = {
@@ -377,6 +388,8 @@ export type AuthSettings = {
   sms_ready: string | null;
   saml: { entity_id: string; acs_url: string; metadata_url: string };
   oidc_redirect_uri: string;
+  captcha_on?: boolean;
+  hooks_on?: { custom_access_token: boolean; send_email: boolean; send_sms: boolean; before_user_created: boolean };
 };
 export type SsoDomain = { id: string; domain: string; created_at: string; updated_at: string };
 export type SsoProvider = {

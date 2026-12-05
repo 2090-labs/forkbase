@@ -11,10 +11,13 @@
 //! the page trades for tokens with the PKCE verifier only it has: tokens never travel in a URL.
 
 mod admin;
+mod captcha;
 pub mod error;
+pub mod hooks;
 mod jwt;
 pub mod keys;
 pub mod mail;
+pub mod mfa;
 mod phone;
 mod providers;
 mod routes;
@@ -134,6 +137,10 @@ impl Auth {
     pub fn mailer(&self) -> Arc<mail::Mailer> {
         self.inner.live.read().unwrap_or_else(|e| e.into_inner()).mailer.clone()
     }
+    /// Whether sign-in emails go anywhere: a mailer, or the send-email hook.
+    pub fn emails_on(&self) -> bool {
+        self.mailer().on() || self.cfg().hooks.send_email.on()
+    }
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.inner.http
     }
@@ -179,6 +186,7 @@ impl Auth {
             .merge(social::router(self.clone()))
             .merge(sso::router(self.clone()))
             .merge(settings::router(self.clone()))
+            .merge(mfa::router(self.clone()))
             .layer(axum::middleware::from_fn_with_state(self.clone(), cors))
     }
 

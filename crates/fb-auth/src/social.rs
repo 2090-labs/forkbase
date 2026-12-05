@@ -248,18 +248,21 @@ pub(crate) async fn person(auth: &Auth, p: &str, label: &str, prof: &Profile, h:
                     if let Some(a) = prof.avatar.as_deref().filter(|a| a.starts_with("https://") || a.starts_with("http://")) {
                         meta.insert("avatar_url".into(), json!(a));
                     }
-                    let made = store::create_user(
-                        auth.db(),
+                    let made = crate::routes::make_user(
+                        auth,
                         NewUser {
-                            email: &e,
+                            id: None,
+                            email: Some(&e),
                             password_hash: None,
                             name,
                             verified: prof.verified,
-                            app_metadata: json!({"provider": p}),
+                            app_metadata: json!({"provider": p, "providers": [p]}),
                             user_metadata: Value::Object(meta),
+                            anonymous: false,
                             phone: None,
                             phone_verified: false,
                         },
+                        h,
                     )
                     .await?;
                     // Lost a race to another sign-up for this address: start over, so the account that won goes

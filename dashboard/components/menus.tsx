@@ -24,6 +24,8 @@ export function AuthMenu() {
         <MenuLink href="/auth/sso/">Single sign-on</MenuLink>
         <MenuLink href="/auth/settings/?tab=email" on={tab === "email"}>Email</MenuLink>
         <MenuLink href="/auth/settings/?tab=templates" on={tab === "templates"}>Email templates</MenuLink>
+        <MenuLink href="/auth/settings/?tab=security" on={tab === "security"}>Security</MenuLink>
+        <MenuLink href="/auth/settings/?tab=hooks" on={tab === "hooks"}>Hooks</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={false}>Signing keys</MenuLink>
       </MenuSec>
       <MenuSec label="Activity">

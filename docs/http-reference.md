@@ -33,12 +33,17 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/callback/{provider}` | — (from the provider) |
 | POST | `/recover`, `/reset`, `/resend` | A |
 | GET, PUT | `/user` | U |
+| POST | `/factors` | U |
+| DELETE | `/factors/{id}` | U (a verified factor: from an `aal2` session) |
+| POST | `/factors/{id}/challenge`, `/factors/{id}/verify` | U |
 | POST | `/logout?scope=` | U |
 | GET | `/.well-known/jwks.json` | — |
 | GET, POST | `/admin/users` | S |
 | GET, PUT, DELETE | `/admin/users/{id}` | S |
 | GET | `/admin/users/{id}/sessions` | S |
 | POST | `/admin/users/{id}/logout` | S |
+| GET | `/admin/users/{id}/factors` | S |
+| DELETE | `/admin/users/{id}/factors/{factor}` | S |
 | POST | `/admin/invite` | S |
 | GET | `/admin/events` | S |
 | GET | `/admin/keys` | S |

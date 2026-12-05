@@ -67,10 +67,12 @@ pub async fn send_code(auth: &Auth, phone: &str, kind: &str, user_id: Option<&st
     let p = &cfg.phone;
     let tests = test_codes(&p.test_otp).unwrap_or_default();
     let test = tests.get(phone).cloned();
-    if test.is_none() {
+    // the send-SMS hook, when on, texts the code instead of the provider (and the code is kept here)
+    let hooked = cfg.hooks.send_sms.on();
+    if test.is_none() && !hooked {
         sms::check(p).map_err(|e| Fail::new(StatusCode::SERVICE_UNAVAILABLE, "sms_off", format!("texting is not set up on this server: {e}")))?;
     }
-    let keeps = test.is_none() && sms::keeps_codes(p);
+    let keeps = test.is_none() && !hooked && sms::keeps_codes(p);
     let code = test.clone().unwrap_or_else(|| format!("{:06}", rand::random::<u32>() % 1_000_000));
     let id = fb_core::id("sms_");
     {
@@ -109,7 +111,12 @@ pub async fn send_code(auth: &Auth, phone: &str, kind: &str, user_id: Option<&st
         return Ok(None);
     }
     let channel = if channel == "whatsapp" { "whatsapp" } else { "sms" };
-    match sms::send(auth.http(), p, phone, &code, channel).await {
+    let sent = if hooked {
+        hook_send(auth, phone, user_id, &code, channel).await.map(|_| None)
+    } else {
+        sms::send(auth.http(), p, phone, &code, channel).await
+    };
+    match sent {
         Ok(m) => Ok(m),
         Err(e) => {
             // nothing was delivered: the code goes, and doesn't count against the number
@@ -119,6 +126,19 @@ pub async fn send_code(auth: &Auth, phone: &str, kind: &str, user_id: Option<&st
             Err(e)
         }
     }
+}
+
+/// Hands a code to the send-SMS hook: `{user, sms: {otp}}`, GoTrue's payload (the user as far as there is one: a
+/// number with no account yet is just its `phone`).
+async fn hook_send(auth: &Auth, phone: &str, user_id: Option<&str>, code: &str, channel: &str) -> Res<()> {
+    let user = match user_id {
+        Some(id) => store::user_by_id(auth.db(), id).await?.map(|u| u.json()),
+        None => store::user_by_phone(auth.db(), phone).await?.map(|u| u.json()),
+    };
+    let user = user.unwrap_or_else(|| json!({"phone": phone}));
+    let cfg = auth.cfg();
+    crate::hooks::call(auth, "send SMS", &cfg.hooks.send_sms, &json!({"user": user, "sms": {"otp": code, "channel": channel}})).await?;
+    Ok(())
 }
 
 /// A code spent: what it was for.
@@ -226,8 +246,23 @@ pub async fn verify(auth: &Auth, h: &HeaderMap, kind: &str, phone: &str, token: 
                 }
             }
             drop(c);
-            let u = store::user_by_id(auth.db(), &uid).await?.ok_or_else(|| Fail::unauthorized("this account no longer exists"))?;
+            let mut u = store::user_by_id(auth.db(), &uid).await?.ok_or_else(|| Fail::unauthorized("this account no longer exists"))?;
             event(auth, "phone_changed", Some(&u.id), None, Some(h), json!({"phone": phone})).await;
+            if u.is_anonymous {
+                // an anonymous user with a confirmed number is a permanent one now, with the same id
+                let mut app = u.app_metadata.as_object().cloned().unwrap_or_default();
+                app.insert("provider".into(), json!("phone"));
+                app.insert("providers".into(), json!(["phone"]));
+                let c = auth.db().conn().await?;
+                c.execute(
+                    "update auth.users set is_anonymous = false, app_metadata = $2, updated = $3 where id = $1",
+                    &[&uid, &Value::Object(app).to_string(), &t],
+                )
+                .await?;
+                drop(c);
+                event(auth, "anonymous_linked", Some(&uid), None, Some(h), json!({"method": "phone"})).await;
+                u = store::user_by_id(auth.db(), &uid).await?.ok_or_else(|| Fail::unauthorized("this account no longer exists"))?;
+            }
             u
         }
         _ => code_user(auth, &phone, &spent, h).await?,
@@ -248,18 +283,21 @@ async fn code_user(auth: &Auth, phone: &str, spent: &Spent, h: &HeaderMap) -> Re
         Some(u) => u,
         None if auth.cfg().signups => {
             let data = crate::routes::metadata(Some(spent.detail["data"].clone())).unwrap_or_else(|_| json!({}));
-            let made = store::create_user(
-                auth.db(),
+            let made = crate::routes::make_user(
+                auth,
                 NewUser {
-                    email: "",
+                    id: None,
+                    email: None,
                     password_hash: None,
                     name: None,
                     verified: false,
-                    app_metadata: json!({"provider": "phone"}),
+                    app_metadata: json!({"provider": "phone", "providers": ["phone"]}),
                     user_metadata: data,
                     phone: Some(phone),
                     phone_verified: true,
+                    anonymous: false,
                 },
+                h,
             )
             .await?;
             let u = match made {
@@ -290,18 +328,21 @@ pub async fn signup(auth: &Auth, h: &HeaderMap, phone: &str, password: String, n
     let phone = number(phone)?;
     crate::routes::password(&password)?;
     let hash = crate::routes::hash_password(password).await?;
-    let made = store::create_user(
-        auth.db(),
+    let made = crate::routes::make_user(
+        auth,
         NewUser {
-            email: "",
+            id: None,
+            email: None,
             password_hash: Some(hash),
             name,
             verified: false,
-            app_metadata: json!({"provider": "phone"}),
+            app_metadata: json!({"provider": "phone", "providers": ["phone"]}),
             user_metadata: data,
             phone: Some(&phone),
             phone_verified: false,
+            anonymous: false,
         },
+        h,
     )
     .await?;
     let Some(user) = made else {

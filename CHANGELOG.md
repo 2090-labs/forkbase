@@ -33,6 +33,21 @@
   JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
   settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
   `session_expired`.
+- Multi-factor sign-in: people add an authenticator app (`POST /auth/v1/factors`, with a QR code and an
+  `otpauth://` URI), and a verified code (`/factors/{id}/challenge`, `/factors/{id}/verify`) raises their session
+  to `aal2`; tokens carry `aal` and `amr` as Supabase's do, and `supabase.auth.mfa.*` works. Codes are TOTP (30 s,
+  six digits), accepted once, with wrong codes limited per factor; secrets are sealed. Admins list and remove a
+  user's factors (`/auth/v1/admin/users/{id}/factors`, and the user's pane in the dashboard).
+- Anonymous sign-ins: with `auth.anonymous_sign_ins` on (off by default), `supabase.auth.signInAnonymously()` makes
+  a signed-in user with `is_anonymous: true` (a claim policies can check). `PUT /auth/v1/user` with an email and a
+  password makes them a permanent user with the same id.
+- Captcha: hCaptcha or Cloudflare Turnstile (`[auth.captcha]`, or the dashboard) checked on sign-up, password
+  sign-in, emailed sign-in links and codes, texted codes, and password recovery, from `gotrue_meta_security.captcha_token`
+  (supabase-js `captchaToken`).
+- Auth hooks: a custom access token hook (claims added before signing), a send-email hook (your endpoint sends the
+  sign-in emails), a send-SMS hook (your endpoint texts the codes) and a before-user-created hook (refuse an account), each an HTTP endpoint with a signing secret,
+  signed the Standard Webhooks way as Supabase's are, with a timeout and a clear failure. Set in `forkbase.toml` or
+  the dashboard's auth settings (Hooks).
 - Single sign-on: a company's identity provider signs its people in, by SAML 2.0 or OpenID Connect.
   `POST /auth/v1/sso` (supabase-js `signInWithSSO`, by domain or provider id) answers the provider's sign-in page;
   the person comes back to the app with a one-time code like every other sign-in. SAML responses are checked against

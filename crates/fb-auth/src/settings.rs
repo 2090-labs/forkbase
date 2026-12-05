@@ -52,6 +52,8 @@ enum Ty {
     TestOtp,
     /// Apple's `.p8` private key (a secret).
     P8,
+    /// `hcaptcha`, `turnstile`, or "" for none.
+    Captcha,
 }
 
 const FIELDS: &[(&str, Ty)] = &[
@@ -91,6 +93,23 @@ const FIELDS: &[(&str, Ty)] = &[
     ("phone.otp_ttl_s", Ty::Int(30, 86_400)),
     ("phone.max_frequency_s", Ty::Int(0, 3600)),
     ("phone.test_otp", Ty::TestOtp),
+    ("anonymous_sign_ins", Ty::Bool),
+    ("mfa.totp", Ty::Bool),
+    ("mfa.max_factors", Ty::Int(1, 50)),
+    ("captcha.provider", Ty::Captcha),
+    ("captcha.secret", Ty::Secret),
+    ("hooks.custom_access_token.url", Ty::Url),
+    ("hooks.custom_access_token.secret", Ty::Secret),
+    ("hooks.custom_access_token.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.send_email.url", Ty::Url),
+    ("hooks.send_email.secret", Ty::Secret),
+    ("hooks.send_email.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.send_sms.url", Ty::Url),
+    ("hooks.send_sms.secret", Ty::Secret),
+    ("hooks.send_sms.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.before_user_created.url", Ty::Url),
+    ("hooks.before_user_created.secret", Ty::Secret),
+    ("hooks.before_user_created.timeout_ms", Ty::Int(100, 30_000)),
 ];
 
 /// The settings of each social provider beside Google and GitHub (`<provider>.<field>`).
@@ -119,6 +138,9 @@ pub(crate) struct Live {
 
 impl Live {
     pub fn new(cfg: AuthConfig, words: Templates) -> Result<Live, String> {
+        // what only makes sense together (a captcha and its secret, a hook and its signing secret)
+        cfg.captcha.check()?;
+        cfg.hooks.check()?;
         let mailer = Mailer::with_templates(&cfg.email, words)?;
         Ok(Live { cfg: Arc::new(cfg), mailer: Arc::new(mailer), rows: BTreeMap::new() })
     }
@@ -244,6 +266,13 @@ fn check(name: &str, v: &Value) -> Result<Value, String> {
             match s {
                 "log" | "smtp" | "off" | "file" => Value::String(s.into()),
                 _ => return Err(want("log, smtp or off")),
+            }
+        }
+        Ty::Captcha => {
+            let s = v.as_str().ok_or_else(|| want("hcaptcha, turnstile, or \"\" for none"))?.trim().to_ascii_lowercase();
+            match s.as_str() {
+                "" | "hcaptcha" | "turnstile" => Value::String(s),
+                _ => return Err(want("hcaptcha, turnstile, or \"\" for none")),
             }
         }
         Ty::Tls => {
@@ -413,13 +442,20 @@ async fn answer(auth: &Auth) -> Res<Value> {
         "external_url": base.trim_end_matches(PREFIX),
         "callbacks": callbacks,
         "providers_on": on,
-        "email_on": auth.mailer().on(),
+        "email_on": auth.emails_on(),
         "google_on": crate::social::on(&cfg, "google"),
         "github_on": crate::social::on(&cfg, "github"),
         "phone_on": cfg.phone.enabled,
-        "sms_ready": crate::sms::check(&cfg.phone).err(),
+        "sms_ready": if cfg.hooks.send_sms.on() { None } else { crate::sms::check(&cfg.phone).err() },
         "saml": { "entity_id": sp.entity_id, "acs_url": sp.acs, "metadata_url": sp.entity_id },
         "oidc_redirect_uri": format!("{base}/sso/oidc/callback"),
+        "captcha_on": cfg.captcha.on(),
+        "hooks_on": {
+            "custom_access_token": cfg.hooks.custom_access_token.on(),
+            "send_email": cfg.hooks.send_email.on(),
+            "send_sms": cfg.hooks.send_sms.on(),
+            "before_user_created": cfg.hooks.before_user_created.on(),
+        },
     }))
 }
 

@@ -1,8 +1,8 @@
 -- Sign-in by phone, single sign-on (SAML 2.0 and OIDC) and more social providers (fb-auth). Times are Unix seconds,
 -- JSON is text, ids are made in Rust.
 
--- A person may have a phone number instead of (or beside) an email address. Stored as digits, without the "+".
-alter table auth.users alter column email drop not null;
+-- A person may have a phone number instead of (or beside) an email address (email is nullable since 0024). Stored
+-- as digits, without the "+".
 alter table auth.users add column phone text;
 alter table auth.users add column phone_verified bigint;
 create unique index auth_users_phone on auth.users (phone);

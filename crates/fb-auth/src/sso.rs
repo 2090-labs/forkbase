@@ -342,9 +342,9 @@ async fn finish(auth: &Auth, st: Started, h: &HeaderMap, got: Res<(Provider, Pro
     let fail = |code: &str, why: &str| Redirect::to(&with_params(&st.back, &[("error", code), ("error_description", why)])).into_response();
     let run = async {
         let (p, prof) = got?;
-        let method = format!("sso:{}", p.id);
-        let user = person(auth, &method, "your identity provider", &prof, h).await?;
-        once_code(auth, &user, &method, &st.app_challenge).await
+        let user = person(auth, &format!("sso:{}", p.id), "your identity provider", &prof, h).await?;
+        // the session's method names the protocol too, for its `amr` (`sso/saml` or `sso/oidc`)
+        once_code(auth, &user, &format!("sso/{}:{}", p.kind, p.id), &st.app_challenge).await
     }
     .await;
     match run {

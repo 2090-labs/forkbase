@@ -28,6 +28,7 @@ pub fn hash(token: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct User {
     pub id: String,
+    /// "" for an anonymous user, who has no address yet.
     pub email: String,
     pub name: Option<String>,
     pub app_metadata: Value,
@@ -41,10 +42,13 @@ pub struct User {
     /// Digits, without the "+".
     pub phone: Option<String>,
     pub phone_verified: Option<i64>,
+    pub is_anonymous: bool,
+    /// The person's MFA factors, when loaded (`load_factors`): shown on the user as Supabase does.
+    pub factors: Option<Vec<Value>>,
 }
 
 pub const USER_COLS: &str = "id, email, name, app_metadata, user_metadata, disabled, email_verified, created, updated, \
-                             last_sign_in, password_hash, phone, phone_verified";
+                             last_sign_in, password_hash, coalesce(is_anonymous, false), phone, phone_verified";
 
 fn obj(text: &str) -> Value {
     serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
@@ -65,8 +69,10 @@ impl User {
             updated: r.get(8),
             last_sign_in: r.get(9),
             password_hash: r.get(10),
-            phone: r.get(11),
-            phone_verified: r.get(12),
+            is_anonymous: r.get(11),
+            factors: None,
+            phone: r.get(12),
+            phone_verified: r.get(13),
         }
     }
 
@@ -76,12 +82,14 @@ impl User {
 
     /// As the app sees it.
     pub fn json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "id": self.id,
+            "aud": "authenticated",
             "email": self.email,
             "email_verified": self.email_verified.is_some(),
             "name": self.name,
             "role": "authenticated",
+            "is_anonymous": self.is_anonymous,
             "app_metadata": self.app_metadata,
             "user_metadata": self.user_metadata,
             "created_at": crate::iso(self.created),
@@ -90,7 +98,11 @@ impl User {
             "phone": self.phone.clone().unwrap_or_default(),
             "phone_verified": self.phone_verified.is_some(),
             "phone_confirmed_at": self.phone_verified.map(crate::iso),
-        })
+        });
+        if let Some(f) = &self.factors {
+            v["factors"] = json!(f);
+        }
+        v
     }
 
     /// As an admin sees it: also whether it is disabled, when it was verified, whether it has a password.
@@ -116,13 +128,17 @@ pub async fn user_by_id(db: &Db, id: &str) -> Res<Option<User>> {
 }
 
 pub struct NewUser<'a> {
-    pub email: &'a str,
+    /// Made here when None (a before-user-created hook is told the id first).
+    pub id: Option<String>,
+    /// None for an anonymous user.
+    pub email: Option<&'a str>,
     pub password_hash: Option<String>,
     pub name: Option<String>,
     pub verified: bool,
     pub app_metadata: Value,
     pub user_metadata: Value,
-    /// A phone number (digits) instead of, or beside, the address (`email` "" for none).
+    pub anonymous: bool,
+    /// A phone number (digits) instead of, or beside, the address.
     pub phone: Option<&'a str>,
     pub phone_verified: bool,
 }
@@ -137,15 +153,15 @@ pub async fn user_by_phone(db: &Db, phone: &str) -> Res<Option<User>> {
 pub async fn create_user(db: &Db, n: NewUser<'_>) -> Res<Option<User>> {
     let c = db.conn().await?;
     let t = now();
-    let id = fb_core::id("usr_");
-    let email: Option<&str> = (!n.email.is_empty()).then_some(n.email);
+    let id = n.id.unwrap_or_else(new_user_id);
+    let email: Option<&str> = n.email.filter(|e| !e.is_empty());
     let verified: Option<i64> = (n.verified && email.is_some()).then_some(t);
     let phone_verified: Option<i64> = (n.phone_verified && n.phone.is_some()).then_some(t);
     let r = c
         .execute(
             "insert into auth.users (id, email, password_hash, name, app_metadata, user_metadata, disabled, \
-             email_verified, created, updated, phone, phone_verified) \
-             values ($1, $2, $3, $4, $5, $6, false, $7, $8, $8, $9, $10)",
+             email_verified, created, updated, is_anonymous, phone, phone_verified) \
+             values ($1, $2, $3, $4, $5, $6, false, $7, $8, $8, $9, $10, $11)",
             &[
                 &id,
                 &email,
@@ -155,6 +171,7 @@ pub async fn create_user(db: &Db, n: NewUser<'_>) -> Res<Option<User>> {
                 &n.user_metadata.to_string(),
                 &verified,
                 &t,
+                &n.anonymous,
                 &n.phone,
                 &phone_verified,
             ],
@@ -167,6 +184,11 @@ pub async fn create_user(db: &Db, n: NewUser<'_>) -> Res<Option<User>> {
     }
     drop(c);
     user_by_id(db, &id).await
+}
+
+/// A new user id.
+pub fn new_user_id() -> String {
+    fb_core::id("usr_")
 }
 
 pub async fn mark_verified(db: &Db, user: &mut User) -> Res<()> {
@@ -196,6 +218,12 @@ pub async fn delete_user(db: &Db, id: &str) -> Res<bool> {
     tx.execute("delete from auth.identities where user_id = $1", &[&id]).await?;
     tx.execute("delete from auth.one_time where user_id = $1", &[&id]).await?;
     tx.execute("delete from auth.sms_codes where user_id = $1", &[&id]).await?;
+    tx.execute(
+        "delete from auth.mfa_challenges where factor_id in (select id from auth.mfa_factors where user_id = $1)",
+        &[&id],
+    )
+    .await?;
+    tx.execute("delete from auth.mfa_factors where user_id = $1", &[&id]).await?;
     let n = tx.execute("delete from auth.users where id = $1", &[&id]).await?;
     tx.commit().await?;
     Ok(n > 0)
@@ -206,14 +234,50 @@ pub async fn delete_user(db: &Db, id: &str) -> Res<bool> {
 pub async fn open_session(db: &Db, user_id: &str, method: &str, ip: Option<&str>, ua: Option<&str>) -> Res<String> {
     let sid = fb_core::id("ses_");
     let t = now();
+    let amr = json!([{"method": amr_method(method), "timestamp": t}]).to_string();
     let c = db.conn().await?;
     c.execute(
-        "insert into auth.sessions (id, user_id, method, ip, user_agent, created, last_use) values ($1, $2, $3, $4, $5, $6, $6)",
-        &[&sid, &user_id, &method, &ip, &ua, &t],
+        "insert into auth.sessions (id, user_id, method, ip, user_agent, created, last_use, aal, amr) \
+         values ($1, $2, $3, $4, $5, $6, $6, 'aal1', $7)",
+        &[&sid, &user_id, &method, &ip, &ua, &t, &amr],
     )
     .await?;
     c.execute("update auth.users set last_sign_in = $2 where id = $1", &[&user_id, &t]).await?;
     Ok(sid)
+}
+
+/// The `amr` method GoTrue names for a way of signing in.
+pub fn amr_method(method: &str) -> &str {
+    match method {
+        "email_code" | "magic_link" | "sms" => "otp",
+        "phone_password" => "password",
+        "reset" => "recovery",
+        m if m.starts_with("sso/saml") => "sso/saml",
+        m if m.starts_with("sso/oidc") => "sso/oidc",
+        m if crate::providers::spec(m).is_some() => "oauth",
+        m => m,
+    }
+}
+
+/// A session's assurance level and its `amr` (newest first).
+pub async fn session_auth(db: &Db, sid: &str) -> Res<(String, Vec<Value>)> {
+    let c = db.conn().await?;
+    let r = c.query_opt("select aal, amr, method, created from auth.sessions where id = $1", &[&sid]).await?;
+    let Some(r) = r else { return Ok(("aal1".into(), vec![])) };
+    let aal = r.get::<_, Option<String>>(0).filter(|a| a == "aal2").unwrap_or_else(|| "aal1".into());
+    let amr = r
+        .get::<_, Option<String>>(1)
+        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+        // a session opened before amr was kept: its sign-in method
+        .unwrap_or_else(|| vec![json!({"method": amr_method(&r.get::<_, String>(2)), "timestamp": r.get::<_, i64>(3)})]);
+    Ok((aal, amr))
+}
+
+/// When an open session began; None when it has ended or never was.
+pub async fn session_created(db: &Db, sid: &str) -> Res<Option<i64>> {
+    let c = db.conn().await?;
+    let r = c.query_opt("select created from auth.sessions where id = $1 and ended is null", &[&sid]).await?;
+    Ok(r.map(|r| r.get(0)))
 }
 
 /// A fresh refresh token for session `sid`.
@@ -544,6 +608,13 @@ pub async fn failures(db: &Db, keys: &[String]) -> Res<i64> {
     Ok(worst)
 }
 
+/// How many times `key` was counted (`failed`) since `since`: a rate kept in the same table.
+pub async fn count_since(db: &Db, key: &str, since: i64) -> Res<i64> {
+    let c = db.conn().await?;
+    let r = c.query_one("select count(*) from auth.failures where key = $1 and at > $2", &[&key, &since]).await?;
+    Ok(r.get(0))
+}
+
 pub async fn failed(db: &Db, keys: &[String]) -> Res<()> {
     let c = db.conn().await?;
     let t = now();
@@ -631,6 +702,7 @@ pub async fn prune(db: &Db, life: Lifetimes) -> Res<()> {
     c.execute("delete from auth.sso_states where expires < $1", &[&t]).await?;
     c.execute("delete from auth.saml_assertions where expires < $1", &[&t]).await?;
     c.execute("delete from auth.sms_codes where expires < $1", &[&(t - 86_400)]).await?;
+    c.execute("delete from auth.mfa_challenges where expires < $1", &[&(t - 86_400)]).await?;
     c.execute("delete from auth.refresh_tokens where expires < $1", &[&t]).await?;
     c.execute(
         "delete from auth.refresh_tokens where session_id in (select id from auth.sessions where ended < $1)",
