@@ -157,13 +157,36 @@ export class Suspend extends Error {
 export function step<T>(name: string, fn: () => T | Promise<T>): Promise<T>;
 export function sleep(name: string, seconds: number): Promise<void>;
 export function sql(query: string, params?: unknown[]): Promise<SqlResult>;
+/** Who called a function over HTTP. */
+export interface Caller {
+  role: "anon" | "authenticated" | "service_role";
+  user_id: string | null;
+  email: string | null;
+  claims: Record<string, unknown> | null;
+}
+/** The request of a call over HTTP (the caller's keys and cookies left out). */
+export interface FunctionRequest {
+  method: string;
+  /** after `/functions/v1/<name>`: "/" or "/a/b" */
+  path: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+}
+/** The answer of a function called over HTTP, with a status and headers. */
+export function respond(body: unknown, init?: { status?: number; headers?: Record<string, string> }): { $forkbase_response: unknown };
 export interface Context<P = any> {
   payload: P;
   job: { id: string; attempt: number; function: string };
   run: { id: string; database_url: string; token: string } | null;
+  /** A call over HTTP's request; null for other jobs. */
+  request: FunctionRequest | null;
+  /** A call over HTTP's caller; null for other jobs. */
+  caller: Caller | null;
+  /** Calls this server as the caller: `ctx.call("GET", "/rest/v1/todos?select=*")`, under their row-level security. */
+  call<T = any>(method: string, path: string, body?: unknown): Promise<T>;
   url: string;
   step: typeof step;
   sleep: typeof sleep;
   sql: typeof sql;
 }
-export function context<P = any>(payload?: P): Context<P>;
+export function context<P = any>(payload?: P, request?: unknown): Context<P>;

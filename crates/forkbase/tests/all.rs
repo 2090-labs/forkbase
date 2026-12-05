@@ -13,6 +13,7 @@ mod daily;
 mod declared;
 mod e2e;
 mod evalruns;
+mod functions;
 mod gateway;
 mod jobs;
 mod llm;

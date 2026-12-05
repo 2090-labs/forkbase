@@ -8,7 +8,8 @@ const out = (v) => writeFileSync(process.env.FORKBASE_RESULT_FILE, JSON.stringif
 try {
   const mod = await import(pathToFileURL(process.env.FORKBASE_ENTRY).href);
   const fn = typeof mod.default === "function" ? mod.default : typeof mod.handler === "function" ? mod.handler : null;
-  const ctx = context(JSON.parse(readFileSync(process.env.FORKBASE_PAYLOAD_FILE, "utf8") || "null"));
+  const request = process.env.FORKBASE_REQUEST_FILE ? JSON.parse(readFileSync(process.env.FORKBASE_REQUEST_FILE, "utf8")) : null;
+  const ctx = context(JSON.parse(readFileSync(process.env.FORKBASE_PAYLOAD_FILE, "utf8") || "null"), request);
   const result = fn ? await fn(ctx.payload, ctx) : null;
   out({ ok: true, result: result === undefined ? null : result });
 } catch (e) {

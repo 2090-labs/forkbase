@@ -253,8 +253,10 @@ impl Jobs {
             (ended, None, logs)
         } else {
             let dir = self.inner.work.join(format!("{id}-{n}"));
+            // a call over HTTP: its request, taken (the caller's token lives only as long as this attempt)
+            let request = self.take_request(id).await?;
             let out = match self.prepare(&dir, &f, &files, &entry) {
-                Ok(entry_path) => self.spawn(id, n, token, &f, &dir, &entry_path, &payload, world.as_ref(), mode).await?,
+                Ok(entry_path) => self.spawn(id, n, token, &f, &dir, &entry_path, &payload, world.as_ref(), mode, request.as_ref()).await?,
                 Err(e) => (Ended::Failed { error: format!("preparing its folder: {e}"), timed_out: false }, None, String::new()),
             };
             let _ = std::fs::remove_dir_all(&dir);
@@ -615,6 +617,7 @@ impl Jobs {
         payload: &str,
         world: Option<&Value>,
         mode: &str,
+        request: Option<&Value>,
     ) -> Res<(Ended, Option<i32>, String)> {
         let rt = self.runtime(&f.runtime).ok_or_else(|| Fail::conflict("no_runtime", format!("{} is not installed here", f.runtime)))?;
         // the payload goes in a file: one environment variable is limited (128 KiB on Linux), a payload up to 1 MiB
@@ -660,6 +663,23 @@ impl Jobs {
             cmd.env("FORKBASE_RUN_ID", w["id"].as_str().unwrap_or_default())
                 .env("FORKBASE_RUN_TOKEN", w["token"].as_str().unwrap_or_default())
                 .env("DATABASE_URL", w["database_url"].as_str().unwrap_or_default());
+        }
+        if let Some(r) = request {
+            // the request without the caller's credentials goes in a file; those go in the process's own variables
+            let mut shown = r.clone();
+            if let Some(o) = shown.as_object_mut() {
+                o.remove("apikey");
+                o.remove("token");
+            }
+            let file = dir.join("request.json");
+            std::fs::write(&file, shown.to_string()).map_err(|e| Fail::internal(format!("writing the request: {e}")))?;
+            cmd.env("FORKBASE_REQUEST_FILE", file);
+            if let Some(k) = r["apikey"].as_str() {
+                cmd.env("FORKBASE_CALLER_APIKEY", k);
+            }
+            if let Some(t) = r["token"].as_str() {
+                cmd.env("FORKBASE_CALLER_TOKEN", t);
+            }
         }
         for (k, v) in self.env_of(f) {
             if let Some(v) = v.as_str() {

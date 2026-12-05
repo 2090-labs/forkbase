@@ -17,6 +17,11 @@
   with pgvector; `real[]` searched exactly otherwise. Each collection is the table `vectors.<name>`.
 - Actions: when writing a try's outcome fails (the database busy or away for a moment), the write is tried again for a
   few seconds instead of leaving the action `running` until its lease ran out and sending it a second time.
+- Functions over HTTP: a job function deployed with `http: public` or `http: user` (`forkbase deploy --http`) is
+  called by apps at `/functions/v1/<name>`, like a Supabase Edge Function (`supabase.functions.invoke` works). It
+  gets the body as its payload and `ctx.request` and `ctx.caller`; `ctx.call()` reads and writes as the caller under
+  their row-level security; it answers with what it returns or `respond(body, {status, headers})`. Tried once,
+  waited for up to its time limit (at most 150 s); the caller's token lives only as long as the attempt.
 
 ## 0.5.0 (2026-12-05)
 

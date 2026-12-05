@@ -81,6 +81,9 @@ enum Command {
         memory_mb: Option<u64>,
         #[arg(long)]
         max_attempts: Option<u64>,
+        /// Who may call it at /functions/v1/<name>: public (any API key), user (a signed-in person) or off.
+        #[arg(long, value_parser = ["public", "user", "off"])]
+        http: Option<String>,
         /// A variable for its processes, NAME=value (repeat it).
         #[arg(long = "env", value_name = "NAME=VALUE")]
         env: Vec<String>,
@@ -282,7 +285,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Status { url } => status(&url).await,
-        Command::Deploy { path, name, entry, agent, cron, timeout_s, memory_mb, max_attempts, env, to } => {
+        Command::Deploy { path, name, entry, agent, cron, timeout_s, memory_mb, max_attempts, http, env, to } => {
             let (url, key) = target(&cli.config, to)?;
             let (files, default_name) = read_function(&path)?;
             let name = name.unwrap_or(default_name);
@@ -294,7 +297,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             let mut req = serde_json::json!({ "name": name, "files": files });
             for (k, v) in [("entry", entry.map(serde_json::Value::from)), ("agent", agent.map(Into::into)),
                            ("timeout_s", timeout_s.map(Into::into)), ("memory_mb", memory_mb.map(Into::into)),
-                           ("max_attempts", max_attempts.map(Into::into))] {
+                           ("max_attempts", max_attempts.map(Into::into)), ("http", http.map(Into::into))] {
                 if let Some(v) = v {
                     req[k] = v;
                 }
@@ -304,6 +307,9 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             let f = call(&url, &key, reqwest::Method::POST, "/jobs/v1/functions", Some(req)).await?;
             eprintln!("forkbase: deployed {} version {} ({}, {})", f["name"], f["version"], f["runtime"], f["entry"]);
+            if let Some(h) = f["http"].as_str() {
+                eprintln!("forkbase: callable at {url}/functions/v1/{} ({h})", f["name"].as_str().unwrap_or_default());
+            }
             if let Some(w) = f["warning"].as_str() {
                 eprintln!("forkbase: {w}");
             }

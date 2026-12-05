@@ -363,14 +363,42 @@ export async function sql(query, params = []) {
 /** The job: its payload (the runner passes it), ids, attempt, its world (or null), and the helpers above. */
 let jobPayload = null;
 
-export function context(payload) {
+/** A function called over HTTP answers with this to set the status and headers: `return respond({ made: 1 }, { status: 201 })`. */
+export function respond(body, { status = 200, headers = {} } = {}) {
+  return { $forkbase_response: { status, headers, body: body === undefined ? null : body } };
+}
+
+/** Calls this server as the app's caller (a call over HTTP): their key and token, their grants and row-level security. */
+async function callAsCaller(method, path, body) {
+  const key = env.FORKBASE_CALLER_APIKEY;
+  if (!key) throw new Error("ctx.call() works in a call over HTTP from an app (the service key's calls have no caller to act as)");
+  const headers = { apikey: key, authorization: `Bearer ${env.FORKBASE_CALLER_TOKEN || key}` };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(env.FORKBASE_URL + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  let data = text;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {}
+  const r = { status: res.status, ok: res.ok, data };
+  if (!r.ok) throw fail(method, path, r);
+  return r.data;
+}
+
+let jobRequest = null;
+
+export function context(payload, request) {
   inJob("context");
   if (payload !== undefined) jobPayload = payload;
+  if (request !== undefined) jobRequest = request;
   const run = env.FORKBASE_RUN_ID ? { id: env.FORKBASE_RUN_ID, database_url: env.DATABASE_URL, token: env.FORKBASE_RUN_TOKEN } : null;
   return {
     payload: jobPayload,
     job: { id: env.FORKBASE_JOB_ID, attempt: Number(env.FORKBASE_ATTEMPT), function: env.FORKBASE_FUNCTION },
     run,
+    request: jobRequest ? { method: jobRequest.method, path: jobRequest.path, query: jobRequest.query, headers: jobRequest.headers } : null,
+    caller: jobRequest ? jobRequest.caller : null,
+    call: callAsCaller,
     url: env.FORKBASE_URL,
     step,
     sleep,

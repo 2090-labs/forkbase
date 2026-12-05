@@ -225,6 +225,18 @@ impl Jobs {
             let id: String = r.get(0);
             c.execute("delete from jobs.slots where job_id = $1", &[&id]).await?;
         }
+        // the requests (and callers' tokens) of HTTP calls whose jobs have ended
+        let ended = c
+            .query(
+                "select r.job_id from jobs.requests r left join jobs.jobs j on j.id = r.job_id \
+                 where j.status is null or j.status not in ('queued', 'running')",
+                &[],
+            )
+            .await?;
+        for r in &ended {
+            let id: String = r.get(0);
+            c.execute("delete from jobs.requests where job_id = $1", &[&id]).await?;
+        }
         drop(c);
         if self.cfg().keep_days > 0 {
             let before = now - self.cfg().keep_days as i64 * 86_400_000;

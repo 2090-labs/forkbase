@@ -284,6 +284,8 @@ export type Fn = {
   concurrency: number;
   env: string[];
   disabled: boolean;
+  /** who may call it at /functions/v1/<name>; null: only the service key */
+  http: "public" | "user" | null;
   created_at: number;
   updated_at: number;
   last_24h?: Record<string, number>;

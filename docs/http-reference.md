@@ -157,6 +157,14 @@ Dashboard members too: any member reads and queries; changes take an admin.
 | GET | `/self` | J |
 | GET, PUT | `/self/steps/{name}` | J |
 
+## `/functions/v1`
+
+Functions deployed with `http` (see [Jobs](jobs.md#called-over-http)).
+
+| Method | Path | Key |
+|---|---|---|
+| any | `/{name}`, `/{name}/{path}` | A, U (`http: public`); U (`http: user`); S (any function) |
+
 ## `/chat/v1`
 
 A person's token (**U**, with the anon key), or the service key with `user_id`. See [Chat](chat.md).
@@ -210,7 +218,7 @@ everything S does.
 | `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
 | `/auth/v1` | `{"error", "message"}` |
 | `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
-| `/agents/v1`, `/jobs/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
+| `/agents/v1`, `/jobs/v1`, `/functions/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
 | `/mcp` | JSON-RPC errors; a tool's failure is a result with `isError: true` |
 
 | HTTP | Means |

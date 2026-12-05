@@ -574,9 +574,37 @@ Authorization: Bearer <access token>     (when someone is signed in)
 
 Other schemas in `rest.schemas`: `Accept-Profile: <schema>` for reads, `Content-Profile: <schema>` for writes.
 
+## Functions (RPC)
+
+`/rest/v1/rpc/<function>` calls a function of a served schema, as PostgREST does, so `supabase.rpc()` works:
+
+```sql
+create function match_notes(q text, max integer default 10) returns setof notes
+  language sql stable as $$ select * from notes where body ilike '%' || q || '%' limit max $$;
+```
+
+```ts
+const { data } = await supabase.rpc("match_notes", { q: "plan" }).select("id, body").order("id");
+```
+
+- **POST** with the arguments as a JSON object by name (`{"q": "plan"}`); an empty body calls it with none.
+  `Prefer: params=single-object` passes the whole body as its one argument.
+- **GET** with the arguments in the query (`/rest/v1/rpc/match_notes?q=plan`), for `stable` and `immutable`
+  functions only: one that may change data answers 405 (`PGRST101`).
+- **Arguments** are cast to their types: a JSON array goes to an array argument as an array (`[1,2]` to `integer[]`),
+  and to `json`, `jsonb` or `vector` as it is; leave out one with a default. An overloaded function is picked by the
+  argument names given; none fits: 404 (`PGRST202`), with what each takes in `hint`; two fit: 300 (`PGRST203`).
+- **What comes back:** one value as JSON (`11`, `"text"`, an object); `void`: 204. Rows (`returns setof <table>` or
+  `returns table(...)`) come back as an array, and take `select`, filters, `order`, `limit`, `offset`, `Range` and
+  `Prefer: count=exact` like the table's. A column of values (`returns setof text`) takes paging only.
+- **Who:** it runs as the caller's role with their claims, like a table's request, so row-level security applies inside
+  a `security invoker` function (the default). Postgres lets anyone execute a new function: `revoke execute on
+  function f from public` and grant it to the roles that may call it.
+
 ## Schema
 
-`GET /rest/v1/` lists the served tables, their columns and keys. A table you make or change is served at once.
+`GET /rest/v1/` lists the served tables, their columns and keys, and the served functions, their arguments and what
+they return. A table or function you make or change is served at once.
 
 ## Who sees what
 
@@ -1343,6 +1371,7 @@ forkbase deploy ./nightly.py --cron "0 3 * * *"
 | `agent` | | run each job as a run of this agent (below) |
 | `propose` | true | agent functions: propose the run when the job ends well |
 | `disabled` | false | stop starting jobs of it |
+| `http` | off | who may call it at `/functions/v1/<name>`: `public` (any API key) or `user` (a signed-in person); [below](#called-over-http) |
 
 `GET /functions` lists; `GET /functions/{name}` shows one (variable names, never values); `PATCH` changes settings
 without new files; `DELETE` removes it. `GET /jobs/v1/runtimes` says which runtimes this server found.
@@ -1424,6 +1453,51 @@ triggers deep, so a trigger can't start jobs forever.
 
 In chronos mode a table trigger doesn't see rows an agent's merge wrote (the engine merges without running
 triggers); use a `run.merged` event trigger for those.
+
+## Called over HTTP
+
+A function deployed with `http` is called by your app at `/functions/v1/<name>`, like a Supabase Edge Function, so
+`supabase.functions.invoke("hello", { body })` works:
+
+```ts
+// hello/index.ts
+import { respond } from "@chronosdb/forkbase";
+
+export default async function (body, ctx) {
+  if (!ctx.caller.user_id) return respond({ error: "sign in" }, { status: 401 });
+  const todos = await ctx.call("GET", "/rest/v1/todos?select=*");   // as the caller: their row-level security
+  return { hello: ctx.caller.email, todos };
+}
+```
+
+```bash
+forkbase deploy ./hello --http user
+curl -X POST "$URL/functions/v1/hello" -H "apikey: $ANON" -H "authorization: Bearer $ACCESS_TOKEN" -d '{}'
+```
+
+| `http` | Who may call it |
+|---|---|
+| off (the default) | only the service key; apps get 404 |
+| `public` | any API key: the anon key, a signed-in person's token, the service key |
+| `user` | a signed-in person's access token (or the service key); the anon key alone gets 401 |
+
+- **The request.** The body is the function's payload: JSON when the `content-type` says so, else its text, or null
+  for none (up to 1 MiB). `ctx.request` has `method`, `path` (what follows the name: `/functions/v1/hello/a/b` gives
+  `/a/b`), `query` and `headers`; the caller's keys and cookies are left out.
+- **The caller.** `ctx.caller` is `{role, user_id, email, claims}`: `anon`, `authenticated` (with the token's claims)
+  or `service_role`. `ctx.call(method, path, body)` calls this server as the caller (their key and token), so
+  `/rest/v1`, `/storage/v1` and the rest apply their grants and row-level security. The token is given to that one
+  attempt and deleted from the database when it starts; the service key never reaches a function.
+- **The answer.** What the function returns is sent as JSON with 200 (null: 204). `respond(body, {status, headers})`
+  sets the status and headers; a string body is sent as text. A throw is 500 `function_failed` with its message.
+  Every answer has `x-forkbase-job`, the call's job (`GET /jobs/v1/jobs/{id}` has its output).
+- **Time.** A call waits for its function up to its `timeout_s` and at most 150 s; past that it is 504 `timeout`
+  and the job goes on. A call is tried once (never retried) and its job is listed with `source: "http"`.
+- **CORS** is the same as `/auth/v1`'s and `/rest/v1`'s: your site's origin and `auth.origins`.
+- Each call starts a process. A function anyone may call (`public`) is worth a `concurrency`, so a burst of calls
+  waits in line instead of filling the server.
+
+In Python: `from forkbase import respond`; `ctx.request`, `ctx.caller` and `ctx.call(method, path, body)` are the same.
 
 ## Agent functions
 
@@ -3591,6 +3665,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 |---|---|---|
 | GET | `/` | A, U, S |
 | GET, POST, PATCH, DELETE | `/{table}` | A, U, S (as RLS allows) |
+| GET (stable functions), POST | `/rpc/{function}` | A, U, S (as grants and RLS allow) |
 
 ## `/realtime/v1`
 
@@ -3619,6 +3694,18 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/object/sign/{bucket}/{path}?token=` | — (a signed URL) |
 | POST | `/object/upload/sign/{bucket}/{path}` | A, U, S |
 | PUT | `/object/upload/sign/{bucket}/{path}?token=` | — (a signed upload URL) |
+
+## `/vectors/v1`
+
+Dashboard members too: any member reads and queries; changes take an admin.
+
+| Method | Path | Key |
+|---|---|---|
+| GET, POST | `/collections` | S |
+| GET, DELETE | `/collections/{name}` | S |
+| GET, POST | `/collections/{name}/items` | S |
+| GET, DELETE | `/collections/{name}/items/{id}` | S |
+| POST | `/collections/{name}/query` | S |
 
 ## `/agents/v1`
 
@@ -3685,6 +3772,14 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/self` | J |
 | GET, PUT | `/self/steps/{name}` | J |
 
+## `/functions/v1`
+
+Functions deployed with `http` (see [Jobs](jobs.md#called-over-http)).
+
+| Method | Path | Key |
+|---|---|---|
+| any | `/{name}`, `/{name}/{path}` | A, U (`http: public`); U (`http: user`); S (any function) |
+
 ## `/chat/v1`
 
 A person's token (**U**, with the anon key), or the service key with `user_id`. See [Chat](chat.md).
@@ -3738,7 +3833,7 @@ everything S does.
 | `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
 | `/auth/v1` | `{"error", "message"}` |
 | `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
-| `/agents/v1`, `/jobs/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
+| `/agents/v1`, `/jobs/v1`, `/functions/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
 | `/mcp` | JSON-RPC errors; a tool's failure is a result with `isError: true` |
 
 | HTTP | Means |
@@ -3846,7 +3941,7 @@ are signed with.
   folder.
 - **chronos mode**: the dashboard's **Database, Backups** (or `POST /platform/v1/backups`) copies the engine's folder
   into `<data>/backups/<time>` while it serves; copy that off the server. main also keeps its history: restore it to
-  a checkpoint or a time from the same page. To start from a backup, stop Forkbase, put the backup in place of
+  a checkpoint or a time from the same page, which also deletes a backup (`DELETE /platform/v1/backups/<name>`). To start from a backup, stop Forkbase, put the backup in place of
   `<data>/chronos/db`, and start it.
 - **a dump**: in postgres mode, **Database, Backups** downloads a `pg_dump` (custom format, for `pg_restore`); it needs
   the Postgres client tools on the server (`FORKBASE_PG_DUMP` names the binary).

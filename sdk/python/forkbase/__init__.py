@@ -9,7 +9,7 @@
 """
 import json, os, time, urllib.error, urllib.parse, urllib.request
 
-__all__ = ["create_client", "Client", "Run", "ForkbaseError", "Suspend", "step", "sleep", "sql", "context"]
+__all__ = ["create_client", "Client", "Run", "ForkbaseError", "Suspend", "step", "sleep", "sql", "context", "respond"]
 __version__ = "0.1.0"
 
 _env = os.environ
@@ -389,6 +389,36 @@ def sql(query, params=None):
     return v
 
 
+def respond(body=None, status=200, headers=None):
+    """A function called over HTTP answers with this to set the status and headers: ``return respond({"made": 1}, status=201)``."""
+    return {"$forkbase_response": {"status": status, "headers": headers or {}, "body": body}}
+
+
+def _call_as_caller(method, path, body=None):
+    """Calls this server as the app's caller (a call over HTTP): their key and token, their grants and row-level security."""
+    key = _env.get("FORKBASE_CALLER_APIKEY")
+    if not key:
+        raise RuntimeError("ctx.call() works in a call over HTTP from an app (the service key's calls have no caller to act as)")
+    h = {"apikey": key, "authorization": f"Bearer {_env.get('FORKBASE_CALLER_TOKEN') or key}"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        h["content-type"] = "application/json"
+    req = urllib.request.Request(_env["FORKBASE_URL"] + path, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            text, status = r.read().decode(), r.status
+    except urllib.error.HTTPError as e:
+        text, status = e.read().decode(), e.code
+    try:
+        v = json.loads(text) if text else None
+    except ValueError:
+        v = text
+    if status >= 400:
+        raise _fail(method, path, status, v)
+    return v
+
+
 class Context:
     """The job: its payload, ids, attempt, its world (or None), and the helpers above."""
 
@@ -404,6 +434,14 @@ class Context:
             if _env.get("FORKBASE_RUN_ID")
             else None
         )
+        request = None
+        if _env.get("FORKBASE_REQUEST_FILE"):
+            with open(_env["FORKBASE_REQUEST_FILE"], encoding="utf-8") as f:
+                request = json.loads(f.read() or "null")
+        # a call over HTTP: its request (the caller's keys and cookies left out) and caller; None for other jobs
+        self.request = {k: request.get(k) for k in ("method", "path", "query", "headers")} if request else None
+        self.caller = request.get("caller") if request else None
+        self.call = _call_as_caller
         self.url = _env.get("FORKBASE_URL")
         self.step = step
         self.sleep = sleep

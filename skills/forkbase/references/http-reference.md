@@ -52,6 +52,7 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 |---|---|---|
 | GET | `/` | A, U, S |
 | GET, POST, PATCH, DELETE | `/{table}` | A, U, S (as RLS allows) |
+| GET (stable functions), POST | `/rpc/{function}` | A, U, S (as grants and RLS allow) |
 
 ## `/realtime/v1`
 
@@ -80,6 +81,18 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/object/sign/{bucket}/{path}?token=` | — (a signed URL) |
 | POST | `/object/upload/sign/{bucket}/{path}` | A, U, S |
 | PUT | `/object/upload/sign/{bucket}/{path}?token=` | — (a signed upload URL) |
+
+## `/vectors/v1`
+
+Dashboard members too: any member reads and queries; changes take an admin.
+
+| Method | Path | Key |
+|---|---|---|
+| GET, POST | `/collections` | S |
+| GET, DELETE | `/collections/{name}` | S |
+| GET, POST | `/collections/{name}/items` | S |
+| GET, DELETE | `/collections/{name}/items/{id}` | S |
+| POST | `/collections/{name}/query` | S |
 
 ## `/agents/v1`
 
@@ -146,6 +159,14 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/self` | J |
 | GET, PUT | `/self/steps/{name}` | J |
 
+## `/functions/v1`
+
+Functions deployed with `http` (see [Jobs](jobs.md#called-over-http)).
+
+| Method | Path | Key |
+|---|---|---|
+| any | `/{name}`, `/{name}/{path}` | A, U (`http: public`); U (`http: user`); S (any function) |
+
 ## `/chat/v1`
 
 A person's token (**U**, with the anon key), or the service key with `user_id`. See [Chat](chat.md).
@@ -199,7 +220,7 @@ everything S does.
 | `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
 | `/auth/v1` | `{"error", "message"}` |
 | `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
-| `/agents/v1`, `/jobs/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
+| `/agents/v1`, `/jobs/v1`, `/functions/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
 | `/mcp` | JSON-RPC errors; a tool's failure is a result with `isError: true` |
 
 | HTTP | Means |
