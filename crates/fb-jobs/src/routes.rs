@@ -2,7 +2,7 @@
 
 use crate::{Fail, Jobs, Res, now_ms};
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
@@ -10,11 +10,15 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 
+/// The largest deploy body read: room for 5 MB of files escaped as JSON. Past it, 413.
+const DEPLOY_BODY_MAX: usize = 8 * 1024 * 1024;
+
 pub fn router(j: Jobs) -> Router {
     let p = crate::PREFIX;
     Router::new()
         .route(&format!("{p}/runtimes"), get(runtimes))
-        .route(&format!("{p}/functions"), post(deploy).get(list_functions))
+        // a deploy's files may be 5 MB (checked in `deploy`, with its own error), more as JSON: past axum's 2 MB
+        .route(&format!("{p}/functions"), post(deploy).layer(DefaultBodyLimit::max(DEPLOY_BODY_MAX)).get(list_functions))
         .route(&format!("{p}/functions/{{name}}"), get(get_function).patch(patch_function).delete(delete_function))
         .route(&format!("{p}/functions/{{name}}/invoke"), post(invoke))
         .route(&format!("{p}/jobs"), get(list_jobs))

@@ -298,12 +298,68 @@ async fn flow(r: &forkbase::Running, data: &std::path::Path) {
     assert_eq!(t.call(M::GET, "/bucket/docs", Some(&service), None, &[], None).await.status, 404);
 }
 
+/// A listing of a prefix with more than 10,000 files (seeded in SQL): its folders, order and pages are all there.
+async fn many_files(r: &forkbase::Running) {
+    let t = T { base: format!("http://{}", r.addr), http: reqwest::Client::new(), anon: r.keys.anon.clone(), service: r.keys.service_role.clone() };
+    let service = t.service.clone();
+    let res = t.json(M::POST, "/bucket", &service, None, json!({"id": "many", "public": false})).await;
+    assert_eq!(res.status, 200, "{}", res.json());
+    const FILES: usize = 10_050;
+    let c = r.app.db.conn().await.unwrap();
+    c.batch_execute(&format!(
+        "insert into storage.objects (id, bucket_id, name, owner, version, size, mime_type, etag, created_at, updated_at) \
+         select 'obj_f' || cast(g as text), 'many', 'big/f' || lpad(cast(g as text), 5, '0') || '.txt', null, 'v_f' || cast(g as text), \
+         1, 'text/plain', 'e', 1000 + g, 1000 + g from generate_series(1, {FILES}) g; \
+         insert into storage.objects (id, bucket_id, name, owner, version, size, mime_type, etag, created_at, updated_at) \
+         select 'obj_s' || cast(g as text), 'many', 'big/sub' || cast(g % 3 as text) || '/x' || cast(g as text) || '.txt', null, \
+         'v_s' || cast(g as text), 1, 'text/plain', 'e', 1000 + g, 1000 + g from generate_series(1, 30) g"
+    ))
+    .await
+    .unwrap();
+    let list = |body: Value| {
+        let t = &t;
+        let service = service.clone();
+        async move {
+            let res = t.json(M::POST, "/object/list/many", &service, None, body).await;
+            assert_eq!(res.status, 200, "{}", res.json());
+            res.json().as_array().unwrap().iter().map(|x| (x["name"].as_str().unwrap().to_string(), x["id"].is_null())).collect::<Vec<_>>()
+        }
+    };
+    let f = |n: usize| (format!("f{n:05}.txt"), false);
+    let d = |n: usize| (format!("sub{n}"), true);
+    // by name: the folders sort after every file, past the 10,000th row
+    assert_eq!(list(json!({"prefix": "big", "limit": 5, "offset": FILES - 2})).await, [f(FILES - 1), f(FILES), d(0), d(1), d(2)]);
+    assert_eq!(list(json!({"prefix": "big/", "limit": 4, "sortBy": {"column": "name", "order": "desc"}})).await, [d(2), d(1), d(0), f(FILES)]);
+    // by date: folders (no dates) first ascending, last descending
+    assert_eq!(list(json!({"prefix": "big", "limit": 4, "sortBy": {"column": "created_at"}})).await, [d(0), d(1), d(2), f(1)]);
+    assert_eq!(
+        list(json!({"prefix": "big", "limit": 2, "offset": FILES + 1, "sortBy": {"column": "updated_at", "order": "desc"}})).await,
+        [d(1), d(0)]
+    );
+    // every page, together, is the whole listing once
+    let mut all = vec![];
+    for page in 0.. {
+        let got = list(json!({"prefix": "big", "limit": 1000, "offset": page * 1000})).await;
+        if got.is_empty() {
+            break;
+        }
+        all.extend(got);
+    }
+    let want: Vec<_> = (1..=FILES).map(f).chain((0..3).map(d)).collect();
+    assert_eq!(all.len(), want.len());
+    assert!(all == want, "the pages differ from the listing");
+    // a search within the prefix, and a folder's own listing
+    assert_eq!(list(json!({"prefix": "big", "search": "f1004"})).await.len(), 10);
+    assert_eq!(list(json!({"prefix": "big/sub1"})).await.len(), 10);
+}
+
 #[tokio::test]
 async fn storage_on_postgres() {
     let Some(pg) = PgDb::make().await else { return };
     let data = temp_dir("storage-pg");
     let r = forkbase::start(config(DbMode::Postgres, data.clone(), Some(pg.url.clone()))).await.expect("started");
     flow(&r, &data).await;
+    many_files(&r).await;
     r.stop().await;
     let _ = std::fs::remove_dir_all(data);
 }
@@ -316,6 +372,7 @@ async fn storage_on_chronos() {
     let data = temp_dir("storage-chronos");
     let r = forkbase::start(config(DbMode::Chronos, data.clone(), None)).await.expect("started");
     flow(&r, &data).await;
+    many_files(&r).await;
     r.stop().await;
     let _ = std::fs::remove_dir_all(data);
 }

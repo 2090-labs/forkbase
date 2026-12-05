@@ -274,6 +274,9 @@ async fn flow(mode: DbMode) {
     let (err, out) = t.tool(&access, "propose_run", json!({ "run": id })).await;
     assert!(!err && out["status"] == "merged", "{out}");
     assert_eq!(body_of(1).await.as_deref(), Some("ONE"));
+    // proposed again: not a conflict, the run's real status
+    let (err, out) = t.tool(&access, "propose_run", json!({ "run": id })).await;
+    assert!(!err && out["status"] == "merged" && out["code"] == "not_open", "{out}");
     let (_, run_now) = t.svc(M::GET, &format!("/agents/v1/runs/{id}"), None).await;
     assert_eq!(run_now["agent_id"], ag["id"], "the run is the agent's: {run_now}");
 
@@ -283,6 +286,8 @@ async fn flow(mode: DbMode) {
     t.tool(&access, "run_sql", json!({ "run": id2, "sql": "delete from notes where id = 3" })).await;
     let (err, out) = t.tool(&access, "propose_run", json!({ "run": id2 })).await;
     assert!(!err && out["status"] == "held", "{out}");
+    let (err, out) = t.tool(&access, "propose_run", json!({ "run": id2 })).await;
+    assert!(!err && out["status"] == "held" && out["code"] == "not_open", "{out}");
     assert_eq!(body_of(3).await.as_deref(), Some("three"));
     let (err, l) = t.tool(&access, "list_runs", json!({ "status": "held" })).await;
     assert!(!err && l.to_string().contains(&id2), "{l}");
@@ -516,10 +521,12 @@ async fn sdks(t: &T, cba: &str) {
             r#"
 import {{ createClient, ForkbaseError }} from {index:?};
 const fb = createClient(process.env.URL, process.env.AGENT);
-const {{ outcome }} = await fb.agents.withRun("ts: fix note 2", async (run) => {{
+const {{ run: run1, outcome }} = await fb.agents.withRun("ts: fix note 2", async (run) => {{
   await run.sql("update notes set body = $1 where id = 2", ["TWO"]);
 }});
 if (outcome.status !== "merged") throw new Error("merged? " + JSON.stringify(outcome));
+const again = await run1.propose();
+if (again.status !== "merged" || again.code !== "not_open") throw new Error("proposed again? " + JSON.stringify(again));
 const held = await fb.agents.withRun("ts: drop note 3", (run) => run.sql("delete from notes where id = 3"));
 if (held.outcome.status !== "held") throw new Error("held? " + JSON.stringify(held.outcome));
 let thrown = false, runId;
@@ -555,6 +562,8 @@ scope = fb.agents.with_run("py: note 2 again")
 with scope as run:
     run.sql("update notes set body = $1 where id = 2", ["TWO"])
 assert scope.outcome["status"] == "merged", scope.outcome
+again = scope.run.propose()
+assert again["status"] == "merged" and again["code"] == "not_open", again
 scope = fb.agents.with_run("py: drop note 3")
 with scope as run:
     run.sql("delete from notes where id = 3")

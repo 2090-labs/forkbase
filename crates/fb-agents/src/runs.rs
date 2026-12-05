@@ -385,14 +385,16 @@ impl Agents {
     pub async fn propose(&self, who: &Who, id: &str) -> Res<(StatusCode, Value)> {
         let run = self.run_for(who, id).await?;
         if run.status != status::OPEN {
-            return Err(Fail::conflict("not_open", format!("run {id} is {}", run.status)));
+            return Err(Fail::conflict("not_open", format!("run {id} is {}", run.status)).with(json!({ "run_status": run.status })));
         }
         if let Some(trial) = self.trial(id).await? {
             return self.finish_trial(who, &run, &trial).await;
         }
         let token = self.engine_token(&run)?;
         if !self.set_status(id, &[status::OPEN], status::MERGING, None, None).await? {
-            return Err(Fail::conflict("not_open", format!("run {id} is being decided by another request")));
+            let now = self.run(id).await.map(|r| r.status).unwrap_or_else(|_| status::MERGING.to_string());
+            return Err(Fail::conflict("not_open", format!("run {id} is being decided by another request"))
+                .with(json!({ "run_status": now })));
         }
         // what it changes, kept past the merge (and for a replay)
         self.snapshot_live(&run).await;

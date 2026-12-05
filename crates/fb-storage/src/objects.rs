@@ -19,8 +19,6 @@ use std::collections::{BTreeSet, HashMap};
 
 pub(crate) const COLS: &str =
     "id, bucket_id, name, owner, version, size, mime_type, etag, cache_control, user_metadata, created_at, updated_at";
-/// The most rows one listing reads (its folders and files are made from them).
-const LIST_SCAN: usize = 10_000;
 /// How long a signed upload URL works.
 const UPLOAD_URL_LIFE_S: i64 = 2 * 3600;
 /// The longest a signed URL may be asked to work.
@@ -527,32 +525,54 @@ async fn list(State(st): State<Storage>, Path(bucket): Path<String>, h: HeaderMa
     }
     let desc = v["sortBy"]["order"].as_str().is_some_and(|o| o.eq_ignore_ascii_case("desc"));
     let pattern = format!("{}{}%", like_escape(&folder), like_escape(search));
-    let rows = st
-        .rows(
-            &who,
-            &format!("select {COLS} from storage.objects where bucket_id = $1::text and name like $2::text escape '\\' order by name limit {LIST_SCAN}"),
-            &[bucket.clone(), pattern],
-        )
-        .await?;
-    let mut folders = BTreeSet::new();
-    let mut items: Vec<Value> = vec![];
-    for o in &rows {
-        let Some(rest) = o["name"].as_str().and_then(|n| n.strip_prefix(folder.as_str())) else { continue };
-        match rest.split_once('/') {
-            Some((f, _)) => {
-                if folders.insert(f.to_string()) {
-                    items.push(json!({"name": f, "id": null, "updated_at": null, "created_at": null, "last_accessed_at": null, "metadata": null}));
-                }
+    // folders and files are made, ordered and paged in the database, however many files the prefix holds
+    let rows = st.rows(&who, &list_sql(&folder, column, desc, limit, offset), &[bucket, pattern]).await?;
+    let items = rows
+        .iter()
+        .map(|o| {
+            let name = o["name"].as_str().unwrap_or("");
+            if o["folder"].as_bool() == Some(true) {
+                json!({"name": name, "id": null, "updated_at": null, "created_at": null, "last_accessed_at": null, "metadata": null})
+            } else {
+                shown(o, name)
             }
-            None => items.push(shown(o, rest)),
+        })
+        .collect();
+    Ok(Json(Value::Array(items)))
+}
+
+/// The columns a listing reads but `name` (its name there is what follows the folder), in the order of `nulls`.
+const LIST_COLS: &str =
+    "id, bucket_id, owner, version, size, mime_type, etag, cache_control, user_metadata, created_at, updated_at";
+
+/// A listing's query (`$1` the bucket, `$2` the `like` pattern of the folder and search): the files directly in
+/// `folder` and one row per folder under it (`folder` true, its other columns null), ordered by `column` (a folder,
+/// having no dates, before the files ascending), then name, in byte order; `desc` reverses it all.
+fn list_sql(folder: &str, column: &str, desc: bool, limit: usize, offset: usize) -> String {
+    // where the name after `folder` starts (in characters, as `substr` counts)
+    let at = folder.chars().count() + 1;
+    let rest = format!("substr(name, {at})");
+    let scan = "from storage.objects where bucket_id = $1::text and name like $2::text escape '\\'";
+    let nulls = "cast(null as text), cast(null as text), cast(null as text), cast(null as text), cast(null as bigint), \
+                 cast(null as text), cast(null as text), cast(null as text), cast(null as text), cast(null as bigint), \
+                 cast(null as bigint)";
+    let dir = if desc { " desc" } else { "" };
+    let order = match column {
+        "name" => format!("name collate \"C\"{dir}"),
+        c => {
+            // last_accessed_at is shown as updated_at
+            let c = if c == "last_accessed_at" { "updated_at" } else { c };
+            format!("case when {c} is null then 0 else 1 end{dir}, {c}{dir}, name collate \"C\"{dir}")
         }
-    }
-    let key = |x: &Value| (x[column].as_str().map(String::from), x["name"].as_str().unwrap_or("").to_string());
-    items.sort_by(|a, b| key(a).cmp(&key(b)));
-    if desc {
-        items.reverse();
-    }
-    Ok(Json(Value::Array(items.into_iter().skip(offset).take(limit).collect())))
+    };
+    format!(
+        "select * from (\
+           select {rest} as name, false as folder, {LIST_COLS} {scan} and strpos({rest}, '/') = 0 \
+           union all \
+           select split_part({rest}, '/', 1), true, {nulls} {scan} and strpos({rest}, '/') > 0 \
+           group by split_part({rest}, '/', 1)\
+         ) x order by {order} limit {limit} offset {offset}"
+    )
 }
 
 /// Deletes `names` in `bucket` as `who`: the files deleted.

@@ -65,10 +65,17 @@ export class Run {
   /**
    * Asks to merge: `{ status: "merged" }`, `{ status: "held", reasons }` (a person reviews it) or
    * `{ status: "conflict" }` (the data changed underneath; start a new run). Never throws for those three.
+   * A run already decided answers `{ status: <its status now>, code: "not_open" }`; any other refusal throws.
    */
   async propose() {
     const r = await this._client._raw("POST", `/agents/v1/runs/${enc(this.id)}/propose`, undefined, this.token);
-    if (r.status === 409) return { status: "conflict", ...(r.data || {}) };
+    const code = r.data && r.data.code;
+    if (r.status === 409 && (code === "conflict" || code === "stale_reads")) return { ...r.data, status: "conflict" };
+    if (r.status === 409 && code === "not_open") {
+      const status = r.data.run_status || (await this.refresh()).status;
+      this.status = status;
+      return { ...r.data, status };
+    }
     if (!r.ok) throw fail("POST", "propose", r);
     this.status = r.data.status;
     return r.data;

@@ -15,6 +15,8 @@ export interface SqlResult {
 export interface ProposeOutcome {
   status: "merged" | "held" | "conflict" | string;
   reasons?: string[];
+  /** `"not_open"`: the run was already decided, and `status` is where it is now. */
+  code?: string;
   [k: string]: unknown;
 }
 

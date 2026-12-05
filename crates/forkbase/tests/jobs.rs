@@ -125,6 +125,11 @@ async fn flow(mode: DbMode) {
         let (s, v) = t.svc(M::POST, "/jobs/v1/functions", Some(body)).await;
         assert_eq!(s, 400, "{why}: {v}");
     }
+    // too big: past axum's 2 MB default body limit, the 5 MB check still answers, with its own error
+    let big = format!("// {}\nexport default () => 1\n", "x".repeat(6 * 1024 * 1024));
+    let (s, v) = t.svc(M::POST, "/jobs/v1/functions", Some(json!({ "name": "big", "source": big }))).await;
+    assert_eq!(s, 400, "{v}");
+    assert!(v.to_string().contains("at most 5 MB"), "{v}");
 
     // TypeScript, a step, the output kept, a variable
     let f = t

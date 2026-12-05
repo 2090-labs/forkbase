@@ -87,6 +87,9 @@ forkbase deploy ./nightly.py --cron "0 3 * * *"
 | `disabled` | false | stop starting jobs of it |
 | `http` | off | who may call it at `/functions/v1/<name>`: `public` (any API key) or `user` (a signed-in person); [below](#called-over-http) |
 
+A deploy holds at most 200 files and 5 MB of them in all (past that, 400 with what's allowed); the request body may be
+up to 8 MB, the room 5 MB of files take escaped as JSON.
+
 `GET /functions` lists; `GET /functions/{name}` shows one (variable names, never values); `PATCH` changes settings
 without new files; `DELETE` removes it. `GET /jobs/v1/runtimes` says which runtimes this server found.
 

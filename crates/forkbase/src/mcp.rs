@@ -278,7 +278,8 @@ fn agent_tools(who: &Granted) -> Vec<Value> {
             "propose_run",
             "Propose a run's changes",
             "Asks to merge the run's changes. status `merged`: done. `held`: a person must review them; stop and tell \
-             the user, don't retry or work around it. `conflict`: the data changed underneath; start a new run.",
+             the user, don't retry or work around it. `conflict`: the data changed underneath; start a new run. With \
+             `code: not_open` the run was already decided: `status` is where it is now (merged, held, ...).",
             json!({ "run": run }),
             &["run"],
             false,
@@ -346,6 +347,29 @@ fn from_agents(e: fb_agents::Fail) -> Value {
     failed(e.code, e.message, e.extra)
 }
 
+/// A refused `propose_run`, as the tool answers it: the data changed underneath (`conflict`, `stale_reads`) is the
+/// outcome `{"status": "conflict"}`; a run no longer open (`not_open`) answers with the run's real status (merged,
+/// held, ...) and `code: "not_open"`; anything else (another 409 included) is an error.
+async fn propose_failed(agents: &fb_agents::Agents, run: &str, e: fb_agents::Fail) -> Result<Value, Value> {
+    match e.code {
+        "conflict" | "stale_reads" => {
+            let mut v = json!({ "status": "conflict", "code": e.code, "message": e.message });
+            if let Some(x) = e.extra {
+                v["detail"] = x;
+            }
+            Ok(v)
+        }
+        "not_open" => {
+            let status = match e.extra.as_ref().and_then(|x| x["run_status"].as_str()) {
+                Some(s) => s.to_string(),
+                None => agents.run_status(run).await.map_err(from_agents)?,
+            };
+            Ok(json!({ "status": status, "code": "not_open", "message": e.message }))
+        }
+        _ => Err(from_agents(e)),
+    }
+}
+
 fn run_arg(args: &Value) -> Result<String, Value> {
     args["run"].as_str().map(String::from).ok_or_else(|| failed("bad_request", "run: the run's id", None))
 }
@@ -402,17 +426,13 @@ async fn call(app: &App, who: &Granted, name: &str, args: &Value) -> Result<Valu
             let limit = args["limit"].as_u64().unwrap_or(200).min(1000);
             agents.changes(&me, &run_arg(args)?, limit, None).await.map_err(from_agents)
         }
-        "propose_run" => match agents.propose(&me, &run_arg(args)?).await {
-            Ok((_, v)) => Ok(v),
-            Err(e) if e.status == StatusCode::CONFLICT => {
-                let mut v = json!({ "status": "conflict", "message": e.message });
-                if let Some(x) = e.extra {
-                    v["detail"] = x;
-                }
-                Ok(v)
+        "propose_run" => {
+            let run = run_arg(args)?;
+            match agents.propose(&me, &run).await {
+                Ok((_, v)) => Ok(v),
+                Err(e) => propose_failed(agents, &run, e).await,
             }
-            Err(e) => Err(from_agents(e)),
-        },
+        }
         "discard_run" => agents.discard(&me, &run_arg(args)?).await.map_err(from_agents),
         "list_runs" => {
             let limit = args["limit"].as_i64().unwrap_or(50).clamp(1, 200);
