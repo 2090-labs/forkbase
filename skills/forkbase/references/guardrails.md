@@ -2,7 +2,7 @@
 
 # Guardrails
 
-> New after Forkbase 0.6.0: in the next release, and on `main` now ([build from source](install.md#build-from-source)).
+> New in Forkbase 0.7.0.
 
 A merge policy judges the rows a run changes. Guardrails judge everything the agent does on the way there: what it
 sends models, what models send back, the tools it calls and with what arguments, what its world looks like when it
