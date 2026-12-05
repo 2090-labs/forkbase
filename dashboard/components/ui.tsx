@@ -30,6 +30,7 @@ const P: Record<string, ReactNode> = {
   minus: <path d="M5 12h14" />,
   expand: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
   collapse: <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />,
+  graph: (<><path d="M3 6h18" /><circle cx="7" cy="6" r="1.6" /><circle cx="17" cy="6" r="1.6" /><path d="M7 7.6c0 4 2 5.4 5 5.4h4" /><circle cx="17.6" cy="13" r="1.6" /><path d="M10 6c0 7 2 11.5 5 11.5h1" /><circle cx="17.6" cy="17.5" r="1.6" /></>),
   x: <path d="M18 6 6 18M6 6l12 12" />,
   up: <path d="m18 15-6-6-6 6" />,
   down: <path d="m6 9 6 6 6-6" />,
