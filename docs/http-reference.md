@@ -207,6 +207,8 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | PATCH, DELETE | `/members/{id}` | S, T admin |
 | POST | `/members/{id}/key` | S, T admin |
 | GET | `/audit?limit=&before=&actor=` | S, T |
+| GET | `/migrations`, `/types?lang=typescript&schemas=` ([migrations](migrations.md)) | S, T |
+| POST | `/migrations` | S, T admin |
 
 T is a [team member's key](dashboard.md#team) (`fbtm_`): viewers read, operators also decide runs and jobs, admins do
 everything S does.

@@ -8,7 +8,7 @@
 # The server embeds both (/skills/..., /llms-full.txt), so rebuild before building Forkbase.
 set -eu
 cd "$(dirname "$0")"
-PAGES="getting-started concepts agent-setup auth rest realtime storage agents chat jobs evals gateway mcp observability sdks dashboard
+PAGES="getting-started concepts agent-setup auth rest migrations realtime storage agents chat jobs evals gateway mcp observability sdks dashboard
 configuration cli requirements install docker http-reference self-hosting troubleshooting skills"
 REFS=../skills/forkbase/references
 mkdir -p "$REFS"

@@ -172,6 +172,63 @@ enum Command {
         #[command(subcommand)]
         what: ProjectCmd,
     },
+    /// Your app's migrations: SQL files in `migrations/`, applied in order by `migration push`.
+    Migration {
+        #[command(subcommand)]
+        what: MigrationCmd,
+    },
+    /// Generate code from the database: `forkbase gen types > database.types.ts`.
+    Gen {
+        #[command(subcommand)]
+        what: GenCmd,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum MigrationCmd {
+    /// Write an empty migration, `migrations/<UTC timestamp>_<name>.sql`, and print its path.
+    New {
+        /// letters, digits, _ and -
+        name: String,
+        /// The migrations folder (default: `migrations` beside the configuration file).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Each migration here and on the server: applied, pending, changed since it ran, or only on the server.
+    List {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Apply the pending migrations in order, each in a transaction; stop at the first that fails.
+    Push {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Run each pending migration and roll it back: what would fail, without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        to: Target,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum GenCmd {
+    /// The served schemas as TypeScript types for supabase-js (`createClient<Database>(...)`), on standard output.
+    Types {
+        /// typescript (the only one, for now).
+        #[arg(long, default_value = "typescript")]
+        lang: String,
+        /// Schemas, comma-separated (default: every schema the REST API serves).
+        #[arg(long)]
+        schema: Option<String>,
+        /// Write to this file instead of standard output.
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        to: Target,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -322,6 +379,8 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Owner { email, role, to } => owner(&cli.config, email, role, to).await,
         Command::Project { what } => project(&cli.config, what).await,
+        Command::Migration { what } => migration(&cli.config, what).await,
+        Command::Gen { what: GenCmd::Types { lang, schema, out, to } } => gen_types(&cli.config, &lang, schema, out, to).await,
         Command::Try { name, payload, setup_sql, version, wait, to } => {
             let (url, key) = target(&cli.config, to)?;
             let server = forkbase::evals::Server::new(&url, &key);
@@ -908,4 +967,211 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+// ---- migrations and types --------------------------------------------------------------------------------------
+
+/// The migrations folder: `--dir`, else `migrations` beside the configuration file.
+fn migrations_dir(config: &std::path::Path, dir: Option<PathBuf>) -> PathBuf {
+    dir.unwrap_or_else(|| config.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).join("migrations"))
+}
+
+/// `YYYYMMDDhhmmss` in UTC for `secs` since 1970.
+fn utc_stamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // days to a civil date (Howard Hinnant's algorithm)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}{m:02}{d:02}{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// A migration file's name: `<digits>_<name>.sql`, as (version, name).
+fn migration_file(file: &str) -> Option<(String, String)> {
+    let stem = file.strip_suffix(".sql")?;
+    let (v, n) = stem.split_once('_')?;
+    let ok = !v.is_empty() && v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit())
+        && !n.is_empty() && n.len() <= 100 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    ok.then(|| (v.to_string(), n.to_string()))
+}
+
+/// The folder's migrations in version order: (version, name, path). Other files are skipped; two files with one
+/// version are an error.
+fn local_migrations(dir: &std::path::Path) -> Result<Vec<(String, String, PathBuf)>, String> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut out = vec![];
+    for e in rd.flatten() {
+        let file = e.file_name().to_string_lossy().to_string();
+        if let Some((v, n)) = migration_file(&file) {
+            out.push((v, n, e.path()));
+        } else if file.ends_with(".sql") {
+            eprintln!("forkbase: skipping {file}: a migration is named <digits>_<name>.sql");
+        }
+    }
+    out.sort_by(|a, b| forkbase::migrations::by_version(&a.0, &b.0));
+    for w in out.windows(2) {
+        if forkbase::migrations::by_version(&w[0].0, &w[1].0).is_eq() {
+            return Err(format!("{} and {} have the same version", w[0].2.display(), w[1].2.display()));
+        }
+    }
+    Ok(out)
+}
+
+async fn migration(config: &std::path::Path, what: MigrationCmd) -> Result<ExitCode, String> {
+    match what {
+        MigrationCmd::New { name, dir } => {
+            let dir = migrations_dir(config, dir);
+            if migration_file(&format!("1_{name}.sql")).is_none() {
+                return Err("the name: letters, digits, _ and -".into());
+            }
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let path = dir.join(format!("{}_{name}.sql", utc_stamp(secs)));
+            if path.exists() {
+                return Err(format!("{} exists: wait a second and run it again", path.display()));
+            }
+            std::fs::write(&path, format!("-- {name}\n")).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("{}", path.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        MigrationCmd::List { dir, to } => {
+            let dir = migrations_dir(config, dir);
+            let local = local_migrations(&dir)?;
+            let (url, key) = target(config, to)?;
+            let remote = call(&url, &key, reqwest::Method::GET, "/platform/v1/migrations", None).await?;
+            let applied: std::collections::HashMap<String, serde_json::Value> = remote["migrations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| (m["version"].as_str().unwrap_or_default().to_string(), m.clone()))
+                .collect();
+            let mut seen = std::collections::HashSet::new();
+            for (v, n, path) in &local {
+                seen.insert(v.clone());
+                let sql = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let state = match applied.get(v) {
+                    None => "pending".to_string(),
+                    Some(m) if m["checksum"].as_str() == Some(forkbase::migrations::checksum(&sql).as_str()) => {
+                        format!("applied {}", m["applied_at"].as_i64().map(ago).unwrap_or_default())
+                    }
+                    Some(_) => "CHANGED since it was applied".to_string(),
+                };
+                println!("{v}  {n:<32} {state}");
+            }
+            for (v, m) in &applied {
+                if !seen.contains(v) {
+                    println!("{v}  {:<32} on the server only", m["name"].as_str().unwrap_or_default());
+                }
+            }
+            if local.is_empty() && applied.is_empty() {
+                eprintln!("forkbase: no migrations in {} (forkbase migration new <name>)", dir.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        MigrationCmd::Push { dir, dry_run, to } => {
+            let dir = migrations_dir(config, dir);
+            let local = local_migrations(&dir)?;
+            let (url, key) = target(config, to)?;
+            let remote = call(&url, &key, reqwest::Method::GET, "/platform/v1/migrations", None).await?;
+            let applied: std::collections::HashMap<String, String> = remote["migrations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| (m["version"].as_str().unwrap_or_default().to_string(), m["checksum"].as_str().unwrap_or_default().to_string()))
+                .collect();
+            let mut pending = vec![];
+            for (v, n, path) in &local {
+                let sql = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                match applied.get(v) {
+                    Some(sum) if *sum == forkbase::migrations::checksum(&sql) => {}
+                    Some(_) => return Err(format!("{} changed after it was applied: put the change in a new migration", path.display())),
+                    None => pending.push((v.clone(), n.clone(), sql)),
+                }
+            }
+            if pending.is_empty() {
+                eprintln!("forkbase: nothing to apply ({} applied)", applied.len());
+                return Ok(ExitCode::SUCCESS);
+            }
+            for (v, n, sql) in pending {
+                let body = serde_json::json!({ "version": v, "name": n, "sql": sql, "dry_run": dry_run });
+                match call(&url, &key, reqwest::Method::POST, "/platform/v1/migrations", Some(body)).await {
+                    Ok(r) => eprintln!("forkbase: {v}_{n}: {} in {} ms", r["status"].as_str().unwrap_or("done"), r["ms"]),
+                    Err(e) => {
+                        eprintln!("forkbase: {v}_{n} failed, nothing of it applied; later migrations not tried");
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// "3 days ago" for a time in Unix ms.
+fn ago(ms: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(ms);
+    let s = (now - ms).max(0) / 1000;
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86_400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+async fn gen_types(config: &std::path::Path, lang: &str, schema: Option<String>, out: Option<PathBuf>, to: Target) -> Result<ExitCode, String> {
+    let (url, key) = target(config, to)?;
+    let mut path = format!("/platform/v1/types?lang={lang}");
+    if let Some(s) = schema {
+        path += &format!("&schemas={}", url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>());
+    }
+    let res = reqwest::Client::new()
+        .get(format!("{url}{path}"))
+        .header("apikey", &key)
+        .bearer_auth(&key)
+        .send()
+        .await
+        .map_err(|e| format!("{url}: {e}"))?;
+    let status = res.status();
+    let text = res.text().await.map_err(|e| format!("{url}: {e}"))?;
+    if !status.is_success() {
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        return Err(format!("{path}: {status}: {}", v["message"].as_str().unwrap_or(&text)));
+    }
+    match out {
+        Some(p) => {
+            std::fs::write(&p, &text).map_err(|e| format!("{}: {e}", p.display()))?;
+            eprintln!("forkbase: wrote {}", p.display());
+        }
+        None => print!("{text}"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn stamps_and_files() {
+        assert_eq!(utc_stamp(0), "19700101000000");
+        assert_eq!(utc_stamp(1_764_936_000), "20251205120000");
+        assert_eq!(utc_stamp(951_782_400), "20000229000000");
+        assert_eq!(migration_file("20261205120000_add_todos.sql"), Some(("20261205120000".into(), "add_todos".into())));
+        assert_eq!(migration_file("0001_init.sql"), Some(("0001".into(), "init".into())));
+        assert_eq!(migration_file("notes.sql"), None);
+        assert_eq!(migration_file("12_a b.sql"), None);
+        assert_eq!(migration_file("x1_a.sql"), None);
+    }
 }

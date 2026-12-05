@@ -78,6 +78,30 @@ prints them.
 |---|---|
 | `--url` | the server (`FORKBASE_URL`; default `http://127.0.0.1:8000`) |
 
+## `forkbase migration new|list|push`
+
+Your app's schema as SQL files in `migrations/` (see [Migrations and types](migrations.md)).
+
+| Command | |
+|---|---|
+| `migration new <name>` | writes an empty `migrations/<UTC timestamp>_<name>.sql` and prints its path |
+| `migration list` | each migration: applied (when), pending, changed since it was applied, or on the server only |
+| `migration push` | applies the pending ones in order, each in a transaction; stops at the first that fails |
+| `migration push --dry-run` | runs each pending one and rolls it back |
+
+Flags: `--dir` (default: `migrations` beside the configuration file), `--url`, `--service-key`.
+
+## `forkbase gen types`
+
+Prints the served schemas as TypeScript types for supabase-js (`createClient<Database>(...)`).
+
+| Flag | |
+|---|---|
+| `--schema a,b` | these schemas (default: every one the REST API serves) |
+| `--out <file>`, `-o` | write the file instead of printing it |
+| `--lang` | `typescript` (the only one, for now) |
+| `--url`, `--service-key` | the server and key |
+
 ## `forkbase deploy <path>`
 
 Deploys a function to a running server: one `.ts`, `.js`, `.mjs` or `.py` file, or a folder (text files only;

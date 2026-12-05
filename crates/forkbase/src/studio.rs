@@ -332,7 +332,7 @@ async fn run_sql(app: &App, h: &HeaderMap, b: &[u8]) -> Result<Value, Response> 
 }
 
 /// `set search_path to "a", "b"`: the schemas quoted as identifiers; `public` when none are served.
-fn search_path(schemas: &[String]) -> String {
+pub(crate) fn search_path(schemas: &[String]) -> String {
     let list: Vec<String> = schemas.iter().map(|s| format!("\"{}\"", s.replace('"', "\"\""))).collect();
     if list.is_empty() {
         return "set search_path to public".into();

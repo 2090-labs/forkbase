@@ -22,6 +22,11 @@
   gets the body as its payload and `ctx.request` and `ctx.caller`; `ctx.call()` reads and writes as the caller under
   their row-level security; it answers with what it returns or `respond(body, {status, headers})`. Tried once,
   waited for up to its time limit (at most 150 s); the caller's token lives only as long as the attempt.
+- Migrations and types: `forkbase migration new|list|push` keeps your app's schema as SQL files in `migrations/`
+  and applies the new ones in order, each in a transaction, recorded with a checksum, so a file edited after it ran
+  is refused (`--dry-run` tries them and rolls back; `-- forkbase:no-transaction` for `create index concurrently`).
+  `forkbase gen types` writes the served schemas as a supabase-js `Database` type. Over HTTP:
+  `/platform/v1/migrations` and `/platform/v1/types`.
 
 ## 0.5.0 (2026-12-05)
 
