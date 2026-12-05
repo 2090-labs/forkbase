@@ -795,6 +795,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fb-graphql"
+version = "0.5.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "fb-auth",
+ "fb-db",
+ "fb-rest",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "fb-jobs"
 version = "0.6.0"
 dependencies = [
@@ -916,6 +931,7 @@ dependencies = [
  "fb-db",
  "fb-engine",
  "fb-gateway",
+ "fb-graphql",
  "fb-jobs",
  "fb-observe",
  "fb-realtime",

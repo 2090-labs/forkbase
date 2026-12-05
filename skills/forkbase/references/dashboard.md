@@ -17,6 +17,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Overview** | tables, users, buckets, runs waiting for review; requests, errors, latency and agent runs over the last hour, day or week; database and storage size; recent runs; connect a coding agent |
 | **Table editor** | browse rows with several filters; edit a cell in place (double-click) or a whole row; JSON values in a viewer; follow a foreign key to its row; drag a column's edge to size it; import and export CSV. **Structure**: make, change and delete tables and columns without SQL, open or close a table to the API |
 | **API docs** | each table's REST calls in JavaScript, Python and curl with the project's URL and keys; auth and storage; turn realtime on per table |
+| **API docs, GraphQL** | a GraphiQL-style page for [`/graphql/v1`](graphql.md): a query editor, variables, the answer, and a schema explorer; as the anon key or (admins) the service key |
 | **SQL editor** | run SQL as the database owner; a result per statement; snippets kept in the browser; ⌘↵ runs |
 | **Database** | a schema diagram (tables, their keys and the foreign keys between them); indexes, views, functions, triggers, enums and roles per schema, each with its definition |
 | **Database, Backups** | chronos mode: checkpoints, restore main to a checkpoint or a time, back up the engine's folder while it serves. postgres mode: download a `pg_dump` |

@@ -92,6 +92,9 @@ const { data } = await supabase.rpc("match_notes", { q: "plan" }).select("id, bo
 `GET /rest/v1/` lists the served tables, their columns and keys, and the served functions, their arguments and what
 they return. A table or function you make or change is served at once.
 
+The same tables, views and functions are served as GraphQL at `/graphql/v1`, as the caller in the same way: see
+[GraphQL](graphql.md).
+
 ## Who sees what
 
 Every request runs as a role (`anon`, `authenticated` or `service_role`) with the caller's token claims in

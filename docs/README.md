@@ -22,6 +22,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 |---|---|
 | [Auth](auth.md) | Sign-up, passwords, emailed links and codes, Google and GitHub, sessions, admin |
 | [Database and REST](rest.md) | `/rest/v1`: PostgREST-style reads and writes under row-level security |
+| [GraphQL](graphql.md) | `/graphql/v1`: Supabase's GraphQL (pg_graphql's schema) over the same tables, as the caller |
 | [Migrations and types](migrations.md) | SQL files applied in order by `forkbase migration push`; TypeScript types for supabase-js |
 | [Realtime](realtime.md) | Table changes, broadcast, presence and private channels over WebSocket |
 | [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies |

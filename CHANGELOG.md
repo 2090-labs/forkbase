@@ -33,6 +33,15 @@
   JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
   settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
   `session_expired`.
+- GraphQL at `/graphql/v1`, compatible with Supabase's (pg_graphql's schema): a `<type>Collection` connection per
+  table and view with `first`/`last`/`before`/`after`/`offset`, filters per column (`eq`, `in`, `is`, `like`,
+  `ilike`, `startsWith`, `and`/`or`/`not`, ...), `orderBy`, `totalCount` and page info; relationships from foreign
+  keys both ways; `node(nodeId:)`; `insertInto`/`update`/`deleteFrom<type>Collection` with `atMost`; functions as
+  queries (stable, immutable) and mutations (volatile); enums and pg_graphql's scalars; names inflected to camelCase
+  with `comment on schema ... '@graphql({"inflect_names": true})'`; introspection for GraphiQL and codegen. Each
+  request runs as the caller, so grants and row-level security apply exactly as over REST, and each role's schema
+  shows only what it was granted. A query is one SQL statement however deep it nests. The dashboard's API docs have a
+  GraphQL page: query editor, variables, answer and schema explorer.
 
 - Realtime presence: supabase-js's `channel.track()` / `untrack()` and its `presence` events work. A channel's
   state comes after joining (`presence_state`) and every change after that (`presence_diff`), keyed by

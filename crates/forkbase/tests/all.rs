@@ -15,6 +15,7 @@ mod e2e;
 mod evalruns;
 mod functions;
 mod gateway;
+mod graphql;
 mod jobs;
 mod llm;
 mod mcp;
