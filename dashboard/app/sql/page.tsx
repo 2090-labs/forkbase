@@ -2,13 +2,14 @@
 
 import "../data.css";
 import "../dbsql.css";
+import Link from "next/link";
 import { KeyboardEvent as KE, RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Frame, MenuSec, useProject } from "@/components/shell";
-import { Btn, Icon, Menu, Pill, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Check, Icon, Menu, Pill, Sheet, Tabs, useConfirm, useToast } from "@/components/ui";
 import { download } from "@/components/grid";
 
 import { formatSql, numericCols, Plan, PlanView, readOnly, ResultChart, splitSql, stmtAt } from "@/components/dbsql-kit";
-import { api, ApiError, SqlResult, Table } from "@/lib/api";
+import { api, ApiError, call, SqlResult, Table } from "@/lib/api";
 import { useApi, useQuery, useStored } from "@/lib/hooks";
 import { ago, highlight, highlightJson, ident, num } from "@/lib/format";
 
@@ -16,7 +17,20 @@ import { ago, highlight, highlightJson, ident, num } from "@/lib/format";
 type Hist = { sql: string; at: number; ms: number | null; ok: boolean; rows: number | null };
 const HIST_MAX = 30;
 
-type Snippet = { id: string; name: string; sql: string };
+/** A snippet saved on the server: the caller's own, or one a teammate shared. */
+type Snippet = {
+  id: string;
+  name: string;
+  sql: string;
+  folder: string | null;
+  shared: boolean;
+  mine: boolean;
+  owner: { kind: "service" | "member"; id?: string; email?: string | null };
+  created_at: number;
+  updated_at: number;
+};
+/** What older versions kept in this browser's localStorage, moved to the server once. */
+type LocalSnippet = { id: string; name: string; sql: string };
 /** An open query: its text, and the saved snippet it edits, if any. Kept in this browser. */
 type QTab = { id: string; name: string; sql: string; snip: string | null };
 
@@ -60,7 +74,7 @@ type RanErr = { error: string; message: string; position?: number; hint?: string
 type Ran = RanOk | RanErr;
 type PlanErr = { error: string; message: string; hint?: string; code?: string };
 /** What a tab last ran: rows (and where in the text the run started, for error lines), and/or a plan. */
-type Out = { ran?: Ran; which: number; base: number; plan?: Plan | PlanErr; show: "rows" | "plan" };
+type Out = { ran?: Ran; which: number; base: number; plan?: Plan | PlanErr; show: "rows" | "plan"; sql?: string };
 
 const rid = () => Math.random().toString(36).slice(2, 10);
 const mod = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl ";
@@ -77,7 +91,12 @@ function readJson<T>(k: string, d: T): T {
 export default function Sql() {
   const { project } = useProject();
   const [q, setQ] = useQuery();
-  const [snips, setSnips] = useStored<Snippet[]>("fb.snippets", []);
+  const sn = useApi<{ snippets: Snippet[]; folders: string[] }>("/platform/v1/snippets");
+  const snips = useMemo(() => sn.data?.snippets ?? [], [sn.data]);
+  const [local, setLocal] = useState<LocalSnippet[]>([]);
+  const [moving, setMoving] = useState(false);
+  const [details, setDetails] = useState<Snippet | null>(null);
+  const [assistOpen, setAssistOpen] = useStored<boolean>("fb.sql.assist", false);
   const [tabs, setTabsS] = useState<QTab[]>([]);
   const [act, setAct] = useState("");
   const [ready, setReady] = useState(false);
@@ -107,7 +126,40 @@ export default function Sql() {
     });
   }, []);
 
-  // open tabs come back from this browser; the old single draft becomes the first tab
+  // snippets an older version kept in this browser: offered once to move to the server
+  useEffect(() => {
+    const l = readJson<LocalSnippet[]>("fb.snippets", []);
+    let later = false;
+    try {
+      later = sessionStorage.getItem("fb.snippets.later") === "1";
+    } catch {}
+    if (Array.isArray(l) && l.length && !later) setLocal(l.filter((x) => x && typeof x.sql === "string"));
+  }, []);
+
+  /** Moves the browser's snippets to the server, one by one; those not moved stay in the browser. */
+  const moveLocal = async () => {
+    setMoving(true);
+    const left = [...local];
+    const ids: Record<string, string> = {};
+    try {
+      while (left.length) {
+        const x = left[0];
+        const made = await api<Snippet>("/platform/v1/snippets", { method: "POST", body: { name: (x.name || "Untitled").slice(0, 200), sql: x.sql } });
+        ids[x.id] = made.id;
+        left.shift();
+      }
+      toast.ok(`Moved ${local.length} ${local.length === 1 ? "snippet" : "snippets"} to the server`);
+    } catch (e) {
+      toast.bad(`Moved ${local.length - left.length} of ${local.length}: ${(e as ApiError).message}`);
+    } finally {
+      if (left.length) localStorage.setItem("fb.snippets", JSON.stringify(left));
+      else localStorage.removeItem("fb.snippets");
+      upd((p) => p.map((t) => (t.snip && ids[t.snip] ? { ...t, snip: ids[t.snip] } : t)));
+      setLocal(left);
+      setMoving(false);
+      void sn.reload();
+    }
+  };
   useEffect(() => {
     let t = readJson<QTab[]>("fb.sql.tabs", []);
     if (!Array.isArray(t) || !t.length) t = [{ id: rid(), name: "Query 1", sql: localStorage.getItem("fb.sql.draft") ?? "select now();", snip: null }];
@@ -156,8 +208,10 @@ export default function Sql() {
     if (!ready) return;
     const s = q.get("s");
     if (s) {
-      const sn = readJson<Snippet[]>("fb.snippets", []).find((x) => x.id === s);
-      if (sn) openSnip(sn);
+      if (!sn.data) return;
+      const found = snips.find((x) => x.id === s);
+      if (found) openSnip(found);
+      else toast.bad("That snippet isn't there any more, or isn't shared with you.");
       return;
     }
     if (q.get("new") === "table") {
@@ -168,7 +222,7 @@ export default function Sql() {
       setQ({ q: null }, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, ready]);
+  }, [q, ready, sn.data]);
 
   const tab = tabs.find((t) => t.id === act) ?? tabs[0];
   const text = tab?.sql ?? "";
@@ -216,13 +270,13 @@ export default function Sql() {
     setBusy(id);
     try {
       const r = await api<RanOk>("/platform/v1/sql", { method: "POST", body: { query: body } });
-      setOut(id, (o) => ({ ...o, ran: r, base, which: Math.max(0, r.results.length - 1), show: "rows" }));
+      setOut(id, (o) => ({ ...o, ran: r, base, which: Math.max(0, r.results.length - 1), show: "rows", sql: body }));
       const lastR = r.results[r.results.length - 1];
       keep({ sql: body, at: Date.now(), ms: r.ms, ok: true, rows: lastR ? (lastR.columns.length ? lastR.row_count : lastR.count) : null });
     } catch (e) {
       const err = e as ApiError;
       const b: RanErr = err.body && typeof err.body === "object" ? err.body : { error: "request", message: err.message };
-      setOut(id, (o) => ({ ...o, ran: b, base, which: 0, show: "rows" }));
+      setOut(id, (o) => ({ ...o, ran: b, base, which: 0, show: "rows", sql: body }));
       keep({ sql: body, at: Date.now(), ms: typeof b.ms === "number" ? b.ms : null, ok: false, rows: null });
     } finally {
       setBusy(null);
@@ -278,19 +332,36 @@ export default function Sql() {
     } else setText(formatSql(text));
   };
 
-  const save = () => {
+  const save = async () => {
     if (!tab) return;
-    if (snip) {
-      setSnips(snips.map((s) => (s.id === snip.id ? { ...s, sql: text, name: tab.name } : s)));
-      toast.ok("Snippet saved");
-      return;
+    try {
+      if (snip && snip.mine) {
+        await api(`/platform/v1/snippets/${snip.id}`, { method: "PATCH", body: { sql: text, name: tab.name.trim() || snip.name } });
+        toast.ok("Snippet saved");
+      } else {
+        const named = /^Query \d+$/.test(tab.name) ? text.trim().split("\n")[0].replace(/^--\s*/, "").slice(0, 40) || "Untitled" : tab.name.trim() || "Untitled";
+        const first = snip && !snip.mine ? `${named} (copy)`.slice(0, 200) : named;
+        const made = await api<Snippet>("/platform/v1/snippets", { method: "POST", body: { name: first, sql: text, folder: snip?.folder ?? null } });
+        upd((p) => p.map((t) => (t.id === tab.id ? { ...t, snip: made.id, name: first } : t)));
+        setQ({ s: made.id, new: null, q: null }, false);
+        toast.ok(snip ? "Saved a copy of your own" : "Snippet saved");
+      }
+      await sn.reload();
+    } catch (e) {
+      toast.bad(`Not saved: ${(e as ApiError).message}`);
     }
-    const first = /^Query \d+$/.test(tab.name) ? text.trim().split("\n")[0].replace(/^--\s*/, "").slice(0, 40) || "Untitled" : tab.name;
-    const s = { id: rid(), name: first, sql: text };
-    setSnips([s, ...snips]);
-    upd((p) => p.map((t) => (t.id === tab.id ? { ...t, snip: s.id, name: first } : t)));
-    setQ({ s: s.id, new: null, q: null }, false);
-    toast.ok("Saved to this browser");
+  };
+
+  /** Changes a snippet's name, folder or sharing; the list reloads. */
+  const changeSnip = async (id: string, body: Partial<Pick<Snippet, "name" | "folder" | "shared">>) => {
+    try {
+      await api(`/platform/v1/snippets/${id}`, { method: "PATCH", body });
+      await sn.reload();
+      return true;
+    } catch (e) {
+      toast.bad((e as ApiError).message);
+      return false;
+    }
   };
 
   const closeTab = async (id: string) => {
@@ -339,6 +410,15 @@ export default function Sql() {
     });
   };
 
+  /** Snippets by folder: those in none first, then each folder by name. */
+  const snipGroups = useMemo(() => {
+    const by = new Map<string | null, Snippet[]>([[null, []]]);
+    for (const x of snips) {
+      const k = x.folder ?? null;
+      by.set(k, [...(by.get(k) ?? []), x]);
+    }
+    return [...by.entries()].sort((a, b) => (a[0] === null ? -1 : b[0] === null ? 1 : a[0].localeCompare(b[0])));
+  }, [snips]);
   const hf = histFind.trim().toLowerCase();
   const histShown = hist.filter((h) => !hf || h.sql.toLowerCase().includes(hf));
   const menu = (
@@ -348,28 +428,60 @@ export default function Sql() {
           New query
         </Btn>
       </MenuSec>
-      <MenuSec label={`Saved · ${snips.length}`}>
-        {!snips.length && <div className="menu-empty">{mod}S saves a query to this browser.</div>}
-        {snips.map((s) => {
-          const open = tabs.find((t) => t.snip === s.id);
-          return (
-            <a
-              key={s.id}
-              href={`?s=${s.id}`}
-              aria-current={tab?.snip === s.id ? "page" : undefined}
-              onClick={(e) => {
-                e.preventDefault();
-                openSnip(s);
-                setQ({ s: s.id, new: null, q: null }, false);
-              }}
-            >
-              <Icon name="file" size={14} style={{ color: "var(--fg-lighter)" }} />
-              <span className="tx">{s.name}</span>
-              {open && open.sql !== s.sql && <span className="dq-dirty" role="img" aria-label="Unsaved changes" />}
-            </a>
-          );
-        })}
-      </MenuSec>
+      {local.length > 0 && (
+        <MenuSec>
+          <Callout tone="info" title={`${local.length} ${local.length === 1 ? "snippet is" : "snippets are"} saved in this browser`}>
+            Snippets are kept on the server now, so they follow you and can be shared. Move these there?
+            <div className="dq-move">
+              <Btn small kind="primary" disabled={moving} onClick={() => void moveLocal()}>{moving ? "Moving…" : "Move to the server"}</Btn>
+              <Btn
+                small
+                kind="ghost"
+                disabled={moving}
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem("fb.snippets.later", "1");
+                  } catch {}
+                  setLocal([]);
+                }}
+              >
+                Not now
+              </Btn>
+            </div>
+          </Callout>
+        </MenuSec>
+      )}
+      {sn.error && (
+        <MenuSec>
+          <div className="menu-empty bad">Snippets: {sn.error.message}</div>
+        </MenuSec>
+      )}
+      {snipGroups.map(([folder, list]) => (
+        <MenuSec key={folder ?? ""} label={folder === null ? `Saved · ${snips.length}` : folder}>
+          {folder === null && !snips.length && <div className="menu-empty">{sn.data ? `${mod}S saves a query here. Saved queries follow you to any browser.` : "Loading…"}</div>}
+          {list.map((s) => {
+            const open = tabs.find((t) => t.snip === s.id);
+            return (
+              <a
+                key={s.id}
+                href={`?s=${s.id}`}
+                aria-current={tab?.snip === s.id ? "page" : undefined}
+                title={s.mine ? s.name : `${s.name}, shared by ${s.owner.email ?? "the owner"}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  openSnip(s);
+                  setQ({ s: s.id, new: null, q: null }, false);
+                }}
+              >
+                <Icon name={s.shared ? "users" : "file"} size={14} style={{ color: "var(--fg-lighter)" }} />
+                <span className="tx">{s.name}</span>
+                {!s.mine && <span className="dq-by">shared</span>}
+                {open && open.sql !== s.sql && <span className="dq-dirty" role="img" aria-label="Unsaved changes" />}
+              </a>
+            );
+          })}
+        </MenuSec>
+      ))}
       <MenuSec label="Templates">
         {TEMPLATES.filter((t) => project.agents || !t.sql.includes("agents.")).map((t) => (
           <a
@@ -469,14 +581,18 @@ export default function Sql() {
             className="t dq-name"
             aria-label={snip ? "Snippet name" : "Query name"}
             value={tab?.name ?? ""}
+            readOnly={!!snip && !snip.mine}
             onChange={(e) => {
               const v = e.target.value;
               if (!tab) return;
               upd((p) => p.map((t) => (t.id === tab.id ? { ...t, name: v } : t)));
-              if (snip) setSnips(snips.map((s) => (s.id === snip.id ? { ...s, name: v } : s)));
+            }}
+            onBlur={() => {
+              const v = tab?.name.trim();
+              if (snip?.mine && v && v !== snip.name) void changeSnip(snip.id, { name: v });
             }}
           />
-          {snip ? <Pill>{dirty(tab!) ? "unsaved" : "saved"}</Pill> : null}
+          {snip ? <Pill>{!snip.mine ? `shared by ${snip.owner.email ?? "the owner"}` : dirty(tab!) ? "unsaved" : snip.shared ? "saved, shared" : "saved"}</Pill> : null}
           <span className="dt-meta hide-sm" aria-live="polite">
             {sel ? <span><b className="num">{num(sel.length)}</b> chars selected</span> : <span><b className="num">{num(text.split("\n").length)}</b> lines</span>}
             <span><b className="num">{num(stmts)}</b> {stmts === 1 ? "statement" : "statements"}</span>
@@ -484,22 +600,35 @@ export default function Sql() {
           <span className="sp" />
           <Btn kind="ghost" iconOnly icon="code" aria-label={`Format SQL (${mod === "⌘" ? "⇧⌥" : "Shift Alt "}F)`} onClick={format} />
           <Btn kind="ghost" iconOnly icon="table" aria-label={schemaOpen ? "Hide the schema" : "Show the schema"} aria-pressed={schemaOpen} onClick={() => setSchemaOpen(!schemaOpen)} />
-          {snip && (
-            <Btn
-              kind="ghost"
-              iconOnly
-              icon="trash"
-              aria-label="Delete snippet"
-              onClick={async () => {
-                if (!(await confirm({ title: `Delete the snippet “${snip.name}”?`, ok: "Delete", danger: true }))) return;
-                setSnips(snips.filter((s) => s.id !== snip.id));
-                upd((p) => p.map((t) => (t.snip === snip.id ? { ...t, snip: null } : t)));
-                setQ({ s: null });
-              }}
+          {snip?.mine && (
+            <Menu
+              label="Snippet"
+              trigger={<Btn kind="ghost" iconOnly icon="more" aria-label="Snippet options" />}
+              items={[
+                { label: "Name, folder and sharing", icon: "edit", onSelect: () => setDetails(snip) },
+                { label: snip.shared ? "Stop sharing with the team" : "Share with the team", icon: "users", onSelect: () => void changeSnip(snip.id, { shared: !snip.shared }).then((ok) => ok && toast.ok(snip.shared ? "Only you see this snippet now" : "Your team sees this snippet now")) },
+                "sep",
+                {
+                  label: "Delete snippet",
+                  icon: "trash",
+                  onSelect: async () => {
+                    if (!(await confirm({ title: `Delete the snippet “${snip.name}”?`, body: snip.shared ? "Your team stops seeing it too." : undefined, ok: "Delete", danger: true }))) return;
+                    try {
+                      await api(`/platform/v1/snippets/${snip.id}`, { method: "DELETE" });
+                      upd((p) => p.map((t) => (t.snip === snip.id ? { ...t, snip: null } : t)));
+                      setQ({ s: null });
+                      await sn.reload();
+                    } catch (e) {
+                      toast.bad((e as ApiError).message);
+                    }
+                  },
+                },
+              ]}
             />
           )}
-          <Btn onClick={save} aria-label={`Save to this browser (${mod}S)`}>
-            Save
+          <Btn kind="ghost" iconOnly icon="bot" aria-label={assistOpen ? "Hide the assistant" : "Ask the assistant"} aria-pressed={assistOpen} onClick={() => setAssistOpen(!assistOpen)} />
+          <Btn onClick={() => void save()} aria-label={`${snip && !snip.mine ? "Save a copy" : "Save"} (${mod}S)`}>
+            {snip && !snip.mine ? "Save a copy" : "Save"}
           </Btn>
           <Menu
             label="Explain"
@@ -538,7 +667,7 @@ export default function Sql() {
                     void explain(e.shiftKey);
                   } else if (m && e.key.toLowerCase() === "s") {
                     e.preventDefault();
-                    save();
+                    void save();
                   } else if (e.shiftKey && e.altKey && e.code === "KeyF") {
                     e.preventDefault();
                     format();
@@ -552,7 +681,31 @@ export default function Sql() {
             )}
             <Results out={out} busy={isBusy} setOut={(f) => tab && setOut(tab.id, f)} onQuery={(s) => newTab(s)} />
           </div>
-          {schemaOpen && <SchemaPanel onInsert={insert} onQuery={(s, name) => newTab(s, name)} onClose={() => setSchemaOpen(false)} />}
+          {assistOpen ? (
+            <AssistPanel
+              text={text}
+              sel={sel}
+              lastError={ranErr ? { sql: out?.sql ?? text, message: [ranErr.message, ranErr.detail, ranErr.hint && `Hint: ${ranErr.hint}`].filter(Boolean).join("\n") } : null}
+              onInsert={insert}
+              onReplace={(v) => setText(v)}
+              onClose={() => setAssistOpen(false)}
+            />
+          ) : (
+            schemaOpen && <SchemaPanel onInsert={insert} onQuery={(s, name) => newTab(s, name)} onClose={() => setSchemaOpen(false)} />
+          )}
+          <SnippetSheet
+            snip={details}
+            folders={sn.data?.folders ?? []}
+            onClose={() => setDetails(null)}
+            onSave={async (b) => {
+              if (!details) return;
+              if (await changeSnip(details.id, b)) {
+                if (b.name) upd((p) => p.map((t) => (t.snip === details.id ? { ...t, name: b.name! } : t)));
+                setDetails(null);
+                toast.ok("Snippet saved");
+              }
+            }}
+          />
         </div>
       </div>
     </Frame>
@@ -958,3 +1111,206 @@ function SchemaPanel({ onInsert, onQuery, onClose }: { onInsert: (s: string) => 
   );
 }
 
+
+/** A snippet's name, folder and sharing, changed in a side sheet. */
+function SnippetSheet({ snip, folders, onClose, onSave }: { snip: Snippet | null; folders: string[]; onClose: () => void; onSave: (b: { name?: string; folder: string | null; shared: boolean }) => Promise<void> }) {
+  const [name, setName] = useState("");
+  const [folder, setFolder] = useState("");
+  const [shared, setShared] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setName(snip?.name ?? "");
+    setFolder(snip?.folder ?? "");
+    setShared(!!snip?.shared);
+  }, [snip]);
+  return (
+    <Sheet
+      open={!!snip}
+      onClose={onClose}
+      title="Snippet"
+      foot={
+        <>
+          <span className="sp" />
+          <Btn onClick={onClose}>Cancel</Btn>
+          <Btn
+            kind="primary"
+            disabled={busy || !name.trim()}
+            onClick={async () => {
+              setBusy(true);
+              await onSave({ name: name.trim(), folder: folder.trim() || null, shared });
+              setBusy(false);
+            }}
+          >
+            Save
+          </Btn>
+        </>
+      }
+    >
+      <label className="fl">
+        <span>Name</span>
+        <input className="in" value={name} maxLength={200} onChange={(e) => setName(e.target.value)} data-autofocus />
+      </label>
+      <label className="fl">
+        <span>Folder (optional)</span>
+        <input className="in" value={folder} maxLength={100} list="dq-folders" onChange={(e) => setFolder(e.target.value)} placeholder="reports" />
+        <datalist id="dq-folders">
+          {folders.map((f) => (
+            <option key={f} value={f} />
+          ))}
+        </datalist>
+        <small>Snippets in a folder are listed under it.</small>
+      </label>
+      <Check checked={shared} onChange={setShared}>
+        Share with the team: every member can open it; only you change it.
+      </Check>
+    </Sheet>
+  );
+}
+
+type Asked = { mode: "generate" | "explain" | "fix"; prompt: string; text: string; sql: string | null; explanation: string; error: string | null; done: boolean; model: string | null };
+
+/** Reads server-sent events from a response: each `event:` name with its parsed `data:`. */
+async function readEvents(res: Response, on: (event: string, data: any) => void) {
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error("the answer has no body");
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      let ev = "message";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) ev = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      try {
+        on(ev, JSON.parse(data));
+      } catch {}
+    }
+  }
+}
+
+/** The assistant: writes SQL from a request, explains the selection, fixes the last error. It never runs anything:
+ * what it writes goes into the editor for the person to read and run. */
+function AssistPanel({ text, sel, lastError, onInsert, onReplace, onClose }: { text: string; sel: string; lastError: { sql: string; message: string } | null; onInsert: (s: string) => void; onReplace: (s: string) => void; onClose: () => void }) {
+  const ready = useApi<{ ready: boolean; model?: string; code?: string; message?: string }>("/platform/v1/sql/assist");
+  const [prompt, setPrompt] = useState("");
+  const [log, setLog] = useState<Asked[]>([]);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [log]);
+
+  const ask = async (mode: Asked["mode"], extra: { sql?: string; error?: string }) => {
+    if (busy) return;
+    const p = prompt.trim();
+    const entry: Asked = { mode, prompt: mode === "generate" ? p : mode === "explain" ? "Explain the selected SQL" : "Fix the last error", text: "", sql: null, explanation: "", error: null, done: false, model: null };
+    setLog((l) => [...l, entry]);
+    const patch = (f: (a: Asked) => Asked) => setLog((l) => l.map((x, i) => (i === l.length - 1 ? f(x) : x)));
+    setBusy(true);
+    try {
+      const res = await call("/platform/v1/sql/assist", {
+        method: "POST",
+        headers: { accept: "text/event-stream" },
+        body: { mode, prompt: p, stream: true, ...extra },
+      });
+      await readEvents(res, (ev, d) => {
+        if (ev === "model") patch((a) => ({ ...a, model: d.model }));
+        else if (ev === "delta") patch((a) => ({ ...a, text: a.text + (d.text ?? "") }));
+        else if (ev === "done") patch((a) => ({ ...a, sql: d.sql ?? null, explanation: d.explanation ?? "", done: true }));
+        else if (ev === "error") patch((a) => ({ ...a, error: d.message ?? "the model failed", done: true }));
+      });
+      patch((a) => (a.done ? a : { ...a, error: "the answer stopped before it was finished", done: true }));
+      if (mode === "generate") setPrompt("");
+    } catch (e) {
+      patch((a) => ({ ...a, error: (e as ApiError).message, done: true }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const part = sel.trim() || text.trim();
+  return (
+    <aside className="dt-schema dq-ai" aria-label="Assistant">
+      <div className="dt-schema-h">
+        <span>Assistant</span>
+        {ready.data?.model && <span className="dt-count mono ellipsis">{ready.data.model}</span>}
+        <span className="sp" />
+        {log.length > 0 && <Btn kind="ghost" iconOnly small icon="trash" aria-label="Clear the conversation" onClick={() => setLog([])} />}
+        <Btn kind="ghost" iconOnly small icon="x" aria-label="Hide the assistant" onClick={onClose} />
+      </div>
+      {ready.error ? (
+        <div className="dt-empty">{ready.error.message}</div>
+      ) : ready.data && !ready.data.ready ? (
+        <div className="dq-ai-body">
+          <Callout tone="info" title="No model to ask yet">
+            {ready.data.message}
+            <div className="dq-move">
+              <Link className="btn btn-sm" href="/settings/connections/">Add a connection</Link>
+            </div>
+          </Callout>
+        </div>
+      ) : (
+        <>
+          <div className="dq-ai-body" role="log" aria-live="polite">
+            {!log.length && <div className="dt-empty">Ask for SQL in plain words. It sees your tables, columns and policies, and never runs anything itself.</div>}
+            {log.map((a, i) => (
+              <div key={i} className="dq-ai-turn">
+                <div className="dq-ai-q">{a.prompt}</div>
+                {a.error ? (
+                  <div className="msg bad" role="alert">{a.error}</div>
+                ) : !a.done ? (
+                  <pre className="dq-ai-stream">{a.text || "Thinking…"}</pre>
+                ) : (
+                  <>
+                    {a.explanation && <p className="dq-ai-a">{a.explanation}</p>}
+                    {a.sql && (
+                      <>
+                        <pre className="dq-ai-sql" dangerouslySetInnerHTML={{ __html: highlight(a.sql) }} />
+                        <div className="dq-move">
+                          <Btn small onClick={() => onInsert(a.sql!)}>Insert</Btn>
+                          <Btn small onClick={() => onReplace(a.sql!)}>Replace</Btn>
+                          <Btn small kind="ghost" iconOnly icon="copy" aria-label="Copy the SQL" onClick={() => { void navigator.clipboard?.writeText(a.sql!); toast.ok("Copied the SQL"); }} />
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            ))}
+            <div ref={end} />
+          </div>
+          <div className="dq-ai-in">
+            <textarea
+              className="in"
+              rows={3}
+              value={prompt}
+              maxLength={8000}
+              placeholder="Claims over 100 this week, newest first"
+              aria-label="What the SQL should do"
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && prompt.trim()) {
+                  e.preventDefault();
+                  void ask("generate", { sql: text });
+                }
+              }}
+            />
+            <div className="dq-move">
+              <Btn small kind="primary" disabled={busy || !prompt.trim()} onClick={() => void ask("generate", { sql: text })}>{busy ? "Asking…" : "Write SQL"}</Btn>
+              <Btn small disabled={busy || !part} onClick={() => void ask("explain", { sql: part })}>{sel.trim() ? "Explain selection" : "Explain"}</Btn>
+              <Btn small disabled={busy || !lastError} onClick={() => lastError && void ask("fix", { sql: lastError.sql, error: lastError.message })}>Fix the error</Btn>
+            </div>
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}

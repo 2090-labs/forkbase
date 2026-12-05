@@ -140,7 +140,7 @@ fn endpoint(base: &str, f: Format) -> String {
     endpoint_for(base, f.path())
 }
 
-fn endpoint_for(base: &str, path: &str) -> String {
+pub(crate) fn endpoint_for(base: &str, path: &str) -> String {
     let base = base.trim_end_matches('/');
     let last = base.rsplit('/').next().unwrap_or_default();
     let versioned = last.len() >= 2 && last.starts_with('v') && last[1..].chars().next().is_some_and(|c| c.is_ascii_digit());

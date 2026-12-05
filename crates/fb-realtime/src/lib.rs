@@ -110,6 +110,21 @@ struct Inner {
     presence: presence::Presences,
     /// The dashboard's `private_only` (None: the file's), and when it was read.
     private_only: std::sync::Mutex<(Option<bool>, Option<std::time::Instant>)>,
+    /// Since start: sockets opened, messages sent to clients, messages clients sent.
+    opened_total: std::sync::atomic::AtomicU64,
+    sent_total: std::sync::atomic::AtomicU64,
+    received_total: std::sync::atomic::AtomicU64,
+}
+
+/// This server's realtime counts, for the dashboard's reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Sockets open now.
+    pub open: u64,
+    /// Since start.
+    pub opened: u64,
+    pub sent: u64,
+    pub received: u64,
 }
 
 /// How many recent messages the inspector keeps.
@@ -143,6 +158,9 @@ impl Realtime {
                 heard: Default::default(),
                 presence: Default::default(),
                 private_only: std::sync::Mutex::new((None, None)),
+                opened_total: Default::default(),
+                sent_total: Default::default(),
+                received_total: Default::default(),
             }),
         }
     }
@@ -500,6 +518,7 @@ impl Realtime {
         let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let user = c.claims["email"].as_str().or(c.claims["sub"].as_str()).map(String::from);
         let info = SocketInfo { role: c.role.as_str(), user, since: now_ms(), topics: vec![], sent: sent.clone() };
+        self.inner.opened_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.sockets.lock().unwrap().insert(id, info);
         sent
     }
@@ -508,6 +527,27 @@ impl Realtime {
     pub(crate) fn set_topics(&self, id: u64, topics: Vec<Value>) {
         if let Some(s) = self.inner.sockets.lock().unwrap().get_mut(&id) {
             s.topics = topics;
+        }
+    }
+
+    /// A message went to a client.
+    pub(crate) fn count_sent(&self) {
+        self.inner.sent_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A client sent a message.
+    pub(crate) fn count_received(&self) {
+        self.inner.received_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sockets open now, and what was opened, sent and received since start.
+    pub fn counts(&self) -> Counts {
+        use std::sync::atomic::Ordering::Relaxed;
+        Counts {
+            open: self.inner.sockets.lock().unwrap().len() as u64,
+            opened: self.inner.opened_total.load(Relaxed),
+            sent: self.inner.sent_total.load(Relaxed),
+            received: self.inner.received_total.load(Relaxed),
         }
     }
 

@@ -225,6 +225,10 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | GET | `/audit?limit=&before=&actor=` | S, T |
 | GET | `/migrations`, `/types?lang=typescript&schemas=` ([migrations](migrations.md)) | S, T |
 | POST | `/migrations` | S, T admin |
+| GET, POST | `/snippets?folder=&q=` ([snippets](dashboard.md#sql-snippets)) | S, T admin |
+| GET, PATCH, DELETE | `/snippets/{id}` (owner changes and deletes) | S, T admin |
+| GET, POST | `/sql/assist` ([assistant](dashboard.md#sql-assistant); SSE with `"stream": true`) | S, T admin |
+| GET | `/reports/{kind}?range=1h\|24h\|7d`: `api`, `auth`, `storage`, `realtime`, `database`, `jobs`, `agents` ([reports](dashboard.md#reports)) | S, T |
 
 T is a [team member's key](dashboard.md#team) (`fbtm_`): viewers read, operators also decide runs and jobs, admins do
 everything S does.

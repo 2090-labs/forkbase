@@ -71,6 +71,17 @@
   sign-in emails) and a before-user-created hook (refuse an account), each an HTTP endpoint with a signing secret,
   signed the Standard Webhooks way as Supabase's are, with a timeout and a clear failure. Set in `forkbase.toml` or
   the dashboard's auth settings (Hooks).
+- SQL snippets on the server: the SQL editor saves snippets to the database instead of the browser, so they follow
+  you to any browser. Put them in folders, rename them, share one with the team (others read it and save a copy), and
+  move the ones a browser kept with one click. Over HTTP: `/platform/v1/snippets`.
+- SQL assistant: a panel in the SQL editor writes SQL from a description, explains the selected SQL and fixes the last
+  error, using a model connection of the gateway and the served schemas (tables, columns, keys, policies; never rows).
+  The answer streams in; you insert or replace and run it yourself. `POST /platform/v1/sql/assist`, model chosen by
+  `gateway.assistant_model`.
+- Reports: a page per area in the dashboard (API, auth, storage, realtime, database, jobs and agents) over the last
+  hour, day or week: requests and p50/p95/p99 latency by route group and status, sign-ups and sign-ins by provider,
+  uploads, downloads and egress, realtime connections and messages, table sizes, cache hit ratio and, with
+  `pg_stat_statements`, the slowest queries. `GET /platform/v1/reports/{kind}`.
 
 ## 0.5.0 (2026-12-05)
 

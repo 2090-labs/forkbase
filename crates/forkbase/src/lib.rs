@@ -9,13 +9,16 @@
 //!
 //! `Running::stop` takes it down in the other order.
 
+pub mod assist;
 pub mod eval_runs;
 pub mod evals;
 pub mod http;
 pub mod mcp;
 pub mod oauth;
 pub mod projects;
+pub mod reports;
 pub mod skills;
+pub mod snippets;
 pub mod studio;
 pub mod team;
 pub mod ops;
@@ -302,6 +305,7 @@ async fn bring_up(
             chronos_bin: fb_engine::find_bin(cfg.chronos_bin.as_deref()).ok(),
         })),
     };
+    workers.push(studio::start(&app));
     team::first_owner(&app, cfg.owner.as_ref()).await.map_err(|e| format!("the dashboard sign-in: {e}"))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());

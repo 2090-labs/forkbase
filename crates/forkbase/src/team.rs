@@ -104,6 +104,7 @@ fn now_ms() -> i64 {
 fn admin_only(path: &str) -> bool {
     path.starts_with(&format!("{PREFIX}/members"))
         || path == format!("{PREFIX}/sql")
+        || path.starts_with(&format!("{PREFIX}/sql/"))
         || path == format!("{PREFIX}/backups/dump")
         || path.starts_with("/auth/v1/admin/keys")
         || path.starts_with("/mcp")
@@ -716,7 +717,7 @@ mod tests {
         assert!(allowed(Role::Operator, &d, "/agents/v1/policies/careful").is_err());
         assert!(allowed(Role::Operator, &p, "/agents/v1/runs/run_1/approve/x").is_err(), "only the action itself");
         // admin-only, even to read
-        for no in ["/platform/v1/members", "/platform/v1/sql", "/platform/v1/backups/dump", "/auth/v1/admin/keys", "/mcp"] {
+        for no in ["/platform/v1/members", "/platform/v1/sql", "/platform/v1/sql/assist", "/platform/v1/backups/dump", "/auth/v1/admin/keys", "/mcp"] {
             assert!(allowed(Role::Operator, &g, no).is_err(), "{no}");
             assert!(allowed(Role::Admin, &g, no).is_ok(), "{no}");
         }

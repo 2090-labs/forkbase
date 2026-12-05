@@ -96,3 +96,16 @@
 .dq-def{display:flex;flex-direction:column;gap:var(--space-4)}
 
 @media (max-width:1100px){.dq-grid{grid-template-columns:minmax(0,1fr)}}
+
+/* SQL editor: snippets on the server, and the assistant */
+.dq-move{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-2)}
+.dq-by{font-size:var(--text-2xs);color:var(--fg-muted)}
+.menu-empty.bad{color:var(--destructive)}
+.dq-ai-body{flex:1;min-height:0;overflow:auto;padding:var(--space-3) var(--space-4);display:flex;flex-direction:column;gap:var(--space-4)}
+.dq-ai-turn{display:flex;flex-direction:column;gap:var(--space-2)}
+.dq-ai-q{align-self:flex-end;max-width:90%;padding:var(--space-2) var(--space-3);border-radius:var(--radius-md);background:var(--bg-hover);font-size:var(--text-sm);white-space:pre-wrap}
+.dq-ai-a{font-size:var(--text-sm);line-height:1.5;color:var(--fg-light);margin:0}
+.dq-ai-stream{font:400 var(--text-xs)/1.5 var(--font-mono);white-space:pre-wrap;color:var(--fg-lighter);margin:0}
+.dq-ai-sql{font:400 var(--text-xs)/1.5 var(--font-mono);white-space:pre-wrap;margin:0;padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface-200, var(--bg))}
+.dq-ai-in{flex:none;padding:var(--space-3) var(--space-4);border-top:1px solid var(--border)}
+.dq-ai-in textarea{width:100%;resize:vertical;min-height:64px;font-size:var(--text-sm)}

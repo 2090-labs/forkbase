@@ -30,6 +30,7 @@ mod rpc;
 mod slack;
 mod storage;
 mod studio;
+mod studio_more;
 mod tools;
 mod trials;
 mod vectors;
