@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-05)
 
 - GraphQL at `/graphql/v1`, compatible with Supabase's (pg_graphql's schema): a `<type>Collection` connection per
   table and view with `first`/`last`/`before`/`after`/`offset`, filters per column (`eq`, `in`, `is`, `like`,
