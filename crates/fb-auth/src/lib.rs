@@ -1,5 +1,6 @@
-//! Sign-in for the app's people, at `/auth/v1`: email and password, emailed links and six-digit codes, Google and
-//! GitHub. Each sign-in is a session: a short-lived access token (a JWT signed EdDSA, checkable offline against
+//! Sign-in for the app's people, at `/auth/v1`: email and password, emailed links and six-digit codes, phone numbers
+//! (texted codes, or a password), social providers (Google, GitHub, Apple and the rest in `providers`), and SSO (SAML
+//! 2.0 or OIDC identity providers, in `sso`). Each sign-in is a session: a short-lived access token (a JWT signed EdDSA, checkable offline against
 //! `/auth/v1/.well-known/jwks.json`) and a refresh token that rotates on every use; a spent refresh token presented
 //! again means it was copied, and its session ends.
 //!
@@ -13,13 +14,20 @@ mod admin;
 mod captcha;
 pub mod error;
 pub mod hooks;
+mod jwt;
 pub mod keys;
 pub mod mail;
 pub mod mfa;
+mod phone;
+mod providers;
 mod routes;
+mod saml;
 mod settings;
+mod sms;
 mod social;
+mod sso;
 pub mod store;
+mod xmldsig;
 
 pub use error::{Fail, Res};
 pub use keys::ApiKeys;
@@ -176,6 +184,7 @@ impl Auth {
         routes::router(self.clone())
             .merge(admin::router(self.clone()))
             .merge(social::router(self.clone()))
+            .merge(sso::router(self.clone()))
             .merge(settings::router(self.clone()))
             .merge(mfa::router(self.clone()))
             .layer(axum::middleware::from_fn_with_state(self.clone(), cors))

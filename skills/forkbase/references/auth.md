@@ -34,15 +34,15 @@ session's refresh answers `400 {"error": "session_expired"}`: sign in again. The
 open, from their next refresh. Change them in `forkbase.toml` or in the dashboard (**Authentication, Settings, Sign-in
 methods, Sessions**), at once and without a restart.
 
-The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `email`, `aal` (`aal1`, or `aal2` after
+The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `email`, `phone`, `aal` (`aal1`, or `aal2` after
 a second factor), `amr` (how the session was signed in, newest first: `[{"method": "totp", "timestamp"}, {"method":
-"password", ...}]`), `is_anonymous`, `session_id`, `app_metadata`, `user_metadata`. In SQL, `auth.uid()` (text), `auth.role()` and `auth.jwt()` read them.
+"password", ...}]`; a texted code is `otp`, a social provider `oauth`, SSO `sso/saml` or `sso/oidc`), `is_anonymous`, `session_id`, `app_metadata`, `user_metadata`. In SQL, `auth.uid()` (text), `auth.role()` and `auth.jwt()` read them.
 
 ## Routes
 
 | Route | Body | |
 |---|---|---|
-| `GET /settings` | | which sign-ins are on: `passwords`, `magic_links`, `signups`, `providers` |
+| `GET /settings` | | which sign-ins are on: `passwords`, `magic_links`, `signups`, `providers`, `phone`, `sso`, `anonymous_users`, `mfa`, `captcha`, and Supabase's `external` map |
 | `POST /signup` | `{email, password, name?, data?, redirect_to?}` | makes the user, signs them in, emails a verification link |
 | `POST /signup` | `{data?}` (no email) | an anonymous user, signed in (see [Anonymous users](#anonymous-users)) |
 | `POST /token?grant_type=password` | `{email, password}` | sign in |
@@ -136,6 +136,116 @@ client_id = "Iv1...."                          # secret: FORKBASE_GITHUB_CLIENT_
 Register the callback `https://<external_url>/auth/v1/callback/google` (or `/github`) with the provider. A provider is
 on when it has both a client id and a secret.
 
+## More social providers
+
+Beside Google and GitHub: Apple, Azure (Microsoft), GitLab, Bitbucket, Discord, Facebook, Twitter (X, OAuth 2),
+Slack (OpenID Connect), Spotify, Twitch, LinkedIn (OpenID Connect), Notion, Zoom, Keycloak, WorkOS, Figma and Kakao.
+Each is a section named after it, on when it has a client id and secret:
+
+```toml
+[auth.discord]
+client_id = "1234..."                  # secret: FORKBASE_DISCORD_CLIENT_SECRET
+```
+
+Start one as with Google: `GET /authorize?provider=discord&code_challenge=&redirect_to=` (supabase-js
+`signInWithOAuth({provider: 'discord'})`). Send more `scopes` (space or comma separated) to ask for more than the
+default. Register `https://<external_url>/auth/v1/callback/<provider>` with the provider; **Auth, Settings,
+Providers** in the dashboard shows each one's address, and sets ids and secrets there (secrets sealed).
+
+| Provider | Also needs |
+|---|---|
+| `apple` | `client_id` is the Services ID. Instead of a secret: `team_id`, `key_id` and `private_key` (the `.p8` file's text, or `FORKBASE_APPLE_PRIVATE_KEY`); the client secret is made from it for each sign-in. Apple posts back to the callback. |
+| `azure` | `url`: `https://login.microsoftonline.com/<tenant>` (default `common`) |
+| `gitlab` | `url` for a self-hosted GitLab (default `https://gitlab.com`) |
+| `keycloak` | `url`: the realm, `https://kc.example.com/realms/<realm>` |
+| `workos` | start with `connection`, `organization` or `workos_provider` beside `provider=workos` |
+
+An account at a provider is linked to a user by the provider's own id. The first time, it joins the user with the
+same address only when the provider says the address is verified.
+
+## Phone sign-in
+
+Codes by text message, and phone + password, as in Supabase:
+
+| Route | Body | |
+|---|---|---|
+| `POST /otp` | `{phone, create_user?, data?, channel?}` | texts a six-digit code (`channel`: `sms`, or `whatsapp` with Twilio) |
+| `POST /verify` | `{type: "sms", phone, token}` | signs in (or up) with the code |
+| `POST /signup` | `{phone, password, data?}` | an account, confirmed by the code texted to it |
+| `POST /token?grant_type=password` | `{phone, password}` | sign in |
+| `PUT /user` | `{phone}` | texts a code to a new number; `POST /verify {type: "phone_change", phone, token}` makes it the account's |
+| `POST /resend` | `{type: "sms" \| "phone_change", phone}` | another code |
+
+Numbers are stored as digits without the `+` (`15550100001`), as Supabase does. A code lasts `otp_ttl_s` (5
+minutes) and takes five tries. One code a minute (`max_frequency_s`) and five an hour go to a number.
+
+```toml
+[auth.phone]
+enabled = true
+provider = "twilio"            # twilio, twilio_verify, messagebird, vonage, or log (development)
+twilio_account_sid = "AC..."
+twilio_message_service_sid = "MG..."   # or the number texts come from
+# secret: FORKBASE_TWILIO_AUTH_TOKEN
+template = "Your code is {{ .Code }}"
+test_otp = "15550000000=123456"        # numbers that get a fixed code, never texted
+```
+
+With `twilio_verify`, Twilio makes and checks the codes (`twilio_verify_service_sid`). MessageBird takes
+`messagebird_access_key` and `messagebird_originator`; Vonage `vonage_api_key`, `vonage_api_secret` and
+`vonage_from`. All can be set from **Auth, Settings, Phone** in the dashboard, secrets sealed.
+
+## Single sign-on (SSO)
+
+A company's identity provider signs its people in, by SAML 2.0 (Okta, Entra ID, Google Workspace, ADFS, ...) or
+OpenID Connect. supabase-js:
+
+```js
+const { data } = await supabase.auth.signInWithSSO({ domain: 'acme.com' })   // or { providerId }
+window.location.href = data.url
+```
+
+`POST /sso {domain | provider_id, redirect_to?, code_challenge}` answers `{url}`, the identity provider's sign-in
+page. It comes back to this server, which signs the person in and goes on to your page with a one-time `?code=`,
+redeemed like any other (`grant_type=pkce`).
+
+### Adding a provider
+
+In the dashboard: **Auth, SSO**. Or with the service key, the same API as Supabase:
+
+```sh
+curl -X POST "$URL/auth/v1/admin/sso/providers" -H "apikey: $SERVICE_KEY" -H 'content-type: application/json' \
+  -d '{"type": "saml", "metadata_url": "https://idp.acme.com/metadata", "domains": ["acme.com"]}'
+```
+
+| Route | |
+|---|---|
+| `GET`, `POST /admin/sso/providers` | list (`{items}`), add |
+| `GET`, `PUT`, `DELETE /admin/sso/providers/{id}` | one provider (by its id or `resource_id`): read, change, remove |
+
+A SAML provider takes `metadata_url` (https) or `metadata_xml`, `domains`, and optionally `attribute_mapping`
+(`{"keys": {"email": {"name": "mail"}, "name": {"names": ["displayName", "cn"]}}}`), `name_id_format` and
+`resource_id`. An OIDC provider takes `issuer` (its `/.well-known/openid-configuration` is read), `client_id`,
+`client_secret` (sealed; never sent back), `scopes`, `domains`. `disabled: true` turns one off.
+
+Give the identity provider this server's details:
+
+| | |
+|---|---|
+| SAML entity id and metadata | `https://<external_url>/auth/v1/sso/saml/metadata` (`?download=true` to save it) |
+| SAML ACS (reply) URL | `https://<external_url>/auth/v1/sso/saml/acs` |
+| OIDC redirect URI | `https://<external_url>/auth/v1/sso/oidc/callback` |
+
+### What is checked
+
+- SAML: the response or the assertion is signed (RSA or ECDSA with SHA-256 or more) by a certificate in the
+  provider's metadata; one assertion, for this server (`Audience`, `Recipient`, `Destination`), answering the request
+  this server sent (`InResponseTo`), within its times (two minutes of clock skew). Each assertion is taken once.
+  Encrypted assertions and sign-ins started at the identity provider are refused.
+- OIDC: the authorization code flow with PKCE and a nonce; the ID token's signature against the issuer's keys, its
+  issuer, audience and expiry.
+
+The email comes from the attribute mapping, the usual attribute names, or an email-shaped NameID. An address in one
+of the provider's domains counts as verified; so does one an OIDC provider says is verified.
 ## Anonymous users
 
 With `auth.anonymous_sign_ins = true` (off by default; sign-ups must be open too), `POST /signup` with no email
@@ -155,7 +265,8 @@ await supabase.auth.updateUser({ email: 'ann@example.com', password: 'correct ho
 
 `PUT /user {email, password?}` makes an anonymous user permanent: the address is set (unverified, a verification
 email goes to it) and `is_anonymous` becomes false. An address that already has an account answers `422
-email_exists`. A password alone is refused until there is an email. At most 30 anonymous sign-ins an hour come from
+email_exists`. `PUT /user {phone}` does it with a number instead, once the texted code is verified (`POST /verify
+{type: "phone_change"}`). A password alone is refused until there is an email or a number. At most 30 anonymous sign-ins an hour come from
 one IP (when a proxy sets `X-Forwarded-For`). Admins see anonymous users in the list with an empty email.
 
 ## Multi-factor sign-in
@@ -189,7 +300,8 @@ Admins list and remove a person's factors from the dashboard (**Authentication, 
 
 ## Captcha
 
-With a captcha on, sign-up (anonymous too), password sign-in, `POST /otp` and `POST /recover` need the token your
+With a captcha on, sign-up (anonymous and by phone too), password sign-in (email or phone), `POST /otp` (email
+or phone) and `POST /recover` need the token your
 page got from the widget, in `gotrue_meta_security.captcha_token` (supabase-js: `options: { captchaToken }`). It is
 checked with the provider before anything else; a missing or refused token answers `400 captcha_failed`.
 
@@ -201,7 +313,7 @@ provider = "turnstile"        # or "hcaptcha"
 
 ## Auth hooks
 
-Three HTTP hooks, as Supabase's: endpoints of yours that Forkbase calls at a step of sign-in. Each call is a JSON
+Four HTTP hooks, as Supabase's: endpoints of yours that Forkbase calls at a step of sign-in. Each call is a JSON
 `POST` signed the [Standard Webhooks](https://www.standardwebhooks.com/) way: headers `webhook-id`,
 `webhook-timestamp` and `webhook-signature: v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>">`, keyed with the
 base64 after `v1,whsec_` in the hook's secret (the `standardwebhooks` libraries check it for you). Forkbase waits
@@ -211,17 +323,21 @@ base64 after `v1,whsec_` in the hook's secret (the `standardwebhooks` libraries 
 |---|---|---|---|
 | `custom_access_token` | before each access token is signed (sign-in, refresh, MFA verify) | `{user_id, claims, authentication_method}` | `{claims}`: the claims to sign |
 | `send_email` | instead of sending each sign-in email | `{user, email_data: {token, token_hash, redirect_to, email_action_type, site_url, link}}` | `{}` |
-| `before_user_created` | before an account is made by sign-up, an emailed link, Google or GitHub, or an anonymous sign-in | `{metadata: {uuid, time, name, ip_address}, user}` | `{}` to allow |
+| `send_sms` | instead of texting each sign-in code through `auth.phone.provider` | `{user, sms: {otp, channel}}` | `{}` |
+| `before_user_created` | before an account is made by sign-up, an emailed link, a texted code, a social provider, SSO, or an anonymous sign-in | `{metadata: {uuid, time, name, ip_address}, user}` | `{}` to allow |
 
 - **Custom access token**: add claims (`app_role`, a plan, ...). `sub`, `session_id`, `role`, `aal`,
   `is_anonymous`, `iat` and `iss` must come back unchanged, and `exp` no later than it was sent.
-  `authentication_method` is the sign-in's (`password`, `otp`, `oauth`, `anonymous`, `recovery`, `totp`) or
-  `token_refresh`.
+  `authentication_method` is the sign-in's (`password`, `otp`, `oauth`, `sso/saml`, `sso/oidc`, `anonymous`,
+  `recovery`, `totp`) or `token_refresh`. A texted code is `otp`, a phone and password `password`.
 - **Send email**: `email_action_type` is `signup` (verify the address), `magiclink`, `recovery` or `invite`;
   `token` is the six-digit code (sign-in emails only); `link` is the link Forkbase would have sent, and
   `token_hash` the token in it (`/auth/v1/verify?token=`, or `?token=` on your page for `recovery` and `invite`).
   `user.id` is null for an address that has no account yet. With this hook on, email counts as set up even with
   `auth.email.mode = "off"`.
+- **Send SMS**: `sms.otp` is the six-digit code to text to `user.phone` (digits, no `+`); `user` is just `{phone}`
+  for a number with no account yet. With this hook on, texting counts as set up whatever `auth.phone.provider` is,
+  and the codes are checked here (not by Twilio Verify).
 - **Before user created**: refuse with `{"error": {"http_code": 403, "message": "..."}}` (that status and message
   go to the app) or `{"decision": "reject", "message": "..."}`. `user.id` is the id the account will have. Users
   an admin makes or invites don't go through it.

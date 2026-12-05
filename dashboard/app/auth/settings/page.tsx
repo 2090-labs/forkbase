@@ -10,12 +10,13 @@ import { Card, ConsoleHead, Fact, Health } from "@/components/console";
 import { api, AuthSettings, Setting } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 
-type Tab = "methods" | "urls" | "providers" | "email" | "templates" | "security" | "hooks";
+type Tab = "methods" | "urls" | "providers" | "phone" | "email" | "templates" | "security" | "hooks";
 type Draft = Record<string, any>;
 const TITLES: Record<Tab, [string, string]> = {
   methods: ["Sign-in methods", "How people sign up and sign in to your app."],
   urls: ["URLs", "Where emailed links and social sign-ins may send people back to, and which sites may call the auth API."],
-  providers: ["Third-party sign-in", "Sign-in with a Google or GitHub account people already have. Each needs an OAuth app made at the provider."],
+  providers: ["Third-party sign-in", "Sign-in with an account people already have, at Google, GitHub, Apple and others. Each needs an OAuth app made at the provider."],
+  phone: ["Phone", "Sign-in with a code sent by text message, or a phone number and a password."],
   email: ["Email", "How sign-in emails go out: verification, sign-in links and codes, password resets, invitations."],
   templates: ["Email templates", "The words of each sign-in email. The link and the six-digit code are added for you."],
   security: ["Security", "Anonymous sign-ins, a second factor from an authenticator app, and a captcha against bots."],
@@ -24,6 +25,7 @@ const TITLES: Record<Tab, [string, string]> = {
 const HOOKS = [
   { id: "custom_access_token", label: "Custom access token", desc: "Called before each access token is signed, with its claims. It answers the claims to sign: add your own." },
   { id: "send_email", label: "Send email", desc: "Called instead of sending each sign-in email, with the user, the link and the code. Your endpoint sends it." },
+  { id: "send_sms", label: "Send SMS", desc: "Called instead of texting each sign-in code, with the user and the code. Your endpoint sends it." },
   { id: "before_user_created", label: "Before user created", desc: "Called before an account is made. Answer an error to refuse it." },
 ] as const;
 const KINDS = [
@@ -110,6 +112,7 @@ export default function AuthSettingsPage() {
           {tab === "methods" && <Methods {...p} data={data} />}
           {tab === "urls" && <Urls {...p} data={data} />}
           {tab === "providers" && <Providers {...p} data={data} />}
+          {tab === "phone" && <Phone {...p} data={data} />}
           {tab === "email" && <Email {...p} data={data} dirty={changes > 0} />}
           {tab === "templates" && <Templates {...p} />}
           {tab === "security" && <Security {...p} data={data} />}
@@ -285,23 +288,148 @@ function Urls(p: P & { data: AuthSettings }) {
   );
 }
 
+/** The providers beside Google and GitHub, as the server names them, with what each needs beside an id and secret. */
+const MORE: { id: string; name: string; where: string; url?: string; apple?: boolean }[] = [
+  { id: "apple", name: "Apple", where: "Apple Developer, Certificates, Identifiers and Profiles: a Services ID with Sign in with Apple, and this as a return URL.", apple: true },
+  { id: "azure", name: "Microsoft (Azure)", where: "Microsoft Entra admin center, App registrations: a web platform with this redirect URI.", url: "https://login.microsoftonline.com/<tenant>" },
+  { id: "gitlab", name: "GitLab", where: "GitLab, Preferences, Applications: this as the redirect URI, scope read_user.", url: "https://gitlab.com" },
+  { id: "bitbucket", name: "Bitbucket", where: "Bitbucket workspace settings, OAuth consumers: this as the callback URL." },
+  { id: "discord", name: "Discord", where: "Discord Developer Portal, OAuth2: add this redirect." },
+  { id: "facebook", name: "Facebook", where: "Meta for Developers, Facebook Login settings: a valid OAuth redirect URI." },
+  { id: "twitter", name: "X (Twitter)", where: "X Developer Portal, User authentication settings (OAuth 2.0): this as the callback URI." },
+  { id: "slack", name: "Slack", where: "Slack API, your app, OAuth and Permissions: add this redirect URL." },
+  { id: "spotify", name: "Spotify", where: "Spotify for Developers dashboard, your app's settings: a redirect URI." },
+  { id: "twitch", name: "Twitch", where: "Twitch Developer Console, your application: an OAuth redirect URL." },
+  { id: "linkedin", name: "LinkedIn", where: "LinkedIn Developers, your app, Auth: an authorized redirect URL (Sign In with LinkedIn using OpenID Connect)." },
+  { id: "notion", name: "Notion", where: "Notion integrations: a public integration with this redirect URI." },
+  { id: "zoom", name: "Zoom", where: "Zoom App Marketplace, your OAuth app: the redirect URL and allow list." },
+  { id: "keycloak", name: "Keycloak", where: "Keycloak admin console, your realm, Clients: a valid redirect URI.", url: "https://kc.example.com/realms/<realm>" },
+  { id: "workos", name: "WorkOS", where: "WorkOS dashboard, Redirects: add this redirect URI." },
+  { id: "figma", name: "Figma", where: "Figma, your OAuth app: add this callback URL." },
+  { id: "kakao", name: "Kakao", where: "Kakao Developers, your app, Kakao Login: a redirect URI." },
+];
+
 function Providers(p: P & { data: AuthSettings }) {
-  const one = (id: "google" | "github", name: string, where: React.ReactNode) => {
-    const on = id === "google" ? p.data.google_on : p.data.github_on;
+  const card = (id: string, name: React.ReactNode, where: React.ReactNode, extra?: React.ReactNode) => {
+    const on = !!p.data.providers_on?.[id];
     return (
-      <Card key={id} title={<Branded name={name} brand={id} size={17} />} flush actions={<>{!on && <span className="muted pa-hint">On once it has a client id and a secret</span>}{on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}</>}>
+      <Card key={id} title={name} flush actions={<>{!on && <span className="muted pa-hint">On once it has a client id and a secret</span>}{on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}</>}>
         <Row title="Callback URL" desc={where}>
-          <div className="gap2" style={{ flexWrap: "nowrap" }}><code className="inline ellipsis">{p.data.callbacks[id]}</code><Copy text={p.data.callbacks[id]} label={`Copy the ${name} callback URL`} /></div>
+          <div className="gap2" style={{ flexWrap: "nowrap" }}><code className="inline ellipsis">{p.data.callbacks[id]}</code><Copy text={p.data.callbacks[id]} label={`Copy the callback URL`} /></div>
         </Row>
         <Text {...p} name={`${id}.client_id`} title="Client id" mono />
-        <Secret {...p} name={`${id}.client_secret`} title="Client secret" />
+        {extra}
+        <Secret {...p} name={`${id}.client_secret`} title="Client secret" desc={id === "apple" ? "Or leave it empty and give the key below: a secret is made from it for each sign-in." : undefined} />
       </Card>
     );
   };
+  const [pick, setPick] = useState(MORE.find((m) => p.data.providers_on?.[m.id])?.id ?? "apple");
+  const m = MORE.find((x) => x.id === pick) ?? MORE[0];
+  const on = MORE.filter((x) => p.data.providers_on?.[x.id]);
   return (
     <>
-      {one("google", "Google", <>Google Cloud console, APIs and services, Credentials: an OAuth client of type Web application, with this as an authorized redirect URI.</>)}
-      {one("github", "GitHub", <>GitHub, Settings, Developer settings, OAuth Apps: this is the authorization callback URL.</>)}
+      {card("google", <Branded name="Google" brand="google" size={17} />, <>Google Cloud console, APIs and services, Credentials: an OAuth client of type Web application, with this as an authorized redirect URI.</>)}
+      {card("github", <Branded name="GitHub" brand="github" size={17} />, <>GitHub, Settings, Developer settings, OAuth Apps: this is the authorization callback URL.</>)}
+      <Card title="More providers" flush actions={on.length ? <span className="muted pa-hint">On: {on.map((x) => x.name).join(", ")}</span> : undefined}>
+        <Row title="Provider" desc="Pick one to set it up.">
+          <div style={{ maxWidth: 320 }}>
+            <Select label="Provider" value={pick} onChange={setPick} options={MORE.map((x) => ({ value: x.id, label: `${x.name}${p.data.providers_on?.[x.id] ? " · on" : ""}` }))} />
+          </div>
+        </Row>
+      </Card>
+      {card(
+        m.id,
+        m.name,
+        m.where,
+        <>
+          {m.url && <Text {...p} name={`${m.id}.url`} title="Address" mono placeholder={m.url} desc="The provider's own address for your account. Empty: the public one." />}
+          {m.apple && (
+            <>
+              <Text {...p} name="apple.team_id" title="Team id" mono placeholder="ABCDE12345" />
+              <Text {...p} name="apple.key_id" title="Key id" mono placeholder="KEY1234567" />
+              <SecretArea {...p} name="apple.private_key" title="Private key" desc="The .p8 file's text, from Keys in Apple Developer." />
+            </>
+          )}
+          <Text {...p} name={`${m.id}.scopes`} title="Scopes" mono desc="Empty: the provider's usual ones." />
+        </>,
+      )}
+    </>
+  );
+}
+
+/** A multi-line secret (a private key): never shown back. */
+function SecretArea(p: P & { name: string; title: string; desc?: React.ReactNode }) {
+  const s = p.st(p.name);
+  const pending = p.name in p.draft && p.draft[p.name] !== null;
+  return (
+    <Row title={p.title} desc={p.desc}>
+      <textarea
+        className="in mono"
+        rows={4}
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={p.title}
+        value={pending ? p.draft[p.name] : ""}
+        onChange={(e) => p.set(p.name, e.target.value || undefined)}
+        placeholder={s.has ? "saved · paste to replace" : "-----BEGIN PRIVATE KEY-----"}
+      />
+      <div className="gap2" style={{ gap: 6 }}>
+        {s.has ? <Pill tone="ok-p">saved</Pill> : <Pill>empty</Pill>}
+        <Source {...p} />
+      </div>
+    </Row>
+  );
+}
+
+const SMS = [
+  { value: "twilio", label: "Twilio" },
+  { value: "twilio_verify", label: "Twilio Verify · Twilio makes and checks the codes" },
+  { value: "messagebird", label: "MessageBird" },
+  { value: "vonage", label: "Vonage" },
+  { value: "log", label: "Log · written to the server's log (development)" },
+];
+
+function Phone(p: P & { data: AuthSettings }) {
+  const provider = p.value("phone.provider") ?? "log";
+  return (
+    <>
+      <Card title="Phone sign-in" flush actions={p.data.phone_on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}>
+        <Bool {...p} name="phone.enabled" title="Phone" label="Sign in with a texted code, or a phone and a password" />
+        <Ttl {...p} name="phone.otp_ttl_s" title="Code lifetime" choices={[60, 300, 600, 1800, 3600]} desc="How long a texted code works." />
+        <Ttl {...p} name="phone.max_frequency_s" title="Between codes" choices={[0, 30, 60, 120, 300]} desc="The least time between two codes to one number. Five an hour at most either way." />
+        <Text {...p} name="phone.template" title="Message" desc="{{ .Code }} is replaced by the code." />
+        <Text {...p} name="phone.test_otp" title="Test numbers" mono area placeholder="15550000000=123456" desc="number=code, one a line or comma separated: these numbers get that code and nothing is texted. For app store review and tests." />
+      </Card>
+      <Card title="Texts" flush actions={p.data.sms_ready ? <Pill tone="warn-p">not ready</Pill> : <Pill tone="ok-p">ready</Pill>}>
+        <Row title="Send through" desc={p.data.sms_ready ?? (provider === "log" ? "Codes go to the log only: fine on your machine, not for real people." : undefined)}>
+          <div style={{ maxWidth: 360 }}><Select label="SMS provider" value={provider} onChange={(v) => p.set("phone.provider", v)} options={SMS} /></div>
+          <Source {...p} name="phone.provider" />
+        </Row>
+        {(provider === "twilio" || provider === "twilio_verify") && (
+          <>
+            <Text {...p} name="phone.twilio_account_sid" title="Account SID" mono placeholder="AC..." />
+            <Secret {...p} name="phone.twilio_auth_token" title="Auth token" />
+            {provider === "twilio" ? (
+              <Text {...p} name="phone.twilio_message_service_sid" title="Messaging service SID or number" mono placeholder="MG... or +15550100000" />
+            ) : (
+              <Text {...p} name="phone.twilio_verify_service_sid" title="Verify service SID" mono placeholder="VA..." />
+            )}
+          </>
+        )}
+        {provider === "messagebird" && (
+          <>
+            <Secret {...p} name="phone.messagebird_access_key" title="Access key" />
+            <Text {...p} name="phone.messagebird_originator" title="Originator" mono desc="The sender: a number or a name." />
+          </>
+        )}
+        {provider === "vonage" && (
+          <>
+            <Text {...p} name="phone.vonage_api_key" title="API key" mono />
+            <Secret {...p} name="phone.vonage_api_secret" title="API secret" />
+            <Text {...p} name="phone.vonage_from" title="From" mono desc="The sender: a number or a name." />
+          </>
+        )}
+      </Card>
     </>
   );
 }

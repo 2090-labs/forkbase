@@ -65,10 +65,10 @@
   a signed-in user with `is_anonymous: true` (a claim policies can check). `PUT /auth/v1/user` with an email and a
   password makes them a permanent user with the same id.
 - Captcha: hCaptcha or Cloudflare Turnstile (`[auth.captcha]`, or the dashboard) checked on sign-up, password
-  sign-in, emailed sign-in links and codes, and password recovery, from `gotrue_meta_security.captcha_token`
+  sign-in, emailed sign-in links and codes, texted codes, and password recovery, from `gotrue_meta_security.captcha_token`
   (supabase-js `captchaToken`).
 - Auth hooks: a custom access token hook (claims added before signing), a send-email hook (your endpoint sends the
-  sign-in emails) and a before-user-created hook (refuse an account), each an HTTP endpoint with a signing secret,
+  sign-in emails), a send-SMS hook (your endpoint texts the codes) and a before-user-created hook (refuse an account), each an HTTP endpoint with a signing secret,
   signed the Standard Webhooks way as Supabase's are, with a timeout and a clear failure. Set in `forkbase.toml` or
   the dashboard's auth settings (Hooks).
 - SQL snippets on the server: the SQL editor saves snippets to the database instead of the browser, so they follow
@@ -130,6 +130,19 @@
   ranges, put, copy, delete, and multipart uploads, signed with AWS Signature Version 4. S3 access keys are made and
   revoked in the dashboard's Storage page or at `/storage/v1/s3-credentials` (secrets kept sealed); a person's
   session token works too, with their policies. `storage.s3_protocol = false` turns it off.
+- Single sign-on: a company's identity provider signs its people in, by SAML 2.0 or OpenID Connect.
+  `POST /auth/v1/sso` (supabase-js `signInWithSSO`, by domain or provider id) answers the provider's sign-in page;
+  the person comes back to the app with a one-time code like every other sign-in. SAML responses are checked against
+  the provider's certificate (XML signatures, made without C libraries), its audience, recipient, request and times,
+  and each assertion is taken once; OIDC uses PKCE, a nonce and the issuer's keys. Providers and their email domains
+  are kept at `/auth/v1/admin/sso/providers`, as in Supabase, or on the dashboard's **Auth, SSO** page.
+- Phone sign-in: six-digit codes by text message (`POST /auth/v1/otp {phone}`, `POST /auth/v1/verify {type: "sms"}`),
+  phone and password sign-up and sign-in, and changing a number, as in Supabase. Texts go through Twilio, Twilio
+  Verify, MessageBird or Vonage, set in `[auth.phone]` or on the dashboard with the secrets sealed; test numbers get a
+  fixed code, and a number gets at most one code a minute and five an hour.
+- Seventeen more social sign-in providers: Apple, Azure, GitLab, Bitbucket, Discord, Facebook, Twitter (X), Slack,
+  Spotify, Twitch, LinkedIn, Notion, Zoom, Keycloak, WorkOS, Figma and Kakao, each set up in `[auth.<provider>]` or
+  on the dashboard. Apple's client secret is made from its `.p8` key for each sign-in.
 
 ## 0.5.0 (2026-12-05)
 

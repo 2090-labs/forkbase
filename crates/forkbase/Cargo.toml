@@ -62,6 +62,7 @@ tokio-postgres-rustls = { version = "0.14", default-features = false, features =
 base64.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 url.workspace = true

@@ -22,7 +22,8 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Database, Connection** | the database URL (with where its password is, never the password), host, port, pooler; the HTTP URLs and keys |
 | **Auth, Users** | people: make, invite, confirm, disable, sign out, delete |
 | **Auth, Policies** | row level security per table: turn it on, write policies from templates, see the SQL |
-| **Auth, Sign-in methods / URLs / Google and GitHub / Email / Email templates** | the auth settings, saved in the database over `forkbase.toml`'s and applied without a restart |
+| **Auth, Sign-in methods / URLs / Third-party / Phone / Email / Email templates** | the auth settings (social providers, texting by Twilio, MessageBird or Vonage), saved in the database over `forkbase.toml`'s and applied without a restart |
+| **Auth, Single sign-on** | SAML and OIDC identity providers and their email domains, and the addresses to give them |
 | **Storage** | buckets and files: upload, download, signed links |
 | **Realtime** | connected clients and what each listens to, open channels, the last 200 messages (where they went, never what they said), which tables send changes |
 | **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts; approve or reject |

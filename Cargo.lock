@@ -735,8 +735,10 @@ dependencies = [
  "hmac 0.12.1",
  "lettre",
  "qrcode",
+ "quick-xml",
  "rand 0.9.5",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha1",
@@ -744,6 +746,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "x509-cert",
 ]
 
 [[package]]
@@ -990,6 +993,7 @@ dependencies = [
  "object_store",
  "rand 0.9.5",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

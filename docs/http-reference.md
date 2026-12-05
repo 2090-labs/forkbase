@@ -48,6 +48,15 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/admin/events` | S |
 | GET | `/admin/keys` | S |
 | POST | `/admin/keys/rotate`, `/admin/keys/{kid}/retire` | S |
+| POST | `/verify` (JSON `{type: "sms"\|"phone_change"\|"email", phone\|email, token}`) | A |
+| POST | `/callback/{provider}` | — (Apple's form post) |
+| POST | `/sso` | A |
+| GET | `/sso/saml/metadata` | — |
+| POST | `/sso/saml/acs` | — (from the identity provider) |
+| GET | `/sso/saml/post?state=` | — (a page that posts the request) |
+| GET | `/sso/oidc/callback` | — (from the identity provider) |
+| GET, POST | `/admin/sso/providers` | S |
+| GET, PUT, DELETE | `/admin/sso/providers/{id}` | S |
 
 ## `/rest/v1`
 

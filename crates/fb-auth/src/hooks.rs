@@ -5,6 +5,7 @@
 //! - `custom_access_token`: before an access token is signed, `{user_id, claims, authentication_method}`; answers
 //!   `{claims}`, the claims to sign.
 //! - `send_email`: instead of sending a sign-in email, `{user, email_data}`; answers `{}`.
+//! - `send_sms`: instead of texting a code through `auth.phone.provider`, `{user, sms: {otp}}`; answers `{}`.
 //! - `before_user_created`: before an account is made, `{metadata, user}`; answers `{}` to let it be made, or
 //!   `{"decision": "reject", "message"}` / `{"error": {"http_code", "message"}}` to refuse it.
 //!
