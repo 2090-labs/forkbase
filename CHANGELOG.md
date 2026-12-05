@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-05)
 
 - A policy file edited by hand into one that doesn't parse no longer turns its `[forkbase]` rules off: nothing on that
   policy goes ahead until it is fixed. Starting a run, model calls and tool calls answer `409 policy_broken` with the
