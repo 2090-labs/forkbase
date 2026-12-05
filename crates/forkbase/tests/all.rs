@@ -35,4 +35,5 @@ mod studio;
 mod studio_more;
 mod tools;
 mod trials;
+mod vault_advisors;
 mod vectors;

@@ -168,6 +168,8 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `POST /platform/v1/projects` | `{"name", "database"}` makes one and starts it (admin) |
 | `POST /platform/v1/projects/{name}/restart`, `DELETE /platform/v1/projects/{name}` | restart or delete one (admin) |
 | `/platform/v1/snippets`, `/platform/v1/sql/assist`, `/platform/v1/reports/{kind}` | [snippets](#sql-snippets), [the assistant](#sql-assistant), [reports](#reports) |
+| `GET /platform/v1/vault/secrets`; `POST`; `GET`, `PATCH`, `DELETE /vault/secrets/{id}`; `POST /vault/secrets/{id}/reveal` | the [vault](vault.md): secrets without their values; changes and reveals for admins, audited |
+| `GET /platform/v1/advisors?type=security\|performance` | the [advisors](advisors.md)' lints, each with SQL that fixes it |
 | `GET /realtime/v1/inspect` | connected clients, channels, recent messages (metadata only), tables sending changes |
 
 ## Safety

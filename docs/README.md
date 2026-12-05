@@ -26,6 +26,8 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [Migrations and types](migrations.md) | SQL files applied in order by `forkbase migration push`; TypeScript types for supabase-js |
 | [Realtime](realtime.md) | Table changes, broadcast, presence and private channels over WebSocket |
 | [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies |
+| [Vault](vault.md) | Secrets kept encrypted in the database, read in SQL by the roles you allow (Supabase Vault's SQL) |
+| [Advisors](advisors.md) | Security and performance checks of your schema, each with SQL that fixes it |
 | [Vectors](vectors.md) | Collections of embedded items, searched by nearness: agents' memory and retrieval |
 | [Agents](agents.md) | Runs, policies as code, approvals, webhooks, undo |
 | [Chat](chat.md) | Your app's people chat with a declared agent: threads, streamed turns, each run as the person and held to their rows |
