@@ -20,7 +20,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 
 | Page | What it covers |
 |---|---|
-| [Auth](auth.md) | Sign-up, passwords, emailed links and codes, Google and GitHub, sessions, admin |
+| [Auth](auth.md) | Sign-up, passwords, emailed links and codes, phone sign-in, social providers, SSO (SAML and OIDC), sessions, admin |
 | [Database and REST](rest.md) | `/rest/v1`: PostgREST-style reads and writes under row-level security |
 | [Migrations and types](migrations.md) | SQL files applied in order by `forkbase migration push`; TypeScript types for supabase-js |
 | [Realtime](realtime.md) | Table changes and broadcast over WebSocket |

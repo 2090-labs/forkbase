@@ -38,10 +38,13 @@ pub struct User {
     pub updated: i64,
     pub last_sign_in: Option<i64>,
     pub(crate) password_hash: Option<String>,
+    /// Digits, without the "+".
+    pub phone: Option<String>,
+    pub phone_verified: Option<i64>,
 }
 
 pub const USER_COLS: &str = "id, email, name, app_metadata, user_metadata, disabled, email_verified, created, updated, \
-                             last_sign_in, password_hash";
+                             last_sign_in, password_hash, phone, phone_verified";
 
 fn obj(text: &str) -> Value {
     serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
@@ -51,7 +54,8 @@ impl User {
     pub fn of(r: &Row) -> User {
         User {
             id: r.get(0),
-            email: r.get(1),
+            // (a person signed up by phone has no address)
+            email: r.get::<_, Option<String>>(1).unwrap_or_default(),
             name: r.get(2),
             app_metadata: obj(&r.get::<_, String>(3)),
             user_metadata: obj(&r.get::<_, String>(4)),
@@ -61,6 +65,8 @@ impl User {
             updated: r.get(8),
             last_sign_in: r.get(9),
             password_hash: r.get(10),
+            phone: r.get(11),
+            phone_verified: r.get(12),
         }
     }
 
@@ -81,6 +87,9 @@ impl User {
             "created_at": crate::iso(self.created),
             "updated_at": crate::iso(self.updated),
             "last_sign_in_at": self.last_sign_in.map(crate::iso),
+            "phone": self.phone.clone().unwrap_or_default(),
+            "phone_verified": self.phone_verified.is_some(),
+            "phone_confirmed_at": self.phone_verified.map(crate::iso),
         })
     }
 
@@ -113,27 +122,41 @@ pub struct NewUser<'a> {
     pub verified: bool,
     pub app_metadata: Value,
     pub user_metadata: Value,
+    /// A phone number (digits) instead of, or beside, the address (`email` "" for none).
+    pub phone: Option<&'a str>,
+    pub phone_verified: bool,
 }
 
-/// A new user, or None when the address has an account already.
+pub async fn user_by_phone(db: &Db, phone: &str) -> Res<Option<User>> {
+    let c = db.conn().await?;
+    let r = c.query_opt(&format!("select {USER_COLS} from auth.users where phone = $1"), &[&phone]).await?;
+    Ok(r.as_ref().map(User::of))
+}
+
+/// A new user, or None when the address (or phone number) has an account already.
 pub async fn create_user(db: &Db, n: NewUser<'_>) -> Res<Option<User>> {
     let c = db.conn().await?;
     let t = now();
     let id = fb_core::id("usr_");
-    let verified: Option<i64> = n.verified.then_some(t);
+    let email: Option<&str> = (!n.email.is_empty()).then_some(n.email);
+    let verified: Option<i64> = (n.verified && email.is_some()).then_some(t);
+    let phone_verified: Option<i64> = (n.phone_verified && n.phone.is_some()).then_some(t);
     let r = c
         .execute(
             "insert into auth.users (id, email, password_hash, name, app_metadata, user_metadata, disabled, \
-             email_verified, created, updated) values ($1, $2, $3, $4, $5, $6, false, $7, $8, $8)",
+             email_verified, created, updated, phone, phone_verified) \
+             values ($1, $2, $3, $4, $5, $6, false, $7, $8, $8, $9, $10)",
             &[
                 &id,
-                &n.email,
+                &email,
                 &n.password_hash,
                 &n.name,
                 &n.app_metadata.to_string(),
                 &n.user_metadata.to_string(),
                 &verified,
                 &t,
+                &n.phone,
+                &phone_verified,
             ],
         )
         .await;
@@ -172,6 +195,7 @@ pub async fn delete_user(db: &Db, id: &str) -> Res<bool> {
     tx.execute("delete from auth.sessions where user_id = $1", &[&id]).await?;
     tx.execute("delete from auth.identities where user_id = $1", &[&id]).await?;
     tx.execute("delete from auth.one_time where user_id = $1", &[&id]).await?;
+    tx.execute("delete from auth.sms_codes where user_id = $1", &[&id]).await?;
     let n = tx.execute("delete from auth.users where id = $1", &[&id]).await?;
     tx.commit().await?;
     Ok(n > 0)
@@ -604,6 +628,9 @@ pub async fn prune(db: &Db, life: Lifetimes) -> Res<()> {
     c.execute("delete from auth.one_time where expires < $1", &[&(t - 86_400)]).await?;
     c.execute("delete from auth.failures where at < $1", &[&(t - 86_400)]).await?;
     c.execute("delete from auth.oauth_states where expires < $1", &[&t]).await?;
+    c.execute("delete from auth.sso_states where expires < $1", &[&t]).await?;
+    c.execute("delete from auth.saml_assertions where expires < $1", &[&t]).await?;
+    c.execute("delete from auth.sms_codes where expires < $1", &[&(t - 86_400)]).await?;
     c.execute("delete from auth.refresh_tokens where expires < $1", &[&t]).await?;
     c.execute(
         "delete from auth.refresh_tokens where session_id in (select id from auth.sessions where ended < $1)",

@@ -40,7 +40,7 @@ The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `emai
 
 | Route | Body | |
 |---|---|---|
-| `GET /settings` | | which sign-ins are on: `passwords`, `magic_links`, `signups`, `providers` |
+| `GET /settings` | | which sign-ins are on: `passwords`, `magic_links`, `signups`, `providers`, `phone`, `sso`, and Supabase's `external` map |
 | `POST /signup` | `{email, password, name?, data?, redirect_to?}` | makes the user, signs them in, emails a verification link |
 | `POST /token?grant_type=password` | `{email, password}` | sign in |
 | `POST /token?grant_type=refresh_token` | `{refresh_token}` | a new access token |
@@ -127,6 +127,117 @@ client_id = "Iv1...."                          # secret: FORKBASE_GITHUB_CLIENT_
 
 Register the callback `https://<external_url>/auth/v1/callback/google` (or `/github`) with the provider. A provider is
 on when it has both a client id and a secret.
+
+## More social providers
+
+Beside Google and GitHub: Apple, Azure (Microsoft), GitLab, Bitbucket, Discord, Facebook, Twitter (X, OAuth 2),
+Slack (OpenID Connect), Spotify, Twitch, LinkedIn (OpenID Connect), Notion, Zoom, Keycloak, WorkOS, Figma and Kakao.
+Each is a section named after it, on when it has a client id and secret:
+
+```toml
+[auth.discord]
+client_id = "1234..."                  # secret: FORKBASE_DISCORD_CLIENT_SECRET
+```
+
+Start one as with Google: `GET /authorize?provider=discord&code_challenge=&redirect_to=` (supabase-js
+`signInWithOAuth({provider: 'discord'})`). Send more `scopes` (space or comma separated) to ask for more than the
+default. Register `https://<external_url>/auth/v1/callback/<provider>` with the provider; **Auth, Settings,
+Providers** in the dashboard shows each one's address, and sets ids and secrets there (secrets sealed).
+
+| Provider | Also needs |
+|---|---|
+| `apple` | `client_id` is the Services ID. Instead of a secret: `team_id`, `key_id` and `private_key` (the `.p8` file's text, or `FORKBASE_APPLE_PRIVATE_KEY`); the client secret is made from it for each sign-in. Apple posts back to the callback. |
+| `azure` | `url`: `https://login.microsoftonline.com/<tenant>` (default `common`) |
+| `gitlab` | `url` for a self-hosted GitLab (default `https://gitlab.com`) |
+| `keycloak` | `url`: the realm, `https://kc.example.com/realms/<realm>` |
+| `workos` | start with `connection`, `organization` or `workos_provider` beside `provider=workos` |
+
+An account at a provider is linked to a user by the provider's own id. The first time, it joins the user with the
+same address only when the provider says the address is verified.
+
+## Phone sign-in
+
+Codes by text message, and phone + password, as in Supabase:
+
+| Route | Body | |
+|---|---|---|
+| `POST /otp` | `{phone, create_user?, data?, channel?}` | texts a six-digit code (`channel`: `sms`, or `whatsapp` with Twilio) |
+| `POST /verify` | `{type: "sms", phone, token}` | signs in (or up) with the code |
+| `POST /signup` | `{phone, password, data?}` | an account, confirmed by the code texted to it |
+| `POST /token?grant_type=password` | `{phone, password}` | sign in |
+| `PUT /user` | `{phone}` | texts a code to a new number; `POST /verify {type: "phone_change", phone, token}` makes it the account's |
+| `POST /resend` | `{type: "sms" \| "phone_change", phone}` | another code |
+
+Numbers are stored as digits without the `+` (`15550100001`), as Supabase does. A code lasts `otp_ttl_s` (5
+minutes) and takes five tries. One code a minute (`max_frequency_s`) and five an hour go to a number.
+
+```toml
+[auth.phone]
+enabled = true
+provider = "twilio"            # twilio, twilio_verify, messagebird, vonage, or log (development)
+twilio_account_sid = "AC..."
+twilio_message_service_sid = "MG..."   # or the number texts come from
+# secret: FORKBASE_TWILIO_AUTH_TOKEN
+template = "Your code is {{ .Code }}"
+test_otp = "15550000000=123456"        # numbers that get a fixed code, never texted
+```
+
+With `twilio_verify`, Twilio makes and checks the codes (`twilio_verify_service_sid`). MessageBird takes
+`messagebird_access_key` and `messagebird_originator`; Vonage `vonage_api_key`, `vonage_api_secret` and
+`vonage_from`. All can be set from **Auth, Settings, Phone** in the dashboard, secrets sealed.
+
+## Single sign-on (SSO)
+
+A company's identity provider signs its people in, by SAML 2.0 (Okta, Entra ID, Google Workspace, ADFS, ...) or
+OpenID Connect. supabase-js:
+
+```js
+const { data } = await supabase.auth.signInWithSSO({ domain: 'acme.com' })   // or { providerId }
+window.location.href = data.url
+```
+
+`POST /sso {domain | provider_id, redirect_to?, code_challenge}` answers `{url}`, the identity provider's sign-in
+page. It comes back to this server, which signs the person in and goes on to your page with a one-time `?code=`,
+redeemed like any other (`grant_type=pkce`).
+
+### Adding a provider
+
+In the dashboard: **Auth, SSO**. Or with the service key, the same API as Supabase:
+
+```sh
+curl -X POST "$URL/auth/v1/admin/sso/providers" -H "apikey: $SERVICE_KEY" -H 'content-type: application/json' \
+  -d '{"type": "saml", "metadata_url": "https://idp.acme.com/metadata", "domains": ["acme.com"]}'
+```
+
+| Route | |
+|---|---|
+| `GET`, `POST /admin/sso/providers` | list (`{items}`), add |
+| `GET`, `PUT`, `DELETE /admin/sso/providers/{id}` | one provider (by its id or `resource_id`): read, change, remove |
+
+A SAML provider takes `metadata_url` (https) or `metadata_xml`, `domains`, and optionally `attribute_mapping`
+(`{"keys": {"email": {"name": "mail"}, "name": {"names": ["displayName", "cn"]}}}`), `name_id_format` and
+`resource_id`. An OIDC provider takes `issuer` (its `/.well-known/openid-configuration` is read), `client_id`,
+`client_secret` (sealed; never sent back), `scopes`, `domains`. `disabled: true` turns one off.
+
+Give the identity provider this server's details:
+
+| | |
+|---|---|
+| SAML entity id and metadata | `https://<external_url>/auth/v1/sso/saml/metadata` (`?download=true` to save it) |
+| SAML ACS (reply) URL | `https://<external_url>/auth/v1/sso/saml/acs` |
+| OIDC redirect URI | `https://<external_url>/auth/v1/sso/oidc/callback` |
+
+### What is checked
+
+- SAML: the response or the assertion is signed (RSA or ECDSA with SHA-256 or more) by a certificate in the
+  provider's metadata; one assertion, for this server (`Audience`, `Recipient`, `Destination`), answering the request
+  this server sent (`InResponseTo`), within its times (two minutes of clock skew). Each assertion is taken once.
+  Encrypted assertions and sign-ins started at the identity provider are refused.
+- OIDC: the authorization code flow with PKCE and a nonce; the ID token's signature against the issuer's keys, its
+  issuer, audience and expiry.
+
+The email comes from the attribute mapping, the usual attribute names, or an email-shaped NameID. An address in one
+of the provider's domains counts as verified; so does one an OIDC provider says is verified.
 
 ## Row-level security
 

@@ -185,8 +185,9 @@ impl Default for Email {
     }
 }
 
-/// A social sign-in provider's app (Google or GitHub). On when it has a client id and secret. The endpoints have the
-/// provider's defaults; they are settings so a test (or a compatible provider) can stand in.
+/// A social sign-in provider's app (Google, GitHub, Apple, Azure, GitLab, ...). On when it has a client id and secret
+/// (Apple: or a team id, key id and private key to make the secret from). The endpoints have the provider's defaults;
+/// they are settings so a test (or a compatible provider) can stand in.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct Provider {
@@ -194,9 +195,85 @@ pub struct Provider {
     pub client_secret: Secret,
     pub auth_url: Option<String>,
     pub token_url: Option<String>,
-    /// Google: the userinfo endpoint. GitHub: the API's base (`/user`, `/user/emails` under it).
+    /// Where the person's profile is read: Google's userinfo endpoint, GitHub's API base (`/user`, `/user/emails`
+    /// under it), each other provider's profile endpoint.
     pub api_url: Option<String>,
+    /// The provider's own address, for those that have one per customer: Azure (the tenant,
+    /// `https://login.microsoftonline.com/<tenant>`), GitLab (self-hosted), Keycloak (the realm,
+    /// `https://kc.example.com/realms/<realm>`), WorkOS (`https://api.workos.com`).
+    pub url: Option<String>,
+    /// Scopes asked for, instead of the provider's defaults (space separated).
+    pub scopes: Option<String>,
+    /// Apple: the team id, the key id and the private key (the `.p8` file's text) the client secret is made from.
+    pub team_id: String,
+    pub key_id: String,
+    pub private_key: Secret,
+    /// Apple: where its public keys are read (tests stand in).
+    pub jwks_url: Option<String>,
 }
+
+/// The social sign-in providers beside Google and GitHub, as `[auth.<name>]` and `FORKBASE_<NAME>_CLIENT_ID` /
+/// `FORKBASE_<NAME>_CLIENT_SECRET` name them.
+pub const MORE_PROVIDERS: &[&str] = &[
+    "apple", "azure", "gitlab", "bitbucket", "discord", "facebook", "twitter", "slack", "spotify", "twitch", "linkedin",
+    "notion", "zoom", "keycloak", "workos", "figma", "kakao",
+];
+
+/// Sign-in by phone: six-digit codes by text message (`[auth.phone]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Phone {
+    /// Phone sign-in is on: codes by text message, and phone + password.
+    pub enabled: bool,
+    /// Who sends the texts: `twilio`, `twilio_verify`, `messagebird`, `vonage`, or `log` (written to the server's
+    /// log: development only).
+    pub provider: String,
+    pub twilio_account_sid: String,
+    pub twilio_auth_token: Secret,
+    /// A Messaging Service SID (`MG...`) or the phone number texts come from.
+    pub twilio_message_service_sid: String,
+    pub twilio_verify_service_sid: String,
+    pub messagebird_access_key: Secret,
+    pub messagebird_originator: String,
+    pub vonage_api_key: String,
+    pub vonage_api_secret: Secret,
+    pub vonage_from: String,
+    /// The provider's API, instead of its own address (tests stand in).
+    pub api_url: Option<String>,
+    /// The text sent; `{{ .Code }}` is the code.
+    pub template: String,
+    /// How long a code works, in seconds.
+    pub otp_ttl_s: u64,
+    /// Seconds between two texts to one number.
+    pub max_frequency_s: u64,
+    /// Fixed codes for given numbers, no text sent (`15555550100=123456, ...`): for app review and tests.
+    pub test_otp: String,
+}
+
+impl Default for Phone {
+    fn default() -> Self {
+        Phone {
+            enabled: false,
+            provider: "log".into(),
+            twilio_account_sid: String::new(),
+            twilio_auth_token: Secret::default(),
+            twilio_message_service_sid: String::new(),
+            twilio_verify_service_sid: String::new(),
+            messagebird_access_key: Secret::default(),
+            messagebird_originator: String::new(),
+            vonage_api_key: String::new(),
+            vonage_api_secret: Secret::default(),
+            vonage_from: String::new(),
+            api_url: None,
+            template: "Your code is {{ .Code }}".into(),
+            otp_ttl_s: 300,
+            max_frequency_s: 60,
+            test_otp: String::new(),
+        }
+    }
+}
+
+pub const SMS_PROVIDERS: &[&str] = &["twilio", "twilio_verify", "messagebird", "vonage", "log"];
 
 impl Provider {
     pub fn on(&self) -> bool {
@@ -238,6 +315,77 @@ pub struct Auth {
     pub email: Email,
     pub google: Provider,
     pub github: Provider,
+    pub apple: Provider,
+    pub azure: Provider,
+    pub gitlab: Provider,
+    pub bitbucket: Provider,
+    pub discord: Provider,
+    pub facebook: Provider,
+    pub twitter: Provider,
+    pub slack: Provider,
+    pub spotify: Provider,
+    pub twitch: Provider,
+    pub linkedin: Provider,
+    pub notion: Provider,
+    pub zoom: Provider,
+    pub keycloak: Provider,
+    pub workos: Provider,
+    pub figma: Provider,
+    pub kakao: Provider,
+    pub phone: Phone,
+}
+
+impl Auth {
+    /// A social sign-in provider's settings, by name.
+    pub fn provider(&self, name: &str) -> Option<&Provider> {
+        Some(match name {
+            "google" => &self.google,
+            "github" => &self.github,
+            "apple" => &self.apple,
+            "azure" => &self.azure,
+            "gitlab" => &self.gitlab,
+            "bitbucket" => &self.bitbucket,
+            "discord" => &self.discord,
+            "facebook" => &self.facebook,
+            "twitter" => &self.twitter,
+            "slack" => &self.slack,
+            "spotify" => &self.spotify,
+            "twitch" => &self.twitch,
+            "linkedin" => &self.linkedin,
+            "notion" => &self.notion,
+            "zoom" => &self.zoom,
+            "keycloak" => &self.keycloak,
+            "workos" => &self.workos,
+            "figma" => &self.figma,
+            "kakao" => &self.kakao,
+            _ => return None,
+        })
+    }
+
+    pub fn provider_mut(&mut self, name: &str) -> Option<&mut Provider> {
+        Some(match name {
+            "google" => &mut self.google,
+            "github" => &mut self.github,
+            "apple" => &mut self.apple,
+            "azure" => &mut self.azure,
+            "gitlab" => &mut self.gitlab,
+            "bitbucket" => &mut self.bitbucket,
+            "discord" => &mut self.discord,
+            "facebook" => &mut self.facebook,
+            "twitter" => &mut self.twitter,
+            "slack" => &mut self.slack,
+            "spotify" => &mut self.spotify,
+            "twitch" => &mut self.twitch,
+            "linkedin" => &mut self.linkedin,
+            "notion" => &mut self.notion,
+            "zoom" => &mut self.zoom,
+            "keycloak" => &mut self.keycloak,
+            "workos" => &mut self.workos,
+            "figma" => &mut self.figma,
+            "kakao" => &mut self.kakao,
+            _ => return None,
+        })
+    }
 }
 
 impl Default for Auth {
@@ -257,6 +405,24 @@ impl Default for Auth {
             email: Email::default(),
             google: Provider::default(),
             github: Provider::default(),
+            apple: Provider::default(),
+            azure: Provider::default(),
+            gitlab: Provider::default(),
+            bitbucket: Provider::default(),
+            discord: Provider::default(),
+            facebook: Provider::default(),
+            twitter: Provider::default(),
+            slack: Provider::default(),
+            spotify: Provider::default(),
+            twitch: Provider::default(),
+            linkedin: Provider::default(),
+            notion: Provider::default(),
+            zoom: Provider::default(),
+            keycloak: Provider::default(),
+            workos: Provider::default(),
+            figma: Provider::default(),
+            kakao: Provider::default(),
+            phone: Phone::default(),
         }
     }
 }
@@ -564,6 +730,18 @@ fn flag(k: &str, v: &str) -> Result<bool, ConfigError> {
     }
 }
 
+/// `FORKBASE_<NAME>_CLIENT_ID` / `_CLIENT_SECRET` of a provider in `MORE_PROVIDERS`: its name, and whether it is the
+/// secret.
+fn provider_var(k: &str) -> Option<(&'static str, bool)> {
+    let rest = k.strip_prefix("FORKBASE_")?;
+    let (name, secret) = match (rest.strip_suffix("_CLIENT_ID"), rest.strip_suffix("_CLIENT_SECRET")) {
+        (Some(n), _) => (n, false),
+        (_, Some(n)) => (n, true),
+        _ => return None,
+    };
+    MORE_PROVIDERS.iter().find(|p| p.eq_ignore_ascii_case(name)).map(|p| (*p, secret))
+}
+
 fn list(v: &str) -> Vec<String> {
     v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
@@ -676,6 +854,53 @@ const VARS: &[(&str, &[&str])] = &[
     ("auth.google.client_secret", &["FORKBASE_GOOGLE_CLIENT_SECRET"]),
     ("auth.github.client_id", &["FORKBASE_GITHUB_CLIENT_ID"]),
     ("auth.github.client_secret", &["FORKBASE_GITHUB_CLIENT_SECRET"]),
+    ("auth.apple.client_id", &["FORKBASE_APPLE_CLIENT_ID"]),
+    ("auth.apple.client_secret", &["FORKBASE_APPLE_CLIENT_SECRET"]),
+    ("auth.azure.client_id", &["FORKBASE_AZURE_CLIENT_ID"]),
+    ("auth.azure.client_secret", &["FORKBASE_AZURE_CLIENT_SECRET"]),
+    ("auth.gitlab.client_id", &["FORKBASE_GITLAB_CLIENT_ID"]),
+    ("auth.gitlab.client_secret", &["FORKBASE_GITLAB_CLIENT_SECRET"]),
+    ("auth.bitbucket.client_id", &["FORKBASE_BITBUCKET_CLIENT_ID"]),
+    ("auth.bitbucket.client_secret", &["FORKBASE_BITBUCKET_CLIENT_SECRET"]),
+    ("auth.discord.client_id", &["FORKBASE_DISCORD_CLIENT_ID"]),
+    ("auth.discord.client_secret", &["FORKBASE_DISCORD_CLIENT_SECRET"]),
+    ("auth.facebook.client_id", &["FORKBASE_FACEBOOK_CLIENT_ID"]),
+    ("auth.facebook.client_secret", &["FORKBASE_FACEBOOK_CLIENT_SECRET"]),
+    ("auth.twitter.client_id", &["FORKBASE_TWITTER_CLIENT_ID"]),
+    ("auth.twitter.client_secret", &["FORKBASE_TWITTER_CLIENT_SECRET"]),
+    ("auth.slack.client_id", &["FORKBASE_SLACK_CLIENT_ID"]),
+    ("auth.slack.client_secret", &["FORKBASE_SLACK_CLIENT_SECRET"]),
+    ("auth.spotify.client_id", &["FORKBASE_SPOTIFY_CLIENT_ID"]),
+    ("auth.spotify.client_secret", &["FORKBASE_SPOTIFY_CLIENT_SECRET"]),
+    ("auth.twitch.client_id", &["FORKBASE_TWITCH_CLIENT_ID"]),
+    ("auth.twitch.client_secret", &["FORKBASE_TWITCH_CLIENT_SECRET"]),
+    ("auth.linkedin.client_id", &["FORKBASE_LINKEDIN_CLIENT_ID"]),
+    ("auth.linkedin.client_secret", &["FORKBASE_LINKEDIN_CLIENT_SECRET"]),
+    ("auth.notion.client_id", &["FORKBASE_NOTION_CLIENT_ID"]),
+    ("auth.notion.client_secret", &["FORKBASE_NOTION_CLIENT_SECRET"]),
+    ("auth.zoom.client_id", &["FORKBASE_ZOOM_CLIENT_ID"]),
+    ("auth.zoom.client_secret", &["FORKBASE_ZOOM_CLIENT_SECRET"]),
+    ("auth.keycloak.client_id", &["FORKBASE_KEYCLOAK_CLIENT_ID"]),
+    ("auth.keycloak.client_secret", &["FORKBASE_KEYCLOAK_CLIENT_SECRET"]),
+    ("auth.workos.client_id", &["FORKBASE_WORKOS_CLIENT_ID"]),
+    ("auth.workos.client_secret", &["FORKBASE_WORKOS_CLIENT_SECRET"]),
+    ("auth.figma.client_id", &["FORKBASE_FIGMA_CLIENT_ID"]),
+    ("auth.figma.client_secret", &["FORKBASE_FIGMA_CLIENT_SECRET"]),
+    ("auth.kakao.client_id", &["FORKBASE_KAKAO_CLIENT_ID"]),
+    ("auth.kakao.client_secret", &["FORKBASE_KAKAO_CLIENT_SECRET"]),
+    ("auth.apple.private_key", &["FORKBASE_APPLE_PRIVATE_KEY"]),
+    ("auth.phone.enabled", &["FORKBASE_PHONE"]),
+    ("auth.phone.provider", &["FORKBASE_SMS_PROVIDER"]),
+    ("auth.phone.twilio_account_sid", &["FORKBASE_TWILIO_ACCOUNT_SID"]),
+    ("auth.phone.twilio_auth_token", &["FORKBASE_TWILIO_AUTH_TOKEN"]),
+    ("auth.phone.twilio_message_service_sid", &["FORKBASE_TWILIO_MESSAGE_SERVICE_SID"]),
+    ("auth.phone.twilio_verify_service_sid", &["FORKBASE_TWILIO_VERIFY_SERVICE_SID"]),
+    ("auth.phone.messagebird_access_key", &["FORKBASE_MESSAGEBIRD_ACCESS_KEY"]),
+    ("auth.phone.messagebird_originator", &["FORKBASE_MESSAGEBIRD_ORIGINATOR"]),
+    ("auth.phone.vonage_api_key", &["FORKBASE_VONAGE_API_KEY"]),
+    ("auth.phone.vonage_api_secret", &["FORKBASE_VONAGE_API_SECRET"]),
+    ("auth.phone.vonage_from", &["FORKBASE_VONAGE_FROM"]),
+    ("auth.phone.test_otp", &["FORKBASE_SMS_TEST_OTP"]),
     ("rest.schemas", &["FORKBASE_REST_SCHEMAS"]),
     ("rest.max_rows", &["FORKBASE_MAX_ROWS"]),
     ("realtime.tables", &["FORKBASE_REALTIME_TABLES"]),
@@ -715,6 +940,27 @@ const SECRETS: &[&str] = &[
     "auth.email.smtp_password",
     "auth.google.client_secret",
     "auth.github.client_secret",
+    "auth.apple.client_secret",
+    "auth.azure.client_secret",
+    "auth.gitlab.client_secret",
+    "auth.bitbucket.client_secret",
+    "auth.discord.client_secret",
+    "auth.facebook.client_secret",
+    "auth.twitter.client_secret",
+    "auth.slack.client_secret",
+    "auth.spotify.client_secret",
+    "auth.twitch.client_secret",
+    "auth.linkedin.client_secret",
+    "auth.notion.client_secret",
+    "auth.zoom.client_secret",
+    "auth.keycloak.client_secret",
+    "auth.workos.client_secret",
+    "auth.figma.client_secret",
+    "auth.kakao.client_secret",
+    "auth.apple.private_key",
+    "auth.phone.twilio_auth_token",
+    "auth.phone.messagebird_access_key",
+    "auth.phone.vonage_api_secret",
     "storage.s3_secret_access_key",
     "agents.slack_webhook_url",
     "observe.otlp_headers",
@@ -851,6 +1097,30 @@ impl Config {
                 "FORKBASE_GOOGLE_CLIENT_SECRET" => f.auth.google.client_secret = Secret(v),
                 "FORKBASE_GITHUB_CLIENT_ID" => f.auth.github.client_id = v,
                 "FORKBASE_GITHUB_CLIENT_SECRET" => f.auth.github.client_secret = Secret(v),
+                "FORKBASE_APPLE_PRIVATE_KEY" => f.auth.apple.private_key = Secret(v),
+                "FORKBASE_PHONE" => f.auth.phone.enabled = flag(&k, &v)?,
+                "FORKBASE_SMS_PROVIDER" => f.auth.phone.provider = v.trim().to_ascii_lowercase(),
+                "FORKBASE_TWILIO_ACCOUNT_SID" => f.auth.phone.twilio_account_sid = v,
+                "FORKBASE_TWILIO_AUTH_TOKEN" => f.auth.phone.twilio_auth_token = Secret(v),
+                "FORKBASE_TWILIO_MESSAGE_SERVICE_SID" => f.auth.phone.twilio_message_service_sid = v,
+                "FORKBASE_TWILIO_VERIFY_SERVICE_SID" => f.auth.phone.twilio_verify_service_sid = v,
+                "FORKBASE_MESSAGEBIRD_ACCESS_KEY" => f.auth.phone.messagebird_access_key = Secret(v),
+                "FORKBASE_MESSAGEBIRD_ORIGINATOR" => f.auth.phone.messagebird_originator = v,
+                "FORKBASE_VONAGE_API_KEY" => f.auth.phone.vonage_api_key = v,
+                "FORKBASE_VONAGE_API_SECRET" => f.auth.phone.vonage_api_secret = Secret(v),
+                "FORKBASE_VONAGE_FROM" => f.auth.phone.vonage_from = v,
+                "FORKBASE_SMS_TEST_OTP" => f.auth.phone.test_otp = v,
+                _ if provider_var(&k).is_some() => {
+                    if let Some((name, secret)) = provider_var(&k)
+                        && let Some(p) = f.auth.provider_mut(name)
+                    {
+                        if secret {
+                            p.client_secret = Secret(v);
+                        } else {
+                            p.client_id = v;
+                        }
+                    }
+                }
                 "FORKBASE_REST_SCHEMAS" => f.rest.schemas = list(&v),
                 "FORKBASE_MAX_ROWS" => {
                     f.rest.max_rows =
@@ -1108,6 +1378,26 @@ impl Config {
         for (name, v) in [("auth.session_ttl_s", a.session_ttl_s), ("auth.inactivity_ttl_s", a.inactivity_ttl_s)] {
             if v > MAX_SESSION_TTL_S {
                 return Err(ConfigError::Invalid(format!("{name} must be at most {MAX_SESSION_TTL_S} seconds (0: never)")));
+            }
+        }
+        if !SMS_PROVIDERS.contains(&a.phone.provider.as_str()) {
+            return Err(ConfigError::Invalid(format!("auth.phone.provider {:?}: use {}", a.phone.provider, SMS_PROVIDERS.join(", "))));
+        }
+        if a.phone.otp_ttl_s < 30 || a.phone.otp_ttl_s > 86_400 {
+            return Err(ConfigError::Invalid("auth.phone.otp_ttl_s must be between 30 and 86400 seconds".into()));
+        }
+        if a.phone.max_frequency_s > 3600 {
+            return Err(ConfigError::Invalid("auth.phone.max_frequency_s must be at most 3600 seconds".into()));
+        }
+        if let Some(u) = &a.phone.api_url {
+            web("auth.phone.api_url", u)?;
+        }
+        for name in ["google", "github"].iter().chain(MORE_PROVIDERS) {
+            let p = a.provider(name).expect("a provider");
+            for (k, u) in [("auth_url", &p.auth_url), ("token_url", &p.token_url), ("api_url", &p.api_url), ("url", &p.url), ("jwks_url", &p.jwks_url)] {
+                if let Some(u) = u {
+                    web(&format!("auth.{name}.{k}"), u)?;
+                }
             }
         }
         match a.email.mode {

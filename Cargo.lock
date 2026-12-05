@@ -718,14 +718,17 @@ dependencies = [
  "fb-core",
  "fb-db",
  "lettre",
+ "quick-xml",
  "rand 0.9.5",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
  "tracing",
  "url",
+ "x509-cert",
 ]
 
 [[package]]
@@ -925,6 +928,7 @@ dependencies = [
  "hex",
  "libc",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

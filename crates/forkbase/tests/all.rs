@@ -6,6 +6,7 @@ mod common;
 mod actas;
 mod agents;
 mod auth;
+mod auth_sso;
 mod builder;
 mod chat;
 mod claims;

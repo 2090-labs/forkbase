@@ -87,6 +87,46 @@ them in a terminal instead, and the installer asks during setup.
 
 A provider is on when it has both an id and a secret.
 
+### `[auth.<provider>]`: Apple, Azure, GitLab and the rest
+
+`apple`, `azure`, `gitlab`, `bitbucket`, `discord`, `facebook`, `twitter`, `slack`, `spotify`, `twitch`, `linkedin`,
+`notion`, `zoom`, `keycloak`, `workos`, `figma`, `kakao`.
+
+| Key | Variable | |
+|---|---|---|
+| `client_id` | `FORKBASE_<PROVIDER>_CLIENT_ID` | |
+| `client_secret` | `FORKBASE_<PROVIDER>_CLIENT_SECRET` | |
+| `url` | | the provider's own address: Azure's tenant, a self-hosted GitLab, a Keycloak realm |
+| `scopes` | | scopes asked for instead of the provider's default (space separated) |
+| `team_id`, `key_id` | | Apple: the team and the key the client secret is made from |
+| `private_key` | `FORKBASE_APPLE_PRIVATE_KEY` | Apple: the `.p8` file's text |
+| `auth_url`, `token_url`, `api_url`, `jwks_url` | | override the provider's endpoints (tests, compatible providers) |
+
+On when it has an id and a secret (Apple: or a team id, key id and private key).
+
+### `[auth.phone]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `enabled` | `FORKBASE_PHONE` | `false` | phone sign-in: texted codes, and phone + password |
+| `provider` | `FORKBASE_SMS_PROVIDER` | `log` | `twilio`, `twilio_verify`, `messagebird`, `vonage`, or `log` (the server's log: development only) |
+| `twilio_account_sid` | `FORKBASE_TWILIO_ACCOUNT_SID` | | |
+| `twilio_auth_token` | `FORKBASE_TWILIO_AUTH_TOKEN` | | |
+| `twilio_message_service_sid` | `FORKBASE_TWILIO_MESSAGE_SERVICE_SID` | | a Messaging Service SID (`MG...`) or the sending number |
+| `twilio_verify_service_sid` | `FORKBASE_TWILIO_VERIFY_SERVICE_SID` | | for `twilio_verify` |
+| `messagebird_access_key` | `FORKBASE_MESSAGEBIRD_ACCESS_KEY` | | |
+| `messagebird_originator` | `FORKBASE_MESSAGEBIRD_ORIGINATOR` | | |
+| `vonage_api_key` | `FORKBASE_VONAGE_API_KEY` | | |
+| `vonage_api_secret` | `FORKBASE_VONAGE_API_SECRET` | | |
+| `vonage_from` | `FORKBASE_VONAGE_FROM` | | |
+| `template` | | `Your code is {{ .Code }}` | the text |
+| `otp_ttl_s` | | `300` | how long a code lasts, 30 to 86400 |
+| `max_frequency_s` | | `60` | the least time between two codes to a number, up to 3600 |
+| `test_otp` | `FORKBASE_SMS_TEST_OTP` | | `number=code` pairs (commas): these numbers get that code, never texted |
+| `api_url` | | | the provider's API address, for a stand-in in tests |
+
+SSO providers are not configuration: add them in the dashboard (**Auth, SSO**) or at `/auth/v1/admin/sso/providers`.
+
 ## `[rest]`
 
 | Key | Variable | Default | |

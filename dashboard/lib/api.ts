@@ -367,8 +367,26 @@ export type Setting = { set: boolean; value?: any; file?: any; secret?: boolean;
 export type AuthSettings = {
   settings: Record<string, Setting>;
   external_url: string;
-  callbacks: { google: string; github: string };
+  callbacks: Record<string, string>;
+  providers_on: Record<string, boolean>;
   email_on: boolean;
   google_on: boolean;
   github_on: boolean;
+  phone_on: boolean;
+  /** What texting still needs, or null when it can send. */
+  sms_ready: string | null;
+  saml: { entity_id: string; acs_url: string; metadata_url: string };
+  oidc_redirect_uri: string;
+};
+export type SsoDomain = { id: string; domain: string; created_at: string; updated_at: string };
+export type SsoProvider = {
+  id: string;
+  type: "saml" | "oidc";
+  resource_id: string | null;
+  disabled: boolean;
+  domains: SsoDomain[];
+  created_at: string;
+  updated_at: string;
+  saml?: { entity_id: string; metadata_url: string | null; metadata_xml: string; attribute_mapping: { keys?: Record<string, any> }; name_id_format: string | null };
+  oidc?: { issuer: string; client_id: string; scopes: string | null; has_client_secret: boolean; email_domain_verified: boolean };
 };

@@ -20,6 +20,8 @@ export function AuthMenu() {
         <MenuLink href="/auth/settings/" on={tab === "methods"}>Sign-in methods</MenuLink>
         <MenuLink href="/auth/settings/?tab=urls" on={tab === "urls"}>URLs</MenuLink>
         <MenuLink href="/auth/settings/?tab=providers" on={tab === "providers"}><span className="branded"><Logo brand="google" size={14} /><Logo brand="github" size={14} /><span>Third-party</span></span></MenuLink>
+        <MenuLink href="/auth/settings/?tab=phone" on={tab === "phone"}>Phone</MenuLink>
+        <MenuLink href="/auth/sso/">Single sign-on</MenuLink>
         <MenuLink href="/auth/settings/?tab=email" on={tab === "email"}>Email</MenuLink>
         <MenuLink href="/auth/settings/?tab=templates" on={tab === "templates"}>Email templates</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={false}>Signing keys</MenuLink>

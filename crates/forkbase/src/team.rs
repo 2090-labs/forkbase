@@ -181,6 +181,7 @@ fn audited(path: &str) -> bool {
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
         || path.starts_with("/agents/v1/approvals/")
         || path.starts_with("/auth/v1/admin/settings")
+        || path.starts_with("/auth/v1/admin/sso/")
         || matches!(action_on(path, "/agents/v1/runs/").as_deref(), Some("approve" | "reject" | "undo" | "discard"))
         || path.starts_with("/gateway/v1/")
         || path.starts_with("/evals/v1/suites/")

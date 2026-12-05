@@ -33,6 +33,19 @@
   JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
   settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
   `session_expired`.
+- Single sign-on: a company's identity provider signs its people in, by SAML 2.0 or OpenID Connect.
+  `POST /auth/v1/sso` (supabase-js `signInWithSSO`, by domain or provider id) answers the provider's sign-in page;
+  the person comes back to the app with a one-time code like every other sign-in. SAML responses are checked against
+  the provider's certificate (XML signatures, made without C libraries), its audience, recipient, request and times,
+  and each assertion is taken once; OIDC uses PKCE, a nonce and the issuer's keys. Providers and their email domains
+  are kept at `/auth/v1/admin/sso/providers`, as in Supabase, or on the dashboard's **Auth, SSO** page.
+- Phone sign-in: six-digit codes by text message (`POST /auth/v1/otp {phone}`, `POST /auth/v1/verify {type: "sms"}`),
+  phone and password sign-up and sign-in, and changing a number, as in Supabase. Texts go through Twilio, Twilio
+  Verify, MessageBird or Vonage, set in `[auth.phone]` or on the dashboard with the secrets sealed; test numbers get a
+  fixed code, and a number gets at most one code a minute and five an hour.
+- Seventeen more social sign-in providers: Apple, Azure, GitLab, Bitbucket, Discord, Facebook, Twitter (X), Slack,
+  Spotify, Twitch, LinkedIn, Notion, Zoom, Keycloak, WorkOS, Figma and Kakao, each set up in `[auth.<provider>]` or
+  on the dashboard. Apple's client secret is made from its `.p8` key for each sign-in.
 
 ## 0.5.0 (2026-12-05)
 

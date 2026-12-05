@@ -8,7 +8,7 @@ use crate::store::{self, Event, NewOnce, NewUser, Refresh, User};
 use crate::{Auth, Caller, PREFIX, Role};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use axum::extract::{Form, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -36,7 +36,7 @@ pub fn router(auth: Auth) -> Router {
         .route(&format!("{PREFIX}/reset"), post(reset))
         .route(&format!("{PREFIX}/resend"), post(resend))
         .route(&format!("{PREFIX}/otp"), post(otp))
-        .route(&format!("{PREFIX}/verify"), get(verify_page).post(verify_link))
+        .route(&format!("{PREFIX}/verify"), get(verify_page).post(verify_post))
         .route(&format!("{PREFIX}/.well-known/jwks.json"), get(jwks))
         .with_state(auth)
 }
@@ -143,7 +143,7 @@ async fn key(auth: &Auth, h: &HeaderMap) -> Res<Caller> {
 }
 
 /// Refuses when the email or the address has failed too often lately.
-async fn throttle(auth: &Auth, keys: &[String], e: &str, h: &HeaderMap) -> Res<()> {
+pub(crate) async fn throttle(auth: &Auth, keys: &[String], e: &str, h: &HeaderMap) -> Res<()> {
     if store::failures(auth.db(), keys).await? >= store::MAX_FAILURES {
         event(auth, "locked", None, Some(e), Some(h), json!({})).await;
         return Err(Fail::new(
@@ -157,7 +157,7 @@ async fn throttle(auth: &Auth, keys: &[String], e: &str, h: &HeaderMap) -> Res<(
 
 /// By address, and by the caller's IP when a proxy says it (without one, every caller would share one key and
 /// ten failures anywhere would lock everyone out).
-fn throttle_keys(e: &str, h: &HeaderMap) -> Vec<String> {
+pub(crate) fn throttle_keys(e: &str, h: &HeaderMap) -> Vec<String> {
     let mut keys = vec![format!("email:{e}")];
     if let Some(ip) = ip(h) {
         keys.push(format!("ip:{ip}"));
@@ -171,7 +171,8 @@ fn throttle_keys(e: &str, h: &HeaderMap) -> Vec<String> {
 pub async fn open_session(auth: &Auth, user: &User, method: &str, h: &HeaderMap) -> Res<Value> {
     let (ip, ua) = (ip(h), user_agent(h));
     let sid = store::open_session(auth.db(), &user.id, method, ip.as_deref(), ua.as_deref()).await?;
-    event(auth, "signin", Some(&user.id), Some(&user.email), Some(h), json!({"method": method})).await;
+    let email = (!user.email.is_empty()).then_some(user.email.as_str());
+    event(auth, "signin", Some(&user.id), email, Some(h), json!({"method": method})).await;
     let ends = store::Lifetimes::of(&auth.cfg()).ends(now());
     issue(auth, user, &sid, ends).await
 }
@@ -189,6 +190,7 @@ pub async fn issue(auth: &Auth, user: &User, sid: &str, ends: Option<i64>) -> Re
             "sub": user.id,
             "email": user.email,
             "email_verified": user.email_verified.is_some(),
+            "phone": user.phone.clone().unwrap_or_default(),
             "role": "authenticated",
             "session_id": sid,
             "app_metadata": user.app_metadata,
@@ -349,13 +351,17 @@ pub async fn send_reset(auth: &Auth, user: &User, back: &str, invite: bool) -> R
 async fn settings(State(auth): State<Auth>, h: HeaderMap) -> Res<Json<Value>> {
     key(&auth, &h).await?;
     let c = auth.cfg();
-    let mut providers = vec![];
-    if c.google.on() {
-        providers.push("google");
+    let providers: Vec<&str> = crate::providers::ids().filter(|p| crate::social::on(&c, p)).collect();
+    let sso = crate::sso::any(&auth).await?;
+    // Supabase's shape too: which ways in are on
+    let mut external = serde_json::Map::new();
+    external.insert("email".into(), json!(c.passwords || (c.magic_links && auth.mailer().on())));
+    external.insert("phone".into(), json!(c.phone.enabled));
+    external.insert("saml".into(), json!(sso));
+    for p in crate::providers::ids() {
+        external.insert(p.into(), json!(crate::social::on(&c, p)));
     }
-    if c.github.on() {
-        providers.push("github");
-    }
+    let sms_provider = if c.phone.enabled { c.phone.provider.as_str() } else { "" };
     Ok(Json(json!({
         "passwords": c.passwords,
         "magic_links": c.magic_links && auth.mailer().on(),
@@ -363,12 +369,21 @@ async fn settings(State(auth): State<Auth>, h: HeaderMap) -> Res<Json<Value>> {
         "require_verified": c.require_verified,
         "providers": providers,
         "email": auth.mailer().on(),
+        "phone": c.phone.enabled,
+        "sso": sso,
+        "external": external,
+        "disable_signup": !c.signups,
+        "mailer_autoconfirm": !c.require_verified,
+        "phone_autoconfirm": !c.require_verified,
+        "sms_provider": sms_provider,
     })))
 }
 
 #[derive(Deserialize)]
 struct SignUp {
-    email: String,
+    email: Option<String>,
+    /// a phone number instead of the email (a code is texted to confirm it)
+    phone: Option<String>,
     password: String,
     name: Option<String>,
     /// the user's own metadata (`user_metadata`)
@@ -377,7 +392,7 @@ struct SignUp {
 }
 
 /// `POST /signup {email, password, name?, data?, redirect_to?}`: a new user, signed in (unless verification is
-/// required), and an email to verify the address.
+/// required), and an email to verify the address. With `phone` instead of `email`: a code texted to confirm it.
 async fn signup(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<SignUp>) -> Res<(StatusCode, Json<Value>)> {
     key(&auth, &h).await?;
     let c = auth.cfg();
@@ -387,7 +402,14 @@ async fn signup(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<SignUp>) -
     if !c.passwords {
         return Err(Fail::forbidden("this app does not use passwords: sign in with an emailed link or code"));
     }
-    let e = email(&b.email)?;
+    let given_email = b.email.as_deref().map(str::trim).filter(|x| !x.is_empty());
+    if let (None, Some(ph)) = (given_email, b.phone.as_deref()) {
+        let nm = name(b.name.as_deref())?;
+        let data = metadata(b.data)?;
+        let (s, v) = crate::phone::signup(&auth, &h, ph, b.password, nm, data).await?;
+        return Ok((s, Json(v)));
+    }
+    let e = email(given_email.ok_or_else(|| Fail::bad("send an email (or a phone) and a password"))?)?;
     password(&b.password)?;
     let nm = name(b.name.as_deref())?;
     let data = metadata(b.data)?;
@@ -398,7 +420,16 @@ async fn signup(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<SignUp>) -
     let hash = hash_password(b.password).await?;
     let made = store::create_user(
         auth.db(),
-        NewUser { email: &e, password_hash: Some(hash), name: nm, verified: false, app_metadata: json!({"provider": "email"}), user_metadata: data },
+        NewUser {
+            email: &e,
+            password_hash: Some(hash),
+            name: nm,
+            verified: false,
+            app_metadata: json!({"provider": "email"}),
+            user_metadata: data,
+            phone: None,
+            phone_verified: false,
+        },
     )
     .await?;
     let Some(user) = made else {
@@ -427,6 +458,7 @@ async fn signup(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<SignUp>) -
 struct Grant {
     grant_type: Option<String>,
     email: Option<String>,
+    phone: Option<String>,
     password: Option<String>,
     refresh_token: Option<String>,
     code: Option<String>,
@@ -448,6 +480,40 @@ async fn token(State(auth): State<Auth>, h: HeaderMap, Query(q): Query<GrantQuer
     let c = auth.cfg();
     let gt = q.grant_type.or(g.grant_type.clone()).unwrap_or_default();
     match gt.as_str() {
+        "password" if g.email.as_deref().is_none_or(|e| e.trim().is_empty()) && g.phone.is_some() => {
+            if !c.passwords {
+                return Err(Fail::forbidden("this app does not use passwords"));
+            }
+            crate::phone::on(&auth)?;
+            let ph = crate::phone::number(g.phone.as_deref().unwrap_or(""))?;
+            let p = g.password.unwrap_or_default();
+            let keys = throttle_keys(&format!("phone:{ph}"), &h);
+            throttle(&auth, &keys, &ph, &h).await?;
+            let wrong = || Fail::new(StatusCode::BAD_REQUEST, "invalid_credentials", "the phone or the password is wrong");
+            let user = store::user_by_phone(auth.db(), &ph).await?;
+            let Some((user, hash)) = user.and_then(|u| u.password_hash.clone().map(|h| (u, h))) else {
+                check_password(p, dummy_hash().await?).await?;
+                store::failed(auth.db(), &keys).await?;
+                event(&auth, "signin_failed", None, None, Some(&h), json!({"why": "no password", "phone": ph})).await;
+                return Err(wrong());
+            };
+            if !check_password(p, hash).await? {
+                store::failed(auth.db(), &keys).await?;
+                event(&auth, "signin_failed", Some(&user.id), None, Some(&h), json!({"why": "wrong password"})).await;
+                return Err(wrong());
+            }
+            if user.disabled {
+                return Err(Fail::forbidden("this account is disabled"));
+            }
+            if c.require_verified && user.phone_verified.is_none() {
+                return Err(Fail::new(
+                    StatusCode::FORBIDDEN,
+                    "phone_not_confirmed",
+                    "confirm your phone first: enter the code we texted (POST /auth/v1/resend sends another)",
+                ));
+            }
+            Ok(Json(open_session(&auth, &user, "phone_password", &h).await?))
+        }
         "password" => {
             if !c.passwords {
                 return Err(Fail::forbidden("this app does not use passwords"));
@@ -542,9 +608,8 @@ async fn token(State(auth): State<Auth>, h: HeaderMap, Query(q): Query<GrantQuer
             // the way this sign-in began must still be on
             let still_on = match method.as_str() {
                 "magic_link" => c.magic_links,
-                "google" => c.google.on(),
-                "github" => c.github.on(),
-                _ => false,
+                m if m.starts_with("sso:") => crate::sso::enabled(&auth, &m[4..]).await?,
+                m => crate::social::on(&c, m),
             };
             if !still_on {
                 return Err(Fail::forbidden("that way of signing in is off for this app"));
@@ -574,6 +639,8 @@ pub async fn magic_user(auth: &Auth, once: &store::Once, h: &HeaderMap) -> Res<U
                     verified: true,
                     app_metadata: json!({"provider": "email"}),
                     user_metadata: json!({}),
+                    phone: None,
+                    phone_verified: false,
                 },
             )
             .await?;
@@ -659,6 +726,9 @@ async fn user(State(auth): State<Auth>, h: HeaderMap) -> Res<Json<Value>> {
 
 #[derive(Deserialize)]
 struct UserUpdate {
+    /// a new phone number: a code is texted to it, and it becomes the account's with `POST /verify {type:
+    /// "phone_change"}`
+    phone: Option<String>,
     password: Option<String>,
     name: Option<String>,
     data: Option<Value>,
@@ -669,6 +739,11 @@ struct UserUpdate {
 async fn update_user(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<UserUpdate>) -> Res<Json<Value>> {
     let (user, c) = signed_in(&auth, &h).await?;
     let t = now();
+    // first: a number that can't be texted changes nothing else
+    let new_phone = match b.phone.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => crate::phone::change(&auth, &h, &user, p).await?,
+        None => None,
+    };
     if let Some(p) = b.password {
         if !auth.cfg().passwords {
             return Err(Fail::forbidden("this app does not use passwords"));
@@ -705,7 +780,11 @@ async fn update_user(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<UserU
         conn.execute("update auth.users set user_metadata = $2, updated = $3 where id = $1", &[&user.id, &text, &t]).await?;
     }
     let user = store::user_by_id(auth.db(), &user.id).await?.ok_or_else(|| Fail::unauthorized("this account no longer exists"))?;
-    Ok(Json(user.json()))
+    let mut out = user.json();
+    if let Some(p) = new_phone {
+        out["new_phone"] = json!(p);
+    }
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -779,13 +858,28 @@ async fn reset(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<ResetBody>)
     Ok(Json(open_session(&auth, &user, "reset", &h).await?))
 }
 
+#[derive(Deserialize)]
+struct Resend {
+    email: Option<String>,
+    phone: Option<String>,
+    /// `signup` (an email), `sms` or `phone_change` (a phone)
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    redirect_to: Option<String>,
+}
+
 /// `POST /resend {email, redirect_to?}`: another verification email, if the address has an unverified account.
-async fn resend(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<EmailOnly>) -> Res<(StatusCode, Json<Value>)> {
+/// `{type: "sms" | "phone_change", phone}`: another code to the number.
+async fn resend(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<Resend>) -> Res<(StatusCode, Json<Value>)> {
     key(&auth, &h).await?;
+    if let (None, Some(ph)) = (b.email.as_deref().filter(|e| !e.trim().is_empty()), b.phone.as_deref()) {
+        let v = crate::phone::resend(&auth, &h, b.kind.as_deref().unwrap_or("sms"), ph).await?;
+        return Ok((StatusCode::OK, Json(v)));
+    }
     if !auth.mailer().on() {
         return Err(email_off());
     }
-    let e = email(&b.email)?;
+    let e = email(b.email.as_deref().unwrap_or(""))?;
     let back = redirect_for(&auth, b.redirect_to.as_deref())?;
     tokio::spawn(async move {
         let Ok(Some(user)) = store::user_by_email(auth.db(), &e).await else { return };
@@ -801,9 +895,17 @@ async fn resend(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<EmailOnly>
 
 #[derive(Deserialize)]
 struct Otp {
-    email: String,
+    email: Option<String>,
+    /// a phone number: a code by text message
+    phone: Option<String>,
     redirect_to: Option<String>,
     code_challenge: Option<String>,
+    /// (a phone) false: only numbers with an account get a code
+    create_user: Option<bool>,
+    /// (a phone) the new account's `user_metadata`
+    data: Option<Value>,
+    /// (a phone) `sms` or `whatsapp`
+    channel: Option<String>,
 }
 
 /// `POST /otp {email, code_challenge, redirect_to?}`: emails a sign-in link and a six-digit code
@@ -812,13 +914,18 @@ struct Otp {
 /// are open.
 async fn otp(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<Otp>) -> Res<(StatusCode, Json<Value>)> {
     key(&auth, &h).await?;
+    if let (None, Some(ph)) = (b.email.as_deref().filter(|e| !e.trim().is_empty()), b.phone.as_deref()) {
+        let data = metadata(b.data)?;
+        let v = crate::phone::otp(&auth, &h, ph, b.create_user.unwrap_or(true), data, b.channel.as_deref().unwrap_or("sms")).await?;
+        return Ok((StatusCode::OK, Json(v)));
+    }
     if !auth.cfg().magic_links {
         return Err(Fail::forbidden("this app does not use emailed sign-in links (auth.magic_links)"));
     }
     if !auth.mailer().on() {
         return Err(email_off());
     }
-    let e = email(&b.email)?;
+    let e = email(b.email.as_deref().unwrap_or(""))?;
     let ch = challenge(b.code_challenge.as_deref())?;
     let back = redirect_for(&auth, b.redirect_to.as_deref())?;
     tokio::spawn(async move {
@@ -893,9 +1000,66 @@ async fn verify_page(State(auth): State<Auth>, Query(q): Query<LinkQuery>) -> Re
     r
 }
 
+#[derive(Deserialize)]
+struct VerifyOtp {
+    #[serde(rename = "type")]
+    kind: String,
+    phone: Option<String>,
+    email: Option<String>,
+    token: String,
+}
+
+/// `POST /verify`: the emailed link's page button (a form), or a code (JSON, supabase-js `verifyOtp`): `{type: "sms"
+/// | "phone_change", phone, token}`, `{type: "email" | "magiclink", email, token}`; answers a session.
+async fn verify_post(State(auth): State<Auth>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    let json_body = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    if !json_body {
+        let q: LinkQuery = match serde_urlencoded_token(&body) {
+            Some(q) => q,
+            None => return page("This link doesn't work", "It has expired or was used already. Ask the app for a new one."),
+        };
+        return verify_link(auth, h, q).await;
+    }
+    match verify_code(&auth, &h, &body).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The `token` of a form body.
+fn serde_urlencoded_token(body: &[u8]) -> Option<LinkQuery> {
+    url::form_urlencoded::parse(body).find(|(k, _)| k == "token").map(|(_, v)| LinkQuery { token: v.into_owned() })
+}
+
+async fn verify_code(auth: &Auth, h: &HeaderMap, body: &[u8]) -> Res<Value> {
+    key(auth, h).await?;
+    let b: VerifyOtp = serde_json::from_slice(body).map_err(|e| Fail::bad(format!("the body: {e}")))?;
+    if let Some(ph) = b.phone.as_deref().filter(|p| !p.trim().is_empty()) {
+        return crate::phone::verify(auth, h, &b.kind, ph, &b.token).await;
+    }
+    match b.kind.as_str() {
+        "email" | "magiclink" => {
+            if !auth.cfg().magic_links {
+                return Err(Fail::forbidden("this app does not use emailed codes"));
+            }
+            let e = email(b.email.as_deref().unwrap_or(""))?;
+            let keys = throttle_keys(&e, h);
+            throttle(auth, &keys, &e, h).await?;
+            let Some(once) = store::take_code(auth.db(), &e, &b.token).await? else {
+                store::failed(auth.db(), &keys).await?;
+                event(auth, "signin_failed", None, Some(&e), Some(h), json!({"why": "wrong code"})).await;
+                return Err(Fail::new(StatusCode::FORBIDDEN, "otp_expired", "token has expired or is invalid: ask for a new code"));
+            };
+            let user = magic_user(auth, &once, h).await?;
+            open_session(auth, &user, "email_code", h).await
+        }
+        _ => Err(Fail::bad("type is sms or phone_change (with phone), or email (with email); emailed links verify by their page")),
+    }
+}
+
 /// `POST /verify` `token=` (the page's button): a verification link marks the address verified, then goes on to the
 /// app's page (`?verified=true`); a sign-in link goes on with a one-time `?code=` the page trades for tokens.
-async fn verify_link(State(auth): State<Auth>, h: HeaderMap, Form(q): Form<LinkQuery>) -> Response {
+async fn verify_link(auth: Auth, h: HeaderMap, q: LinkQuery) -> Response {
     match verify_inner(&auth, &h, &q.token).await {
         Ok((Some(to), params)) => {
             let ps: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
