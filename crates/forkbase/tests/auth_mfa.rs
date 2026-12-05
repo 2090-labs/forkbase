@@ -1,5 +1,6 @@
 //! Auth's Supabase extras end to end, the same flow in both database modes: anonymous sign-ins and making them
-//! permanent, MFA with an authenticator app (enroll, challenge, verify to aal2, replay, limits, unenroll, admin),
+//! permanent, MFA with an authenticator app (enroll, challenge, verify to aal2, replay, limits, unenroll, admin, and
+//! supabase-js's own enroll when node is there),
 //! a captcha on sign-up, sign-in, links and recovery, and the three auth hooks. A small local server stands in for
 //! the captcha service and the hooks.
 
@@ -304,7 +305,7 @@ async fn mfa(t: &T, uid: &str) {
     let secret_b32 = f["totp"]["secret"].as_str().unwrap();
     assert_eq!(secret_b32.len(), 32);
     assert!(f["totp"]["uri"].as_str().unwrap().starts_with("otpauth://totp/Acme:anna%40example.com?secret="), "{}", f["totp"]["uri"]);
-    assert!(f["totp"]["qr_code"].as_str().unwrap().starts_with("<svg"), "the SVG, as GoTrue answers it");
+    assert!(f["totp"]["qr_code"].as_str().unwrap().starts_with("<svg"), "the raw SVG, as GoTrue answers it: the client adds the data URL prefix");
     let secret = base32_decode(secret_b32);
     let (s, b) = t.me(M::POST, "/factors", &tok, Some(json!({"friendly_name": "Phone"}))).await;
     assert_eq!((s, b["error"].as_str()), (422, Some("mfa_factor_name_conflict")));
@@ -392,6 +393,70 @@ async fn mfa(t: &T, uid: &str) {
     let (s, b) = t.me(M::POST, "/factors", &aal1, Some(json!({"factor_type": "totp"}))).await;
     assert_eq!((s, b["error"].as_str()), (422, Some("mfa_totp_enroll_not_enabled")));
     t.settings(json!({"mfa.totp": null})).await;
+}
+
+/// supabase-js, pinned, installed once per machine under the temp folder (each test runs in its own process, so a
+/// fresh install goes to a folder of its own and is renamed into place). None, after saying why, without node or npm.
+async fn supabase_js() -> Option<PathBuf> {
+    const PKG: &str = include_str!("fixtures/supabase-js/package.json");
+    let ok = |c: &str| std::process::Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !ok("node") || !ok("npm") {
+        skip("node or npm is not installed: supabase-js's enroll isn't checked");
+        return None;
+    }
+    let dir = std::env::temp_dir().join("forkbase-e2e-supabase-js-2.86.0");
+    let installed = |d: &Path| d.join("node_modules/@supabase/supabase-js/package.json").exists();
+    if !installed(&dir) {
+        let fresh = temp_dir("supabase-js");
+        std::fs::write(fresh.join("package.json"), PKG).unwrap();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            tokio::process::Command::new("npm").args(["install", "--no-audit", "--no-fund", "--loglevel=error"]).current_dir(&fresh).output(),
+        )
+        .await;
+        match out {
+            Ok(Ok(o)) if o.status.success() && installed(&fresh) => {
+                if std::fs::rename(&fresh, &dir).is_err() {
+                    let _ = std::fs::remove_dir_all(&fresh); // another test put it there first
+                }
+            }
+            other => {
+                let _ = std::fs::remove_dir_all(&fresh);
+                skip(&format!("npm couldn't install supabase-js: {other:?}"));
+                return None;
+            }
+        }
+    }
+    installed(&dir).then_some(dir)
+}
+
+/// supabase-js's `auth.mfa.enroll()` hands the app a QR code that is one SVG data URL, ready for `<img src>`: the
+/// server answers the raw SVG, as GoTrue does, and supabase-js adds the prefix.
+async fn supabase_js_enroll(t: &T) {
+    use reqwest::Method as M;
+    let (s, u) = t.admin(M::POST, "/admin/users", Some(json!({"email": "js@example.com", "password": "js pass 123", "email_confirm": true}))).await;
+    assert_eq!(s, 201, "{u}");
+    let Some(dir) = supabase_js().await else { return };
+    let script = dir.join(format!("{}.mjs", fb_core::id("enroll-")));
+    std::fs::write(&script, include_str!("fixtures/supabase-js/enroll.mjs")).unwrap();
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        tokio::process::Command::new("node").arg(&script).args([&t.base, &t.anon, "js@example.com", "js pass 123"]).current_dir(&dir).output(),
+    )
+    .await
+    .expect("supabase-js took over a minute")
+    .unwrap();
+    let _ = std::fs::remove_file(&script);
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "supabase-js enroll:\n{stdout}\n{stderr}");
+    let totp: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    let qr = totp["qr_code"].as_str().unwrap();
+    const PREFIX: &str = "data:image/svg+xml;utf-8,";
+    let svg = qr.strip_prefix(PREFIX).unwrap_or_else(|| panic!("a data URL: {qr}"));
+    assert!(!svg.contains("data:"), "prefixed once, as with GoTrue: {qr}");
+    assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>"), "the SVG itself after the prefix: {svg}");
+    assert!(!svg.contains('#') && !svg.contains('%'), "nothing that would cut or garble an unencoded data URL in <img src>");
+    assert!(totp["uri"].as_str().unwrap().starts_with("otpauth://totp/"), "{totp}");
 }
 
 async fn captcha(t: &T) {
@@ -525,6 +590,7 @@ async fn hooks(t: &T) {
 async fn flow(t: &T) {
     let uid = anonymous(t).await;
     mfa(t, &uid).await;
+    supabase_js_enroll(t).await;
     captcha(t).await;
     hooks(t).await;
 }

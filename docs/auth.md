@@ -274,14 +274,16 @@ their session from `aal1` to `aal2`, as `supabase.auth.mfa.*` expects:
 
 ```js
 const { data: f } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Phone' })
-// show f.totp.qr_code (supabase-js makes it an SVG data URI: <img src=...>) or f.totp.secret once
+// <img src={f.totp.qr_code}> (an SVG data URL from supabase-js), or show f.totp.secret once
 const { data: ch } = await supabase.auth.mfa.challenge({ factorId: f.id })
 await supabase.auth.mfa.verify({ factorId: f.id, challengeId: ch.id, code: '123456' })
 const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()   // currentLevel 'aal2'
 ```
 
-- `POST /factors` answers `{id, type: "totp", friendly_name, totp: {qr_code, secret, uri}}`; `qr_code` is the SVG
-  itself, as GoTrue answers it (supabase-js prefixes `data:image/svg+xml;utf-8,`). The secret is sealed
+- `POST /factors` answers `{id, type: "totp", friendly_name, totp: {qr_code, secret, uri}}`; `qr_code` is the raw
+  SVG (`<svg...>`), exactly as GoTrue answers it. The clients add the prefix: supabase-js, supabase-py and
+  supabase_flutter return `data:image/svg+xml;utf-8,<svg...>`, ready for `<img src>`; calling the HTTP API directly,
+  prepend it yourself (the SVG has no `#` or `%`, so it needs no encoding). The secret is sealed
   with the instance's key and never shown again. A person who has a verified factor adds another only from an
   `aal2` session. Up to `auth.mfa.max_factors` (10); friendly names are unique per person.
 - `POST /factors/{id}/verify` answers a new session (`access_token` with `aal: "aal2"` and `totp` first in `amr`,
