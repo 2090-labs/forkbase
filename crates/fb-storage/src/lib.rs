@@ -5,14 +5,23 @@
 //! so row-level security policies on `storage.objects` and `storage.buckets` decide who may upload, read, list,
 //! move and delete; with no policy, only the service key reaches them. A public bucket's files are read by anyone,
 //! and a signed URL (made by someone who may read the file) lets anyone read it until it expires.
+//!
+//! Also: resumable uploads (TUS 1.0, `tus`), byte ranges and conditional downloads (`objects`), image
+//! transformations (`render`), and an S3-compatible endpoint with its access keys (`s3`).
 
 mod buckets;
+mod dates;
 mod objects;
+mod parts;
+mod render;
+mod s3;
+mod tus;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use fb_auth::keys::Sealer;
 use fb_auth::{Auth, Caller, Role};
 use fb_core::{StorageBackend, StorageConfig};
 use fb_db::Db;
@@ -35,6 +44,10 @@ struct Inner {
     rest: Rest,
     store: Arc<dyn ObjectStore>,
     cfg: StorageConfig,
+    /// Seals S3 access keys' secrets.
+    sealer: Sealer,
+    /// Image transformations at once (each decodes a whole image in memory).
+    renders: tokio::sync::Semaphore,
 }
 
 /// An answer that isn't the file: `{"statusCode", "error", "message"}`, as Supabase Storage sends it.
@@ -51,13 +64,13 @@ impl StorageError {
     pub fn new(status: StatusCode, error: &'static str, message: impl Into<String>) -> StorageError {
         StorageError { status, error, message: message.into() }
     }
-    fn bad(message: impl Into<String>) -> StorageError {
+    pub(crate) fn bad(message: impl Into<String>) -> StorageError {
         StorageError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
     }
-    fn not_found(what: &str) -> StorageError {
+    pub(crate) fn not_found(what: &str) -> StorageError {
         StorageError::new(StatusCode::NOT_FOUND, "not_found", format!("{what} not found"))
     }
-    fn internal(e: impl std::fmt::Display) -> StorageError {
+    pub(crate) fn internal(e: impl std::fmt::Display) -> StorageError {
         tracing::error!("storage: {e}");
         StorageError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "something went wrong on the server: try again")
     }
@@ -94,7 +107,8 @@ impl IntoResponse for StorageError {
 
 impl Storage {
     /// The backend from `cfg` (a local folder is made if missing).
-    pub fn new(db: Db, auth: Auth, rest: Rest, cfg: StorageConfig) -> Result<Storage, String> {
+    /// `secret` is the instance's own (`secrets.json`): S3 access keys' secrets are sealed with a key made from it.
+    pub fn new(db: Db, auth: Auth, rest: Rest, cfg: StorageConfig, secret: &str) -> Result<Storage, String> {
         let store: Arc<dyn ObjectStore> = match cfg.backend {
             StorageBackend::Local => {
                 let dir = cfg.path.clone().ok_or("storage.path is not set")?;
@@ -121,7 +135,9 @@ impl Storage {
                 Arc::new(b.build().map_err(|e| format!("storage on S3: {e}"))?)
             }
         };
-        Ok(Storage { inner: Arc::new(Inner { db, auth, rest, store, cfg }) })
+        let sealer = Sealer::from_secret(&format!("{secret}:storage-s3"));
+        let renders = tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2)).max(1));
+        Ok(Storage { inner: Arc::new(Inner { db, auth, rest, store, cfg, sealer, renders }) })
     }
 
     /// Lets the request roles reach the storage tables (policies still decide which rows). Run after the REST
@@ -143,15 +159,85 @@ impl Storage {
 
     pub fn router(&self) -> Router {
         let limit = usize::try_from(self.inner.cfg.file_size_limit).unwrap_or(usize::MAX).saturating_add(1 << 20);
-        objects::router()
-            .merge(buckets::router())
-            .with_state(self.clone())
+        let mut r = objects::router().merge(buckets::router()).merge(tus::router()).merge(render::router()).merge(s3::keys_router());
+        if self.inner.cfg.s3_protocol {
+            r = r.merge(s3::router());
+        }
+        r.with_state(self.clone())
             .layer(DefaultBodyLimit::max(limit))
             .layer(axum::middleware::from_fn_with_state(self.inner.auth.clone(), fb_auth::cors))
     }
 
     fn limit(&self) -> u64 {
         self.inner.cfg.file_size_limit
+    }
+
+    /// Removes resumable and multipart uploads past their expiry, with their parts, every ten minutes.
+    pub fn start(&self) -> tokio::task::JoinHandle<()> {
+        let st = self.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(600));
+            loop {
+                every.tick().await;
+                st.clean_expired().await;
+            }
+        })
+    }
+
+    /// Removes every expired resumable or multipart upload and its parts; the number removed.
+    pub async fn clean_expired(&self) -> usize {
+        let now = now_ms().to_string();
+        let mut n = 0;
+        for table in ["storage.resumable_uploads", "storage.multipart_uploads"] {
+            let gone = match self
+                .admin_rows(&format!("delete from {table} where expires_at < cast($1::text as bigint) returning id"), &[now.clone()])
+                .await
+            {
+                Ok(g) => g,
+                Err(e) => {
+                    tracing::warn!("storage: removing expired uploads: {}", e.message);
+                    continue;
+                }
+            };
+            for g in gone {
+                let Some(id) = g["id"].as_str() else { continue };
+                if let Err(e) = self.admin_rows("delete from storage.multipart_parts where upload_id = $1::text returning upload_id", &[id.into()]).await
+                {
+                    tracing::warn!("storage: removing the parts of {id}: {}", e.message);
+                }
+                self.remove_prefix(&parts::upload_dir(id)).await;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Deletes every object under `prefix` in the backend (warnings only: what is left is cleaned later).
+    async fn remove_prefix(&self, prefix: &object_store::path::Path) {
+        use futures_util::StreamExt;
+        let mut list = self.inner.store.list(Some(prefix));
+        while let Some(m) = list.next().await {
+            match m {
+                Ok(m) => {
+                    if let Err(e) = self.inner.store.delete(&m.location).await
+                        && !matches!(e, object_store::Error::NotFound { .. })
+                    {
+                        tracing::warn!("storage: removing {}: {e}", m.location);
+                    }
+                }
+                Err(object_store::Error::NotFound { .. }) => break,
+                Err(e) => {
+                    tracing::warn!("storage: listing {prefix}: {e}");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// This server's address as apps reach it (the auth issuer without `/auth/v1`), e.g. `https://api.example.com`
+    /// or `https://host/p/shop`.
+    fn external_base(&self) -> String {
+        self.inner.auth.issuer().trim_end_matches(fb_auth::PREFIX).trim_end_matches('/').to_string()
     }
 
     async fn caller(&self, h: &axum::http::HeaderMap) -> Res<Caller> {
@@ -194,6 +280,7 @@ impl Storage {
                 {
                     tracing::warn!("storage: removing {version}: {e}");
                 }
+                self.remove_prefix(&render::renders_of(version)).await;
             }
             Ok(_) => {}
             Err(e) => tracing::warn!("storage: checking {version}: {}", e.message),
@@ -225,7 +312,7 @@ fn parse_agg(text: Option<String>) -> Vec<Value> {
 }
 
 /// Unix milliseconds now.
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 

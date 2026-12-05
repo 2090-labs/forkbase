@@ -230,11 +230,12 @@ async fn bring_up(
     rest.prepare().await.map_err(|e| format!("the REST API: {e}"))?;
     let realtime = fb_realtime::Realtime::new(rest.clone(), cfg.realtime.clone());
     let listening = realtime.start().await.map_err(|e| format!("realtime: {e}"))?;
-    let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone())
+    let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone(), &secrets.jwt_secret)
         .map_err(|e| format!("storage: {e}"))?;
     storage.prepare().await.map_err(|e| format!("storage: {e}"))?;
     let observe = fb_observe::Observe::new(db.clone(), cfg.observe.clone()).map_err(|e| format!("observe: {e}"))?;
     let mut workers = observe.start().await;
+    workers.push(storage.start());
     let agents =
         agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default(), &observe).await?;
     workers.extend(agents.as_ref().map(|a| a.start()).unwrap_or_default());

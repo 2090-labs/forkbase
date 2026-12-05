@@ -326,6 +326,16 @@ pub struct Storage {
     /// Default: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (or the machine's role).
     pub s3_access_key_id: Option<String>,
     pub s3_secret_access_key: Option<Secret>,
+    /// Image transformations at `/storage/v1/render/image/...` (resized, re-encoded copies of stored images).
+    pub image_transformation: bool,
+    /// The largest stored image a transformation reads, in bytes.
+    pub image_max_input_bytes: u64,
+    /// The largest width or height a transformation makes, in pixels.
+    pub image_max_dimension: u32,
+    /// Resumable (TUS) and S3 multipart uploads not finished within this many seconds are removed.
+    pub upload_expiry_s: u64,
+    /// The S3-compatible endpoint at `/storage/v1/s3`.
+    pub s3_protocol: bool,
 }
 
 impl Default for Storage {
@@ -339,6 +349,11 @@ impl Default for Storage {
             s3_endpoint: None,
             s3_access_key_id: None,
             s3_secret_access_key: None,
+            image_transformation: true,
+            image_max_input_bytes: 25 * 1024 * 1024,
+            image_max_dimension: 2500,
+            upload_expiry_s: 86_400,
+            s3_protocol: true,
         }
     }
 }
@@ -687,6 +702,11 @@ const VARS: &[(&str, &[&str])] = &[
     ("storage.s3_endpoint", &["FORKBASE_S3_ENDPOINT"]),
     ("storage.s3_access_key_id", &["FORKBASE_S3_ACCESS_KEY_ID"]),
     ("storage.s3_secret_access_key", &["FORKBASE_S3_SECRET_ACCESS_KEY"]),
+    ("storage.image_transformation", &["FORKBASE_IMAGE_TRANSFORMATION"]),
+    ("storage.image_max_input_bytes", &["FORKBASE_IMAGE_MAX_INPUT_BYTES"]),
+    ("storage.image_max_dimension", &["FORKBASE_IMAGE_MAX_DIMENSION"]),
+    ("storage.upload_expiry_s", &["FORKBASE_UPLOAD_EXPIRY_S"]),
+    ("storage.s3_protocol", &["FORKBASE_S3_PROTOCOL"]),
     ("agents.policies", &["FORKBASE_POLICIES"]),
     ("agents.default_policy", &["FORKBASE_DEFAULT_POLICY"]),
     ("agents.run_ttl_s", &["FORKBASE_RUN_TTL_S"]),
@@ -868,6 +888,20 @@ impl Config {
                 "FORKBASE_S3_ENDPOINT" => f.storage.s3_endpoint = Some(v),
                 "FORKBASE_S3_ACCESS_KEY_ID" => f.storage.s3_access_key_id = Some(v),
                 "FORKBASE_S3_SECRET_ACCESS_KEY" => f.storage.s3_secret_access_key = Some(Secret(v)),
+                "FORKBASE_IMAGE_TRANSFORMATION" => f.storage.image_transformation = flag(&k, &v)?,
+                "FORKBASE_S3_PROTOCOL" => f.storage.s3_protocol = flag(&k, &v)?,
+                "FORKBASE_IMAGE_MAX_INPUT_BYTES" | "FORKBASE_UPLOAD_EXPIRY_S" => {
+                    let n = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?;
+                    if k == "FORKBASE_UPLOAD_EXPIRY_S" {
+                        f.storage.upload_expiry_s = n;
+                    } else {
+                        f.storage.image_max_input_bytes = n;
+                    }
+                }
+                "FORKBASE_IMAGE_MAX_DIMENSION" => {
+                    f.storage.image_max_dimension =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of pixels")))?
+                }
                 "FORKBASE_POLICIES" => f.agents.policies = PathBuf::from(v),
                 "FORKBASE_DEFAULT_POLICY" => f.agents.default_policy = v,
                 "FORKBASE_RUN_TTL_S" | "FORKBASE_HOLD_TTL_S" | "FORKBASE_REFRESH_EVERY_S" => {
@@ -1051,6 +1085,14 @@ impl Config {
         if st.backend == StorageBackend::S3 && st.s3_bucket.trim().is_empty() {
             return Err(ConfigError::Invalid("storage.backend s3 needs storage.s3_bucket (or FORKBASE_S3_BUCKET)".into()));
         }
+        if st.image_max_input_bytes == 0 || !(16..=16_384).contains(&st.image_max_dimension) {
+            return Err(ConfigError::Invalid(
+                "storage: image_max_input_bytes at least 1, image_max_dimension 16 to 16384".into(),
+            ));
+        }
+        if st.upload_expiry_s < 60 {
+            return Err(ConfigError::Invalid("storage.upload_expiry_s: at least 60 seconds".into()));
+        }
         let ag = &self.agents;
         if !ident(&ag.default_policy) {
             return Err(ConfigError::Invalid("agents.default_policy: a policy name (letters, digits, _)".into()));
@@ -1152,7 +1194,9 @@ impl Config {
              [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\n\
              [storage]\nbackend = \"local\"   # or \"s3\" (s3_bucket, s3_region, s3_endpoint; AWS_* credentials)\n\
              # path = \"storage\"   # local backend: inside the data folder\n\
-             file_size_limit = 52428800   # bytes\n\n\
+             file_size_limit = 52428800   # bytes\n\
+             image_transformation = true   # /storage/v1/render/image\nimage_max_input_bytes = 26214400\nimage_max_dimension = 2500\n\
+             upload_expiry_s = 86400   # unfinished resumable and S3 multipart uploads\ns3_protocol = true   # /storage/v1/s3\n\n\
              [agents]\npolicies = \"policies\"   # merge policies, one <name>.toml each\n\
              default_policy = \"forkbase_default\"   # max_deletes = 0 unless policies/ defines it\n\
              run_ttl_s = 3600\nhold_ttl_s = 604800\nrefresh_every_s = 60   # postgres mode\n\

@@ -37,6 +37,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 21, name: "vectors", sql: include_str!("../migrations/0021_vectors.sql") },
     Migration { version: 22, name: "http_functions", sql: include_str!("../migrations/0022_http_functions.sql") },
     Migration { version: 23, name: "app_migrations", sql: include_str!("../migrations/0023_app_migrations.sql") },
+    Migration { version: 27, name: "storage_more", sql: include_str!("../migrations/0027_storage_more.sql") },
 ];
 
 const LEDGER: &str = "create schema if not exists forkbase;

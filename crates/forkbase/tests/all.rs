@@ -26,6 +26,7 @@ mod rest;
 mod rpc;
 mod slack;
 mod storage;
+mod storage_more;
 mod studio;
 mod tools;
 mod trials;

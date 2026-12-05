@@ -114,6 +114,11 @@ A provider is on when it has both an id and a secret.
 | `s3_endpoint` | `FORKBASE_S3_ENDPOINT` | | for S3-compatible services (path-style requests) |
 | `s3_access_key_id` | `FORKBASE_S3_ACCESS_KEY_ID` | `AWS_ACCESS_KEY_ID` or the machine's role | |
 | `s3_secret_access_key` | `FORKBASE_S3_SECRET_ACCESS_KEY` | `AWS_SECRET_ACCESS_KEY` | |
+| `image_transformation` | `FORKBASE_IMAGE_TRANSFORMATION` | `true` | `/storage/v1/render/image` |
+| `image_max_input_bytes` | `FORKBASE_IMAGE_MAX_INPUT_BYTES` | `26214400` (25 MiB) | the largest stored image a transformation reads |
+| `image_max_dimension` | `FORKBASE_IMAGE_MAX_DIMENSION` | `2500` | the largest width or height made (16 to 16384) |
+| `upload_expiry_s` | `FORKBASE_UPLOAD_EXPIRY_S` | `86400` | unfinished resumable and S3 multipart uploads are removed after this |
+| `s3_protocol` | `FORKBASE_S3_PROTOCOL` | `true` | the S3-compatible endpoint at `/storage/v1/s3` |
 
 ## `[agents]`
 

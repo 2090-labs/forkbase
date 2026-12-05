@@ -701,6 +701,12 @@ async fn forward(app: App, name: String, req: Request) -> Res<Response> {
         None => format!("http://127.0.0.1:{port}{path}"),
     };
     let mut headers = parts.headers.clone();
+    // the host the client addressed (S3 signatures sign it; the child is reached at 127.0.0.1)
+    if !headers.contains_key("x-forwarded-host")
+        && let Some(host) = parts.headers.get(header::HOST).cloned()
+    {
+        headers.insert("x-forwarded-host", host);
+    }
     for h in HOP {
         headers.remove(*h);
     }

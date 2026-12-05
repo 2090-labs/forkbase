@@ -79,6 +79,15 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/object/sign/{bucket}/{path}?token=` | — (a signed URL) |
 | POST | `/object/upload/sign/{bucket}/{path}` | A, U, S |
 | PUT | `/object/upload/sign/{bucket}/{path}?token=` | — (a signed upload URL) |
+| POST, OPTIONS | `/upload/resumable` | A, U, S (TUS 1.0) |
+| HEAD, PATCH, DELETE | `/upload/resumable/{id}` | the same caller that started it |
+| POST | `/upload/resumable/sign`, then HEAD, PATCH, DELETE `/upload/resumable/sign/{id}` | — (`x-signature`: a signed upload URL's token) |
+| GET | `/render/image/public/{bucket}/{path}` | — (public buckets) |
+| GET | `/render/image/authenticated/{bucket}/{path}` | A, U, S |
+| GET | `/render/image/sign/{bucket}/{path}?token=` | — (a signed URL with `transform`) |
+| GET, POST | `/s3-credentials` | S (dashboard: admins) |
+| DELETE | `/s3-credentials/{id}` | S (dashboard: admins) |
+| any | `/s3`, `/s3/{bucket}`, `/s3/{bucket}/{key}` | AWS Signature V4: an S3 access key, or the anon key with a session token |
 
 ## `/vectors/v1`
 
@@ -219,7 +228,7 @@ everything S does.
 |---|---|
 | `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
 | `/auth/v1` | `{"error", "message"}` |
-| `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
+| `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's); `/storage/v1/s3`: S3's `<Error><Code>` XML |
 | `/agents/v1`, `/jobs/v1`, `/functions/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
 | `/mcp` | JSON-RPC errors; a tool's failure is a result with `isError: true` |
 
