@@ -44,6 +44,10 @@ change `policies/<name>.toml` and restart if the rule is wrong. Don't split a ch
 **409 `conflict`**: rows the run changed were changed in the data after the run started. Start a new run and redo the
 work.
 
+**409 `policy_broken`**: the agent's policy file was edited and no longer parses, so nothing on that policy runs until
+it does. The message names the file and the key; fix it (no restart needed). The dashboard's **Agents, Guardrails**
+page shows the error too. See [Guardrails](guardrails.md#a-policy-file-that-doesnt-parse).
+
 **409 `stale_reads`**: the policy has `check_reads` and rows the run read have changed. Same: a new run.
 
 **A new table isn't visible to agents** (postgres mode): the engine attaches again once no run is open. Make sure the

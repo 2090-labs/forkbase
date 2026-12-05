@@ -167,6 +167,8 @@ impl Agents {
         let act_as = self.act_as(who, &req["act_as"]).await?;
         let tenant = tenant_of(who, &req["tenant"])?;
         let trial = crate::trials::TrialSpec::parse(req)?;
+        // a policy whose file doesn't parse has no rules anyone can trust: no run starts on it
+        crate::policies::forkbase_rules(self.cfg(), &policy).usable()?;
         // a trial is a test, not work: it doesn't count toward the agent's runs an hour
         if let (Some(a), None) = (&agent, &trial) {
             self.runs_per_hour(a, &policy).await?;
@@ -408,6 +410,10 @@ impl Agents {
         };
         let actions = crate::actions::describe(&effects, &rules);
         let mut problems = rules.problems(&effects);
+        // opened before its policy's file broke: a person decides, as no rule can
+        if let Some(why) = &rules.broken {
+            problems.push(why.clone());
+        }
         // what it spent on models, against the policy's budget
         if rules.over_budget != crate::actions::OverBudget::Allow {
             let spent = match self.run_spend(id).await {

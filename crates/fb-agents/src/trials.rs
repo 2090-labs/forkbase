@@ -515,7 +515,9 @@ impl Agents {
             Ok(crate::runs::GuardVerdict::Reject(why)) => json!({ "decision": "refuse", "reasons": why }),
             Err(e) => json!({ "decision": "error", "reasons": e.message }),
         };
-        if would["decision"] == "merge" && matches!(gv["decision"].as_str(), Some("hold" | "refuse")) {
+        if let Some(why) = &rules.broken {
+            would = json!({ "decision": "hold", "reasons": why, "by": "policy" });
+        } else if would["decision"] == "merge" && matches!(gv["decision"].as_str(), Some("hold" | "refuse")) {
             would = json!({ "decision": gv["decision"], "reasons": gv["reasons"], "by": "guardrails" });
         }
         snap["guardrails"] = json!({ "verdict": gv, "hits": self.run_hits(&run.id).await.unwrap_or_default() });

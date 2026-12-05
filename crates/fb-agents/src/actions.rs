@@ -352,6 +352,10 @@ pub struct Rules {
     pub tools: Option<Vec<String>>,
     /// `[forkbase.guardrails]`: checks on what its runs say, send and change (`crate::guardrails`).
     pub guardrails: crate::guardrails::Guardrails,
+    /// Why the policy's file doesn't parse, when it doesn't. Its rules can't be known, so nothing that needs them
+    /// goes ahead: runs aren't started, models and tools aren't called, staged tool calls wait, and a run proposed
+    /// is held (`Rules::usable`).
+    pub broken: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,6 +378,17 @@ impl Default for Rules {
             require_run: false,
             tools: None,
             guardrails: Default::default(),
+            broken: None,
+        }
+    }
+}
+
+impl Rules {
+    /// Refuses (409 `policy_broken`) when the policy's file doesn't parse.
+    pub fn usable(&self) -> Result<(), crate::Fail> {
+        match &self.broken {
+            Some(why) => Err(crate::Fail::conflict("policy_broken", why.clone())),
+            None => Ok(()),
         }
     }
 }

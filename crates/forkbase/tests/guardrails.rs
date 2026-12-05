@@ -2,7 +2,8 @@
 //! `[forkbase.guardrails]` redacts personal data before it reaches the model, blocks a call that carries a key, holds
 //! the run for prompt injection in a tool result and for personal data in an answer (streamed or not), blocks an
 //! answer with a named word, caps model calls, runs its checks in the run's world at propose (holding or rejecting),
-//! caps the runs an agent starts in an hour, refuses streams when answers are rewritten, and a dry run reports what it
+//! caps the runs an agent starts in an hour, refuses streams when answers are rewritten, stops everything on a policy
+//! whose file stops parsing, and a dry run reports what it
 //! would do. The API lists, saves and tries guardrails; no finding keeps the value it found.
 
 use crate::common::*;
@@ -308,11 +309,33 @@ async fn flow(mode: DbMode) {
     let (s, _) = t.llm(&tok5, ask(&format!("key {AWS}"), false)).await;
     assert_eq!(s, 200, "the saved guardrails hold at once");
     assert!(got.lock().unwrap().last().unwrap()["messages"][0]["content"].as_str().unwrap().contains("[REDACTED:aws_access_key]"));
-    let _ = run5;
     assert_eq!(t.svc(M::PUT, "/agents/v1/guardrails/guarded", Some(json!({ "guardrails": { "pii": "sometimes" } }))).await.0, 400);
     assert_eq!(t.svc(M::PUT, "/agents/v1/guardrails/nope", Some(json!({ "guardrails": { "secrets": "block" } }))).await.0, 404);
     // only the service key
     assert_eq!(t.call(M::GET, "/agents/v1/guardrails", &tok5, None).await.0, 403);
+
+    // 6. a policy file edited by hand into one that doesn't parse: nothing on it goes ahead without its rules
+    let good = std::fs::read_to_string(data.join("policies/guarded.toml")).unwrap();
+    std::fs::write(data.join("policies/guarded.toml"), format!("{good}\npii = \"sometimes\"\n")).unwrap();
+    let (s, v) = t.svc(M::POST, "/agents/v1/runs", Some(json!({ "agent": "guarded" }))).await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("policy_broken")), "no run starts: {v}");
+    let (s, v) = t.svc(M::POST, "/agents/v1/runs", Some(json!({ "agent": "guarded", "mode": "dry" }))).await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("policy_broken")), "nor a trial: {v}");
+    let before = got.lock().unwrap().len();
+    let (s, body) = t.llm(&tok5, ask("hello", false)).await;
+    assert_eq!(s, 409, "{body}");
+    assert!(body.contains("policy_broken") && body.contains("guarded.toml"), "{body}");
+    assert_eq!(got.lock().unwrap().len(), before, "the call never reaches the provider");
+    let (_, v) = t.svc(M::GET, "/agents/v1/guardrails", None).await;
+    let listed = v["policies"].as_array().unwrap().iter().find(|p| p["name"] == "guarded").cloned().unwrap();
+    assert!(listed["error"].as_str().is_some_and(|e| e.contains("pii")), "{listed}");
+    // a run opened before it broke: held for a person, not merged under no rules
+    let (s, v) = t.call(M::POST, &format!("/agents/v1/runs/{run5}/propose"), &tok5, None).await;
+    assert_eq!((s, v["status"].as_str()), (202, Some("held")), "{v}");
+    assert!(v["reasons"].as_str().unwrap_or_default().contains("doesn't parse"), "{v}");
+    // fixed: runs start again
+    std::fs::write(data.join("policies/guarded.toml"), &good).unwrap();
+    assert_eq!(t.open("guarded").await.0, 201);
 
     // no response or finding held a value it found, or the provider's key
     for body in t.seen.lock().unwrap().iter() {
