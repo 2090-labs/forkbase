@@ -516,6 +516,7 @@ impl Tools {
     /// unchanged, on, and allowed by its policy. As shown to it.
     pub async fn available(&self, agents: &Agents, agent: &AgentRow, declared: Option<&[String]>) -> Res<Vec<Value>> {
         let rules = agents.forkbase_rules_for(agent.policy.as_deref());
+        rules.usable()?;
         let c = self.db.conn().await?;
         let rows = c
             .query(
@@ -541,6 +542,7 @@ impl Tools {
     /// the caller's open run, made once it merges. `declared`: the tools a declared agent's file names.
     pub async fn call(&self, agents: &Agents, who: &Who, agent: &AgentRow, declared: Option<&[String]>, id: &str, args: &Value) -> Res<Value> {
         let rules = agents.forkbase_rules_for(agent.policy.as_deref());
+        rules.usable()?;
         let c = self.db.conn().await?;
         let rows = c.query("select server, name, kind, enabled, present, hash, approved_hash from gateway.tools where id = $1", &[&id]).await?;
         let r = rows.first().ok_or_else(|| Fail::not_found(format!("no tool {id}")))?;

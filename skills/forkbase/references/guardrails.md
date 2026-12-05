@@ -408,9 +408,9 @@ Each policy with its guardrails:
 }
 ```
 
-`error` is set when a policy file doesn't parse. Until it is fixed, that file's `[forkbase]` rules, guardrails
-included, are off (the server logs a warning on each read), so check this after editing a file by hand. Saving
-through the API or the dashboard never writes a file that doesn't parse.
+`error` is set when a policy file doesn't parse (an edit by hand; saving through the API or the dashboard never
+writes one). Its rules can't be read, so nothing on that policy goes ahead until the file is fixed: see
+[A policy file that doesn't parse](#a-policy-file-that-doesnt-parse).
 
 ### `PUT /guardrails/{policy}`
 
@@ -457,7 +457,8 @@ page). Also returns `last_day`: counts by kind and action over the last 24 hours
 | 403 | `guardrail_blocked` | a model call or answer with a `block` finding; a tool call breaking an argument limit |
 | 429 | `guardrail_limit` | past `max_model_calls`, `max_tool_calls` or `max_runs_per_hour` |
 | 422 | `guardrail_rejected` | a check failed at propose under `on_check_fail = "reject"` |
-| 202 | (`status: held`) | propose, held with guardrail reasons |
+| 409 | `policy_broken` | the policy's file doesn't parse: starting a run, a model call, a tool call |
+| 202 | (`status: held`) | propose, held with guardrail reasons (or because the policy's file doesn't parse) |
 
 Each message names the policy and what was found (`policy support's guardrails block this call: a key or token
 (aws_access_key) in model input`), never the value.
@@ -469,6 +470,26 @@ words with the agents on it; an editor for each policy as a form (personal data 
 injection, streams, tool argument limits, checks, limits) that saves into the file; **Try a policy on text**, which
 highlights each finding by action and shows the text as it would leave; and every finding, filtered by action, kind
 and agent, linked to its run. Each agent's page has a card with its policy's guardrails and its latest findings.
+
+## A policy file that doesn't parse
+
+Forkbase refuses to start with a policy file that doesn't parse. A file edited by hand while it runs is read again on
+the next call, and if it no longer parses, its rules (budgets, allowlists, guardrails) can't be known. Rather than go
+on without them, everything on that policy stops until the file is fixed:
+
+| | While the file doesn't parse |
+|---|---|
+| `POST /runs` (live or a trial) | `409 policy_broken` |
+| A model call with the policy's run or agent token | `409 policy_broken`; the provider isn't called |
+| A tool call, and listing tools | `409 policy_broken` |
+| Proposing a run opened before it broke | held for a person, with the parse error as the reason |
+| A dry run or eval proposed | `would: hold`, `by: policy` |
+| A staged tool call waiting for its send | not sent: tried again on the actions' schedule (`gateway.retry_waits_s`, about 8.5 hours by default), then failed; never sent unchecked |
+
+The error names the file and the key: ``policy support's file (policies/support.toml) doesn't parse, so its rules
+can't be kept: forkbase.guardrails.pii: "redact", "block", "hold" or "flag"``. The server logs it as an error, and
+`GET /agents/v1/guardrails` and the dashboard show it on the policy. Fixing the file is enough: it is read again on
+the next call, with no restart.
 
 ## Limits of guardrails
 

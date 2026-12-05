@@ -103,6 +103,10 @@ impl Gateway {
             Ok(r) => r,
             Err(e) => return Some(Sent::Again { error: e.message, after: None }),
         };
+        // its policy's file doesn't parse: kept until it does, as its limits can't be read
+        if let Some(why) = &rules.broken {
+            return Some(Sent::Again { error: why.clone(), after: None });
+        }
         let broken = rules.guardrails.tool_args(id, arguments);
         if broken.is_empty() {
             return None;

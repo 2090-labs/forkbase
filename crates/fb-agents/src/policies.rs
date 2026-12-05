@@ -76,7 +76,8 @@ pub fn parse(text: &str) -> Result<Rules, String> {
 }
 
 /// Policy `name`'s own rules (its file's `[forkbase]` table); the defaults when it has no file. A file that doesn't
-/// parse gives the defaults too: `sync` refuses it at start, so it can only be one changed since.
+/// parse (`sync` refuses it at start, so it can only be one changed since) gives rules marked `broken`: every gate
+/// refuses them (`Rules::usable`) rather than running without the limits the file meant to set.
 pub fn forkbase_rules(cfg: &AgentsConfig, name: &str) -> crate::actions::Rules {
     if !plain_name(name) {
         return Default::default();
@@ -84,8 +85,11 @@ pub fn forkbase_rules(cfg: &AgentsConfig, name: &str) -> crate::actions::Rules {
     let path = cfg.policies.join(format!("{name}.toml"));
     match std::fs::read_to_string(&path) {
         Ok(text) => crate::actions::Rules::parse(&text).unwrap_or_else(|e| {
-            tracing::warn!("{}: {e}", path.display());
-            Default::default()
+            tracing::error!("{}: {e}: runs on policy {name} are refused until it parses", path.display());
+            crate::actions::Rules {
+                broken: Some(format!("policy {name}'s file (policies/{name}.toml) doesn't parse, so its rules can't be kept: {e}. Fix the file; nothing on this policy goes ahead until then")),
+                ..Default::default()
+            }
         }),
         Err(_) => Default::default(),
     }
