@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub name: String,
-    /// The type to cast values to (`text`, `bigint`, `timestamp with time zone`, `text[]`, `"mood"`).
+    /// The type to cast values to (`text`, `bigint`, `timestamp with time zone`, `text[]`, `"public"."mood"`).
     pub ty: String,
     pub nullable: bool,
     pub has_default: bool,
@@ -112,16 +112,24 @@ pub fn ident(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
-/// The SQL type a value is cast to, from `information_schema.columns`' `data_type` and `udt_name`.
-fn type_of(data_type: &str, udt: &str) -> String {
-    let builtin = |t: &str| t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ' ' || c == '_');
-    match data_type {
-        "ARRAY" => {
-            let base = udt.trim_start_matches('_');
-            if builtin(base) { format!("{base}[]") } else { format!("{}[]", ident(base)) }
+/// The SQL type a value is cast to, from `information_schema.columns`' `data_type`, `udt_schema` and `udt_name`. A type
+/// of a schema of its own (an enum, an extension's type) is qualified with it, since that schema needn't be on the
+/// search path; a system type goes by its plain name (the engine's built-in `vector` answers to no other).
+fn type_of(data_type: &str, udt_schema: &str, udt: &str) -> String {
+    let builtin = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ' ' || c == '_');
+    let named = |n: &str| {
+        if !udt_schema.is_empty() && udt_schema != "pg_catalog" {
+            format!("{}.{}", ident(udt_schema), ident(n))
+        } else if builtin(n) {
+            n.to_string()
+        } else {
+            ident(n)
         }
-        "USER-DEFINED" => ident(udt),
-        "" => if builtin(udt) && !udt.is_empty() { udt.to_string() } else { "text".into() },
+    };
+    match data_type {
+        "ARRAY" => format!("{}[]", named(udt.trim_start_matches('_'))),
+        "USER-DEFINED" => named(udt),
+        "" => if builtin(udt) { udt.to_string() } else { "text".into() },
         t => t.to_string(),
     }
 }
@@ -140,18 +148,18 @@ pub async fn load(db: &Db, schemas: &[String]) -> Result<Schema, DbError> {
         }
         let cols = c
             .query(
-                "select table_name, column_name, data_type, udt_name, is_nullable, column_default \
+                "select table_name, column_name, data_type, udt_schema, udt_name, is_nullable, column_default \
                  from information_schema.columns where table_schema = $1 order by table_name, ordinal_position",
                 &[s],
             )
             .await?;
         for r in cols {
             let (t, name): (String, String) = (r.get(0), r.get(1));
-            let (dt, udt): (Option<String>, Option<String>) = (r.get(2), r.get(3));
-            let nullable = r.get::<_, Option<String>>(4).as_deref() != Some("NO");
-            let has_default = r.get::<_, Option<String>>(5).is_some();
+            let (dt, us, udt): (Option<String>, Option<String>, Option<String>) = (r.get(2), r.get(3), r.get(4));
+            let nullable = r.get::<_, Option<String>>(5).as_deref() != Some("NO");
+            let has_default = r.get::<_, Option<String>>(6).is_some();
             if let Some(tab) = out.tables.get_mut(&(s.clone(), t)) {
-                let ty = type_of(dt.as_deref().unwrap_or(""), udt.as_deref().unwrap_or(""));
+                let ty = type_of(dt.as_deref().unwrap_or(""), us.as_deref().unwrap_or(""), udt.as_deref().unwrap_or(""));
                 tab.columns.push(Column { name, ty, nullable, has_default });
             }
         }
@@ -321,10 +329,15 @@ mod tests {
 
     #[test]
     fn types_are_named_for_casts() {
-        assert_eq!(type_of("timestamp with time zone", "timestamptz"), "timestamp with time zone");
-        assert_eq!(type_of("ARRAY", "_text"), "text[]");
-        assert_eq!(type_of("USER-DEFINED", "Mood"), "\"Mood\"");
-        assert_eq!(type_of("", "int8"), "int8");
+        assert_eq!(type_of("timestamp with time zone", "pg_catalog", "timestamptz"), "timestamp with time zone");
+        assert_eq!(type_of("ARRAY", "pg_catalog", "_text"), "text[]");
+        // an enum is qualified: its schema may be served without being on the search path
+        assert_eq!(type_of("USER-DEFINED", "public", "Mood"), "\"public\".\"Mood\"");
+        assert_eq!(type_of("USER-DEFINED", "api", "feel"), "\"api\".\"feel\"");
+        assert_eq!(type_of("ARRAY", "api", "_feel"), "\"api\".\"feel\"[]");
+        // the engine's vector is a system type, by its plain name
+        assert_eq!(type_of("USER-DEFINED", "pg_catalog", "vector"), "vector");
+        assert_eq!(type_of("", "", "int8"), "int8");
         assert_eq!(ident("a\"b"), "\"a\"\"b\"");
     }
 

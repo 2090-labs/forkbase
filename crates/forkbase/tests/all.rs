@@ -29,6 +29,7 @@ mod observe;
 mod projects;
 mod realtime_private;
 mod rest;
+mod rest_correctness;
 mod rest_embeds;
 mod rpc;
 mod slack;

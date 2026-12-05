@@ -210,16 +210,21 @@ impl Sel {
 const MAX_PAIRS: usize = 50;
 
 /// An embedded row of table alias `b` as JSON: `row_to_json(b)` for `*` alone, else `json_build_object` of each
-/// entry of `cols` (its select list, `*` expanded). None: too many entries for one call.
-fn embed_object(b: &str, items: &[Item], cols: &[Sel]) -> Option<String> {
+/// entry of `cols` (its select list, `*` expanded). Past `MAX_PAIRS` entries, one object per chunk of them, joined as
+/// text into one (in order, as PostgREST gives them): `{` + each object's text without its braces + `}`.
+fn embed_object(b: &str, items: &[Item], cols: &[Sel]) -> String {
     if matches!(items, [Item::Star]) {
-        return Some(format!("row_to_json({b})"));
+        return format!("row_to_json({b})");
     }
-    if cols.len() > MAX_PAIRS {
-        return None;
+    let object = |cols: &[Sel]| {
+        let pairs = cols.iter().map(|c| format!("'{}', {}", c.name.replace('\'', "''"), c.expr)).collect::<Vec<_>>();
+        format!("json_build_object({})", pairs.join(", "))
+    };
+    if cols.len() <= MAX_PAIRS {
+        return object(cols);
     }
-    let pairs = cols.iter().map(|c| format!("'{}', {}", c.name.replace('\'', "''"), c.expr)).collect::<Vec<_>>();
-    Some(format!("json_build_object({})", pairs.join(", ")))
+    let inside = cols.chunks(MAX_PAIRS).map(|c| format!("left(substr(cast({} as text), 2), -1)", object(c))).collect::<Vec<_>>();
+    format!("cast('{{' || {} || '}}' as json)", inside.join(" || ', ' || "))
 }
 
 /// The embed among `items` reached by `name` (its alias, else its table).
@@ -303,18 +308,30 @@ impl<'a> Build<'a> {
                     // (`from (select ...) e`), since the Chronos engine resolves a derived table's outer references
                     // only against the top-level query, and an embed below the first level refers to its parent.
                     let cols = self.list(st, o, &b, inner, &p, depth + 1, true)?;
-                    let object = embed_object(&b, inner, &cols);
-                    let paging = if join.one() { None } else { self.q.embeds.get(&path_key(&p)).cloned() };
-                    let paged = paging.as_ref().is_some_and(|s| s.limit.is_some() || s.offset.is_some());
-                    let expr = match object {
-                        Some(obj) if join.one() => format!("(select {obj} from {} as {b} where {wh} limit 1)", o.sql()),
-                        Some(obj) if !paged || !o.pk.is_empty() => {
-                            let sub = paging.unwrap_or_default();
-                            let o_sql = if sub.order.is_empty() && !paged {
-                                String::new()
-                            } else {
-                                self.order(o, &b, &sub.order, inner, depth + 1)?
-                            };
+                    let obj = embed_object(&b, inner, &cols);
+                    let expr = if join.one() {
+                        format!("(select {obj} from {} as {b} where {wh} limit 1)", o.sql())
+                    } else {
+                        let sub = self.q.embeds.get(&path_key(&p)).cloned().unwrap_or_default();
+                        let paged = sub.limit.is_some() || sub.offset.is_some();
+                        let o_sql = if sub.order.is_empty() && !paged {
+                            String::new()
+                        } else {
+                            self.order(o, &b, &sub.order, inner, depth + 1)?
+                        };
+                        if paged && o.pk.is_empty() {
+                            // no key to pick the page's rows by: every row in order, as an array, and the page sliced
+                            // out of it (positions from 1, both ends included; past the end is empty)
+                            let pos = |n: u64| n.min(i32::MAX as u64);
+                            let skip = sub.offset.unwrap_or(0);
+                            let to = sub.limit.map_or(i32::MAX as u64, |l| skip.saturating_add(l));
+                            format!(
+                                "(select coalesce(array_to_json((array_agg({obj}{o_sql}))[{}:{}]), '[]') from {} as {b} where {wh})",
+                                pos(skip.saturating_add(1)),
+                                pos(to),
+                                o.sql()
+                            )
+                        } else {
                             let mut wh = wh;
                             if paged {
                                 // the page's rows, picked by their key in a subquery (a `where`, not a derived
@@ -333,25 +350,6 @@ impl<'a> Build<'a> {
                                 wh = format!("{wh} and {ours} in (select {theirs} from {} as {pb} where {pwh}{p_sql})", o.sql());
                             }
                             format!("(select coalesce(json_agg({obj}{o_sql}), '[]') from {} as {b} where {wh})", o.sql())
-                        }
-                        // too many columns for one json_build_object, or a page of a table without a key: a derived
-                        // table (works on Postgres at any depth, on the engine at the first level)
-                        _ => {
-                            let list = cols.iter().map(Sel::sql).collect::<Vec<_>>().join(", ");
-                            let from = format!("select {list} from {} as {b} where {wh}", o.sql());
-                            if join.one() {
-                                format!("(select row_to_json(e) from ({from} limit 1) e)")
-                            } else {
-                                let sub = paging.unwrap_or_default();
-                                let mut o_sql = self.order(o, &b, &sub.order, inner, depth + 1)?;
-                                if let Some(l) = sub.limit {
-                                    o_sql.push_str(&format!(" limit {l}"));
-                                }
-                                if let Some(f) = sub.offset {
-                                    o_sql.push_str(&format!(" offset {f}"));
-                                }
-                                format!("(select coalesce(json_agg(e), '[]') from ({from}{o_sql}) e)")
-                            }
                         }
                     };
                     out.push(Sel { expr, name, bare: false });
@@ -564,12 +562,32 @@ pub fn call(
     }
 }
 
-/// What a write returns: the changed rows (shaped by `select`, embeds and all) as one JSON array, from the CTE `w`.
-fn returning(s: &Schema, t: &Table, q: &Query, st: &mut Stmt) -> Res<String> {
+/// A write (`insert`, `update` or `delete` text) and what it returns: the changed rows, shaped by `select` (embeds and
+/// all), as one JSON array. Its `returning` names only the columns the select reads, and each embed's key on this side,
+/// as PostgREST's does: under column grants, a caller gets back the columns it may read (`*` still needs them all).
+fn returning(s: &Schema, t: &Table, q: &Query, st: &mut Stmt, write: &str) -> Res<String> {
+    let mut cols: Vec<String> = vec![];
+    let mut all = false;
+    for it in &q.select {
+        let c = match it {
+            Item::Star => {
+                all = true;
+                continue;
+            }
+            Item::Col { name, .. } => column(t, name)?.name.clone(),
+            Item::Embed { rel, hint, .. } => match relation(s, t, rel, hint.as_deref())?.1 {
+                Join::Direct { ours, .. } | Join::Junction { ours, .. } => ours,
+            },
+        };
+        if !cols.contains(&c) {
+            cols.push(c);
+        }
+    }
+    let ret = if all || cols.is_empty() { "*".to_string() } else { cols.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ") };
     let mut b = Build::new(s, q);
     let list = b.list(st, t, "t0", &q.select, &[], 0, false)?.iter().map(Sel::sql).collect::<Vec<_>>().join(", ");
     b.check_used()?;
-    Ok(format!("select coalesce(json_agg(r), '[]')::text from (select {list} from w as t0) r"))
+    Ok(format!("with w as ({write} returning {ret}) select coalesce(json_agg(r), '[]')::text from (select {list} from w as t0) r"))
 }
 
 /// The rows of a body: one object or an array of them.
@@ -652,7 +670,7 @@ pub fn insert(
         "insert into {tab} ({into}) select {into} from json_populate_recordset(null::{tab}, {json}){on}",
         tab = t.sql()
     );
-    st.sql = if want_rows { format!("with w as ({ins} returning *) {}", returning(s, t, q, &mut st)?) } else { ins };
+    st.sql = if want_rows { returning(s, t, q, &mut st, &ins)? } else { ins };
     Ok(Some(st))
 }
 
@@ -689,7 +707,7 @@ pub fn update(s: &Schema, t: &Table, q: &Query, body: &Value, want_rows: bool) -
         .collect();
     let w = where_clause(&mut st, t, None, &q.filters)?;
     let up = format!("update {tab} set {}{w}", set.join(", "));
-    st.sql = if want_rows { format!("with w as ({up} returning *) {}", returning(s, t, q, &mut st)?) } else { up };
+    st.sql = if want_rows { returning(s, t, q, &mut st, &up)? } else { up };
     Ok(st)
 }
 
@@ -698,7 +716,7 @@ pub fn delete(s: &Schema, t: &Table, q: &Query, want_rows: bool) -> Res<Stmt> {
     let mut st = Stmt::default();
     let w = where_clause(&mut st, t, None, &q.filters)?;
     let del = format!("delete from {}{w}", t.sql());
-    st.sql = if want_rows { format!("with w as ({del} returning *) {}", returning(s, t, q, &mut st)?) } else { del };
+    st.sql = if want_rows { returning(s, t, q, &mut st, &del)? } else { del };
     Ok(st)
 }
 
@@ -933,6 +951,57 @@ mod tests {
         }
         assert!(update(&s, t, &Query::default(), &serde_json::json!({"n": 1}), false).is_err(), "no filter");
         assert!(delete(&s, t, &Query::default(), false).is_err(), "no filter");
+    }
+
+    #[test]
+    fn writes_return_only_the_columns_they_select() {
+        let s = library();
+        let books = s.table("public", "books").unwrap();
+        let q = Query::parse(Some("select=title,author:authors!author_id(name),tags(name)")).unwrap();
+        let st = insert(&s, books, &q, &serde_json::json!({"id": "1", "title": "A"}), Conflict::Error, true).unwrap().unwrap();
+        // the selected column, and each embed's key on this side (books.author_id, books.id for the junction)
+        assert!(st.sql.contains(" returning \"title\", \"author_id\", \"id\") select"), "{}", st.sql);
+        let st = update(&s, books, &Query::parse(Some("select=title&id=eq.1")).unwrap(), &serde_json::json!({"title": "B"}), true).unwrap();
+        assert!(st.sql.contains(" returning \"title\") select"), "{}", st.sql);
+        let st = delete(&s, books, &Query::parse(Some("id=eq.1")).unwrap(), true).unwrap();
+        assert!(st.sql.contains(" returning *) select"), "select=* returns every column: {}", st.sql);
+    }
+
+    #[test]
+    fn wide_embeds_and_keyless_pages_need_no_derived_table() {
+        let col = |n: String| Column { name: n, ty: "text".into(), nullable: true, has_default: false };
+        let mut s = library();
+        let wide: Vec<String> = (0..60).map(|i| format!("c{i}")).collect();
+        s.tables.insert(
+            ("public".into(), "notes".into()),
+            Table {
+                schema: "public".into(),
+                name: "notes".into(),
+                view: false,
+                columns: std::iter::once("book_id".to_string()).chain(wide.iter().cloned()).map(col).collect(),
+                pk: vec![],
+            },
+        );
+        s.fks.push(Fk {
+            name: "notes_book_fkey".into(),
+            schema: "public".into(),
+            table: "notes".into(),
+            column: "book_id".into(),
+            ref_schema: "public".into(),
+            ref_table: "books".into(),
+            ref_column: "id".into(),
+        });
+        let a = s.table("public", "authors").unwrap();
+        let raw = format!("select=name,books!author_id(title,notes({}))&books.notes.limit=2&books.notes.offset=1&books.notes.order=c0", wide.join(","));
+        let (st, _) = read(&s, a, &Query::parse(Some(&raw)).unwrap(), 10, 0, false).unwrap();
+        assert!(!st.sql.contains(") e)"), "no derived tables in embeds: {}", st.sql);
+        // 60 entries: two objects (50 and 10) joined as text into one
+        assert!(st.sql.contains("cast('{' || left(substr(cast(json_build_object('c0', t2.\"c0\""), "{}", st.sql);
+        assert!(st.sql.contains(" || ', ' || left(substr(cast(json_build_object('c50', t2.\"c50\""), "{}", st.sql);
+        // notes has no key: its page is sliced out of the ordered array
+        assert!(st.sql.contains("order by t2.\"c0\" asc))[2:3]), '[]') from \"public\".\"notes\" as t2 where t2.\"book_id\" = t1.\"id\")"), "{}", st.sql);
+        let (st, _) = read(&s, a, &Query::parse(Some("select=name,books!author_id(notes(c1))&books.notes.offset=4")).unwrap(), 10, 0, false).unwrap();
+        assert!(st.sql.contains(")[5:2147483647])"), "an offset alone goes to the end: {}", st.sql);
     }
 
     #[test]
