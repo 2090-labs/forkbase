@@ -27,6 +27,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [Storage](storage.md) | Buckets and files, on disk or S3, signed URLs, policies |
 | [Vectors](vectors.md) | Collections of embedded items, searched by nearness: agents' memory and retrieval |
 | [Agents](agents.md) | Runs, policies as code, approvals, webhooks, undo |
+| [Guardrails](guardrails.md) | What agents send models and get back (personal data, keys, injection), tool argument limits, checks before merge, call and run limits |
 | [Chat](chat.md) | Your app's people chat with a declared agent: threads, streamed turns, each run as the person and held to their rows |
 | [Jobs](jobs.md) | TypeScript and Python functions: retries, steps, sleeps, schedules, triggers |
 | [Dry runs, evals and replay](evals.md) | Try an agent function without merging, test it with eval suites, replay a past run |
