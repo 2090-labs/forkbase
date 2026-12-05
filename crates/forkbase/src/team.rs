@@ -104,8 +104,14 @@ fn now_ms() -> i64 {
 fn admin_only(path: &str) -> bool {
     path.starts_with(&format!("{PREFIX}/members"))
         || path == format!("{PREFIX}/sql")
+        || path.starts_with(&format!("{PREFIX}/sql/"))
         || path == format!("{PREFIX}/backups/dump")
+        || path.starts_with(&format!("{PREFIX}/backups/")) && path.ends_with("/download")
+        || path.starts_with(&format!("{PREFIX}/branches/")) && path.ends_with("/keys")
+        // a vault secret's value
+        || path.starts_with(&format!("{PREFIX}/vault/")) && path.ends_with("/reveal")
         || path.starts_with("/auth/v1/admin/keys")
+        || path.starts_with("/storage/v1/s3-credentials")
         || path.starts_with("/mcp")
         || path.starts_with("/gateway/v1/connections")
         || path.starts_with("/gateway/v1/slack") && path != "/gateway/v1/slack/link"
@@ -177,11 +183,16 @@ fn audited(path: &str) -> bool {
         || path.starts_with(&format!("{PREFIX}/projects"))
         || path.starts_with(&format!("{PREFIX}/backups"))
         || path.starts_with(&format!("{PREFIX}/migrations"))
+        || path.starts_with(&format!("{PREFIX}/log-drains"))
+        || path.starts_with(&format!("{PREFIX}/branches"))
+        || path.starts_with(&format!("{PREFIX}/vault/"))
         || path.starts_with("/vectors/v1/collections") && path.matches('/').count() <= 4
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
         || path.starts_with("/agents/v1/guardrails/") && path != "/agents/v1/guardrails/test"
         || path.starts_with("/agents/v1/approvals/")
         || path.starts_with("/auth/v1/admin/settings")
+        || path.starts_with("/storage/v1/s3-credentials")
+        || path.starts_with("/auth/v1/admin/sso/")
         || matches!(action_on(path, "/agents/v1/runs/").as_deref(), Some("approve" | "reject" | "undo" | "discard"))
         || path.starts_with("/gateway/v1/")
         || path.starts_with("/evals/v1/suites/")
@@ -195,6 +206,7 @@ fn target_of(path: &str) -> Option<String> {
         "/agents/v1/policies/",
         "/agents/v1/guardrails/",
         &format!("{PREFIX}/members/"),
+        &format!("{PREFIX}/vault/secrets/"),
         "/rest/v1/",
         "/gateway/v1/connections/",
         "/gateway/v1/actions/",
@@ -720,7 +732,7 @@ mod tests {
         assert!(allowed(Role::Operator, &d, "/agents/v1/policies/careful").is_err());
         assert!(allowed(Role::Operator, &p, "/agents/v1/runs/run_1/approve/x").is_err(), "only the action itself");
         // admin-only, even to read
-        for no in ["/platform/v1/members", "/platform/v1/sql", "/platform/v1/backups/dump", "/auth/v1/admin/keys", "/mcp"] {
+        for no in ["/platform/v1/members", "/platform/v1/sql", "/platform/v1/sql/assist", "/platform/v1/backups/dump", "/auth/v1/admin/keys", "/mcp"] {
             assert!(allowed(Role::Operator, &g, no).is_err(), "{no}");
             assert!(allowed(Role::Admin, &g, no).is_ok(), "{no}");
         }

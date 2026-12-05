@@ -1,6 +1,7 @@
 //! Your app's migrations and its types, at `/platform/v1` (the service key, or an admin; anyone on the team reads):
 //!
-//! - `GET /migrations`: the migrations applied, oldest first, each with the checksum of its SQL;
+//! - `GET /migrations`: the migrations applied, oldest first, each with the checksum of its SQL (and, with
+//!   `?sql=true`, the SQL itself, kept since 0.7 so dev branches can be set up and merged: see `branches`);
 //! - `POST /migrations {version, name, sql, dry_run}`: applies one in a transaction (or without one when its SQL
 //!   starts with `-- forkbase:no-transaction`) and records it. A version applied before with the same SQL is a no-op;
 //!   with other SQL it is a 409, so a file edited after it ran is caught. `dry_run` runs it and rolls it back.
@@ -35,7 +36,8 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route(&format!("{PREFIX}/migrations"), get(list).post(apply))
         .route(&format!("{PREFIX}/types"), get(types))
-        .with_state(app)
+        .with_state(app.clone())
+        .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
 
 /// A version: 1 to 32 digits (`20261205120000`, the CLI's timestamp, or `0001`).
@@ -51,7 +53,7 @@ pub fn checksum(sql: &str) -> String {
     hex::encode(Sha256::digest(sql.as_bytes()))
 }
 
-async fn list(State(app): State<App>, h: HeaderMap) -> Response {
+async fn list(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     if let Err(f) = service(&app, &h).await {
         return f.into_response();
     }
@@ -60,17 +62,22 @@ async fn list(State(app): State<App>, h: HeaderMap) -> Response {
         Err(e) => return Fail::new(StatusCode::SERVICE_UNAVAILABLE, "database", e.to_string()).into_response(),
     };
     match c
-        .query("select version, name, checksum, applied_at, applied_by, ms from forkbase.app_migrations", &[])
+        .query("select version, name, checksum, applied_at, applied_by, ms, sql from forkbase.app_migrations", &[])
         .await
     {
         Ok(rows) => {
+            let with_sql = q.get("sql").is_some_and(|v| v == "true" || v == "1");
             let mut list: Vec<Value> = rows
                 .iter()
                 .map(|r| {
-                    json!({
+                    let mut m = json!({
                         "version": r.get::<_, String>(0), "name": r.get::<_, String>(1), "checksum": r.get::<_, String>(2),
                         "applied_at": r.get::<_, i64>(3), "applied_by": r.get::<_, Option<String>>(4), "ms": r.get::<_, i32>(5),
-                    })
+                    });
+                    if with_sql {
+                        m["sql"] = json!(r.get::<_, Option<String>>(6));
+                    }
+                    m
                 })
                 .collect();
             // by version as a number: "9" before "10", whatever their lengths
@@ -154,7 +161,7 @@ async fn apply(State(app): State<App>, h: HeaderMap, b: Bytes) -> Response {
     if dry && !in_tx {
         return Fail::bad(format!("a migration marked {NO_TRANSACTION} can't be tried: it can't be rolled back")).into_response();
     }
-    let record = "insert into forkbase.app_migrations (version, name, checksum, applied_at, applied_by, ms) values ($1, $2, $3, $4, $5, $6)";
+    let record = "insert into forkbase.app_migrations (version, name, checksum, applied_at, applied_by, ms, sql) values ($1, $2, $3, $4, $5, $6, $7)";
     let started = Instant::now();
     let ms = || started.elapsed().as_millis() as u64;
     let token = c.cancel_token();
@@ -162,13 +169,13 @@ async fn apply(State(app): State<App>, h: HeaderMap, b: Bytes) -> Response {
         if in_tx {
             c.batch_execute("begin").await?;
             // the row first: a second push of the same version waits here, then finds it
-            c.execute(record, &[&version, &name, &sum, &crate::oauth::now_ms(), &by, &0i32]).await?;
+            c.execute(record, &[&version, &name, &sum, &crate::oauth::now_ms(), &by, &0i32, &sql]).await?;
             c.batch_execute(sql).await?;
             c.execute("update forkbase.app_migrations set ms = $2 where version = $1", &[&version, &(ms() as i32)]).await?;
             c.batch_execute(if dry { "rollback" } else { "commit" }).await
         } else {
             c.batch_execute(sql).await?;
-            c.execute(record, &[&version, &name, &sum, &crate::oauth::now_ms(), &by, &(ms() as i32)]).await.map(|_| ())
+            c.execute(record, &[&version, &name, &sum, &crate::oauth::now_ms(), &by, &(ms() as i32), &sql]).await.map(|_| ())
         }
     };
     let ran = tokio::time::timeout(MIGRATION_TIME + Duration::from_secs(5), run).await;

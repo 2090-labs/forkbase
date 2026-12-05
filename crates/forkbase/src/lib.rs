@@ -4,22 +4,30 @@
 //! 2. in chronos mode, the bundled engine (`fb_engine::Supervisor`), which then is the database;
 //! 3. the database pool, and Forkbase's own schemas (`fb_db::migrate`);
 //! 4. the services: auth (`fb_auth`), whose API keys are written to `<data>/api-keys.json`; the REST API
-//!    (`fb_rest`), which makes the roles requests run as; realtime (`fb_realtime`), listening for changes;
+//!    (`fb_rest`), which makes the roles requests run as, and GraphQL over it (`fb_graphql`); realtime (`fb_realtime`), listening for changes;
 //! 5. the HTTP server (`http`).
 //!
 //! `Running::stop` takes it down in the other order.
 
+pub mod assist;
+pub mod advisors;
 pub mod eval_runs;
 pub mod evals;
 pub mod http;
 pub mod mcp;
 pub mod oauth;
 pub mod projects;
+pub mod reports;
+pub mod branches;
+pub mod backups;
+pub mod log_drains;
 pub mod skills;
+pub mod snippets;
 pub mod studio;
 pub mod team;
 pub mod ops;
 pub mod migrations;
+pub mod vault;
 pub mod vectors;
 
 use fb_auth::{ApiKeys, Auth};
@@ -39,6 +47,8 @@ pub struct App {
     pub started: std::time::Instant,
     pub auth: Auth,
     pub rest: fb_rest::Rest,
+    /// The GraphQL API, over the REST API's schema cache.
+    pub graphql: fb_graphql::Graphql,
     pub realtime: fb_realtime::Realtime,
     pub storage: fb_storage::Storage,
     /// Agents' runs; None in postgres mode when no chronos engine is installed.
@@ -69,6 +79,10 @@ pub struct App {
     pub settings: std::sync::Arc<fb_core::Settings>,
     /// This install's other projects, each a server of its own (`projects`).
     pub projects: std::sync::Arc<projects::Projects>,
+    /// This project's dev branches, each a server of its own (`branches`).
+    pub branches: std::sync::Arc<projects::Projects>,
+    /// Backups: made by hand or on `backups.schedule`, kept here or on S3 (`backups`).
+    pub backups: std::sync::Arc<backups::Backups>,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -103,6 +117,8 @@ impl Running {
             w.abort();
         }
         self.app.projects.stop().await;
+        self.app.branches.stop().await;
+        self.app.observe.drains().stop();
         // what the ledger holds is written before the database goes
         self.app.observe.flush().await;
         if let Some(a) = &self.app.agents {
@@ -213,6 +229,13 @@ async fn bring_up(
     if !applied.is_empty() {
         tracing::info!(?applied, "set up Forkbase's schemas");
     }
+    // a dev branch's first start: its copy of main gives up main's credentials and outward effects first
+    let fresh = cfg.data.join(branches::FRESH);
+    if fresh.exists() {
+        branches::scrub(&db).await.map_err(|e| format!("setting up this branch's copy of main: {e}"))?;
+        std::fs::remove_file(&fresh).map_err(|e| format!("{}: {e}", fresh.display()))?;
+        tracing::info!("this branch's copy of main is set up: its own keys, no sessions, schedules paused");
+    }
     let instance = instance(&db, cfg.mode).await?;
     let listener =
         tokio::net::TcpListener::bind(cfg.listen).await.map_err(|e| format!("listening on {}: {e}", cfg.listen))?;
@@ -228,13 +251,16 @@ async fn bring_up(
     fb_core::write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     let rest = fb_rest::Rest::new(db.clone(), auth.clone(), cfg.rest.clone());
     rest.prepare().await.map_err(|e| format!("the REST API: {e}"))?;
+    let graphql = fb_graphql::Graphql::new(rest.clone());
+    vault::prepare(&db).await.map_err(|e| format!("the vault: {e}"))?;
     let realtime = fb_realtime::Realtime::new(rest.clone(), cfg.realtime.clone());
     let listening = realtime.start().await.map_err(|e| format!("realtime: {e}"))?;
-    let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone())
+    let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone(), &secrets.jwt_secret)
         .map_err(|e| format!("storage: {e}"))?;
     storage.prepare().await.map_err(|e| format!("storage: {e}"))?;
     let observe = fb_observe::Observe::new(db.clone(), cfg.observe.clone()).map_err(|e| format!("observe: {e}"))?;
     let mut workers = observe.start().await;
+    workers.push(storage.start());
     let agents =
         agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default(), &observe).await?;
     workers.extend(agents.as_ref().map(|a| a.start()).unwrap_or_default());
@@ -248,6 +274,7 @@ async fn bring_up(
             secret: secrets.jwt_secret.clone(),
             data: cfg.data.clone(),
             base_url: format!("http://{}", host_port(addr)),
+            observe: Some(observe.clone()),
         },
     );
     workers.extend(jobs.start().await);
@@ -265,6 +292,16 @@ async fn bring_up(
     gateway.prepare().await.map_err(|e| format!("the gateway's prices: {e}"))?;
     workers.extend(gateway.start());
     let pruning = auth.start_pruning();
+    let backups = backups::Backups::new(cfg.backups.clone(), cfg.mode, cfg.data.clone(), &cfg.storage).map_err(|e| format!("backups: {e}"))?;
+    let child = |kind| projects::Setup {
+        enabled: cfg.projects,
+        data: cfg.data.clone(),
+        mode: cfg.mode,
+        database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
+        bin: cfg.bin.clone(),
+        chronos_bin: fb_engine::find_bin(cfg.chronos_bin.as_deref()).ok(),
+        kind,
+    };
     let app = App {
         db,
         mode: cfg.mode,
@@ -273,6 +310,7 @@ async fn bring_up(
         started: std::time::Instant::now(),
         auth,
         rest,
+        graphql,
         realtime,
         storage,
         agents,
@@ -289,15 +327,11 @@ async fn bring_up(
         self_url: format!("http://{}", host_port(addr)),
         service_key: keys.service_role.clone(),
         settings: std::sync::Arc::new(cfg.settings.clone()),
-        projects: std::sync::Arc::new(projects::Projects::new(projects::Setup {
-            enabled: cfg.projects,
-            data: cfg.data.clone(),
-            mode: cfg.mode,
-            database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
-            bin: cfg.bin.clone(),
-            chronos_bin: fb_engine::find_bin(cfg.chronos_bin.as_deref()).ok(),
-        })),
+        projects: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Project))),
+        branches: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Branch))),
+        backups: std::sync::Arc::new(backups),
     };
+    workers.push(studio::start(&app));
     team::first_owner(&app, cfg.owner.as_ref()).await.map_err(|e| format!("the dashboard sign-in: {e}"))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());
@@ -310,6 +344,11 @@ async fn bring_up(
         }
     });
     app.projects.start(&app.external);
+    app.branches.start(&app.external);
+    if let Err(e) = log_drains::load(&app).await {
+        tracing::error!("log drains: {e}");
+    }
+    workers.extend(backups::Backups::start(&app));
     tracing::info!(%addr, mode = cfg.mode.as_str(), keys = %path.display(), "forkbase is serving");
     Ok(Up { app, addr, keys, shutdown: tx, server, pruning, listening, workers })
 }

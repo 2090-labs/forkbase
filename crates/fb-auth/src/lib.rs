@@ -1,5 +1,6 @@
-//! Sign-in for the app's people, at `/auth/v1`: email and password, emailed links and six-digit codes, Google and
-//! GitHub. Each sign-in is a session: a short-lived access token (a JWT signed EdDSA, checkable offline against
+//! Sign-in for the app's people, at `/auth/v1`: email and password, emailed links and six-digit codes, phone numbers
+//! (texted codes, or a password), social providers (Google, GitHub, Apple and the rest in `providers`), and SSO (SAML
+//! 2.0 or OIDC identity providers, in `sso`). Each sign-in is a session: a short-lived access token (a JWT signed EdDSA, checkable offline against
 //! `/auth/v1/.well-known/jwks.json`) and a refresh token that rotates on every use; a spent refresh token presented
 //! again means it was copied, and its session ends.
 //!
@@ -10,13 +11,23 @@
 //! the page trades for tokens with the PKCE verifier only it has: tokens never travel in a URL.
 
 mod admin;
+mod captcha;
 pub mod error;
+pub mod hooks;
+mod jwt;
 pub mod keys;
 pub mod mail;
+pub mod mfa;
+mod phone;
+mod providers;
 mod routes;
+mod saml;
 mod settings;
+mod sms;
 mod social;
+mod sso;
 pub mod store;
+mod xmldsig;
 
 pub use error::{Fail, Res};
 pub use keys::ApiKeys;
@@ -126,6 +137,10 @@ impl Auth {
     pub fn mailer(&self) -> Arc<mail::Mailer> {
         self.inner.live.read().unwrap_or_else(|e| e.into_inner()).mailer.clone()
     }
+    /// Whether sign-in emails go anywhere: a mailer, or the send-email hook.
+    pub fn emails_on(&self) -> bool {
+        self.mailer().on() || self.cfg().hooks.send_email.on()
+    }
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.inner.http
     }
@@ -169,7 +184,9 @@ impl Auth {
         routes::router(self.clone())
             .merge(admin::router(self.clone()))
             .merge(social::router(self.clone()))
+            .merge(sso::router(self.clone()))
             .merge(settings::router(self.clone()))
+            .merge(mfa::router(self.clone()))
             .layer(axum::middleware::from_fn_with_state(self.clone(), cors))
     }
 
@@ -248,18 +265,25 @@ pub async fn cors(State(auth): State<Auth>, req: Request, next: Next) -> Respons
             h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
         }
         h.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
-        h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("content-range, location, etag, content-disposition"));
+        h.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(
+                "content-range, location, etag, content-disposition, accept-ranges, content-length, last-modified, \
+                 upload-offset, upload-length, upload-expires, tus-resumable, tus-version, tus-extension, tus-max-size",
+            ),
+        );
         h.append(header::VARY, HeaderValue::from_static("Origin"));
         if preflight {
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+                HeaderValue::from_static("GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"),
             );
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
                 HeaderValue::from_static(
                     "authorization, apikey, content-type, prefer, range, x-client-info, accept-profile, content-profile, \
-                     x-upsert, cache-control, x-metadata",
+                     x-upsert, cache-control, x-metadata, if-none-match, if-modified-since, if-range, tus-resumable, \
+                     upload-length, upload-defer-length, upload-metadata, upload-offset, x-http-method-override, x-signature",
                 ),
             );
             h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));

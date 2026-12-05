@@ -35,16 +35,30 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/callback/{provider}` | — (from the provider) |
 | POST | `/recover`, `/reset`, `/resend` | A |
 | GET, PUT | `/user` | U |
+| POST | `/factors` | U |
+| DELETE | `/factors/{id}` | U (a verified factor: from an `aal2` session) |
+| POST | `/factors/{id}/challenge`, `/factors/{id}/verify` | U |
 | POST | `/logout?scope=` | U |
 | GET | `/.well-known/jwks.json` | — |
 | GET, POST | `/admin/users` | S |
 | GET, PUT, DELETE | `/admin/users/{id}` | S |
 | GET | `/admin/users/{id}/sessions` | S |
 | POST | `/admin/users/{id}/logout` | S |
+| GET | `/admin/users/{id}/factors` | S |
+| DELETE | `/admin/users/{id}/factors/{factor}` | S |
 | POST | `/admin/invite` | S |
 | GET | `/admin/events` | S |
 | GET | `/admin/keys` | S |
 | POST | `/admin/keys/rotate`, `/admin/keys/{kid}/retire` | S |
+| POST | `/verify` (JSON `{type: "sms"\|"phone_change"\|"email", phone\|email, token}`) | A |
+| POST | `/callback/{provider}` | — (Apple's form post) |
+| POST | `/sso` | A |
+| GET | `/sso/saml/metadata` | — |
+| POST | `/sso/saml/acs` | — (from the identity provider) |
+| GET | `/sso/saml/post?state=` | — (a page that posts the request) |
+| GET | `/sso/oidc/callback` | — (from the identity provider) |
+| GET, POST | `/admin/sso/providers` | S |
+| GET, PUT, DELETE | `/admin/sso/providers/{id}` | S |
 
 ## `/rest/v1`
 
@@ -54,6 +68,15 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, POST, PATCH, DELETE | `/{table}` | A, U, S (as RLS allows) |
 | GET (stable functions), POST | `/rpc/{function}` | A, U, S (as grants and RLS allow) |
 
+## `/graphql/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| POST | `/` (`{"query", "variables"?, "operationName"?}`, or `application/graphql`) | A, U, S (as grants and RLS allow) |
+| GET | `/?query=&variables=&operationName=` (queries only) | A, U, S |
+
+See [GraphQL](graphql.md).
+
 ## `/realtime/v1`
 
 | Method | Path | Key |
@@ -62,6 +85,8 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, POST | `/tables` | S |
 | DELETE | `/tables/{schema.table}` | S |
 | GET | `/inspect` | S |
+| POST | `/api/broadcast` | A, U, S (private messages: S, or U as `realtime.messages` insert policies allow) |
+| GET, PATCH | `/settings` (`private_only`) | S |
 
 ## `/storage/v1`
 
@@ -81,6 +106,15 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/object/sign/{bucket}/{path}?token=` | — (a signed URL) |
 | POST | `/object/upload/sign/{bucket}/{path}` | A, U, S |
 | PUT | `/object/upload/sign/{bucket}/{path}?token=` | — (a signed upload URL) |
+| POST, OPTIONS | `/upload/resumable` | A, U, S (TUS 1.0) |
+| HEAD, PATCH, DELETE | `/upload/resumable/{id}` | the same caller that started it |
+| POST | `/upload/resumable/sign`, then HEAD, PATCH, DELETE `/upload/resumable/sign/{id}` | — (`x-signature`: a signed upload URL's token) |
+| GET | `/render/image/public/{bucket}/{path}` | — (public buckets) |
+| GET | `/render/image/authenticated/{bucket}/{path}` | A, U, S |
+| GET | `/render/image/sign/{bucket}/{path}?token=` | — (a signed URL with `transform`) |
+| GET, POST | `/s3-credentials` | S (dashboard: admins) |
+| DELETE | `/s3-credentials/{id}` | S (dashboard: admins) |
+| any | `/s3`, `/s3/{bucket}`, `/s3/{bucket}/{key}` | AWS Signature V4: an S3 access key, or the anon key with a session token |
 
 ## `/vectors/v1`
 
@@ -207,14 +241,32 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | GET | `/project`, `/tables`, `/logs`, `/stats?range=1h\|24h\|7d`, `/me` | S, T |
 | POST | `/sql` | S, T admin |
 | GET | `/database?schema=`, `/connection`, `/backups` | S, T |
-| POST | `/backups`, `/backups/checkpoints`, `/backups/restore` (chronos mode) | S, T admin |
-| GET | `/backups/dump` (postgres mode) | S, T admin |
+| POST | `/backups` (both modes), `/backups/checkpoints` (chronos), `/backups/restore` (`{backup, confirm}` postgres; `{checkpoint \| at, confirm}` chronos) | S, T admin |
+| DELETE | `/backups/{name}` | S, T admin |
+| GET | `/backups/{name}/download`, `/backups/dump` (postgres mode) | S, T admin |
+| GET, POST | `/log-drains` ([observability](observability.md#log-drains)) | S, T (POST admin) |
+| PATCH, DELETE | `/log-drains/{id}` | S, T admin |
+| POST | `/log-drains/{id}/test` | S, T admin |
+| GET, POST | `/branches` ([branches](branches.md)) | S, T (POST admin) |
+| GET, DELETE | `/branches/{name}` | S, T (DELETE admin) |
+| POST | `/branches/{name}/reset` (`{confirm: true}`), `/branches/{name}/merge` (`{dry_run}`) | S, T admin |
+| GET | `/branches/{name}/keys` | S, T admin |
+| any | `/b/{name}/...`: the branch's own API (its keys; this server's service key or a member is passed as the branch's) | the branch's |
 | GET, POST | `/members` | S, T admin |
 | PATCH, DELETE | `/members/{id}` | S, T admin |
 | POST | `/members/{id}/key` | S, T admin |
 | GET | `/audit?limit=&before=&actor=` | S, T |
 | GET | `/migrations`, `/types?lang=typescript&schemas=` ([migrations](migrations.md)) | S, T |
 | POST | `/migrations` | S, T admin |
+| GET, POST | `/snippets?folder=&q=` ([snippets](dashboard.md#sql-snippets)) | S, T admin |
+| GET, PATCH, DELETE | `/snippets/{id}` (owner changes and deletes) | S, T admin |
+| GET, POST | `/sql/assist` ([assistant](dashboard.md#sql-assistant); SSE with `"stream": true`) | S, T admin |
+| GET | `/reports/{kind}?range=1h\|24h\|7d`: `api`, `auth`, `storage`, `realtime`, `database`, `jobs`, `agents` ([reports](dashboard.md#reports)) | S, T |
+| GET | `/vault/secrets`, `/vault/secrets/{id}` ([vault](vault.md); never a value) | S, T |
+| POST | `/vault/secrets` | S, T admin |
+| PATCH, DELETE | `/vault/secrets/{id}` | S, T admin |
+| POST | `/vault/secrets/{id}/reveal` (audited) | S, T admin |
+| GET | `/advisors?type=security\|performance`, `/advisors/security`, `/advisors/performance` ([advisors](advisors.md)) | S, T |
 
 T is a [team member's key](dashboard.md#team) (`fbtm_`): viewers read, operators also decide runs and jobs, admins do
 everything S does.
@@ -224,8 +276,9 @@ everything S does.
 | Where | Shape |
 |---|---|
 | `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
+| `/graphql/v1` | `{"data": null, "errors": [{"message", "locations"?}]}` with status 200 (GraphQL's); 401 without a valid key |
 | `/auth/v1` | `{"error", "message"}` |
-| `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
+| `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's); `/storage/v1/s3`: S3's `<Error><Code>` XML |
 | `/agents/v1`, `/jobs/v1`, `/functions/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
 | `/mcp` | JSON-RPC errors; a tool's failure is a result with `isError: true` |
 

@@ -3,3 +3,6 @@
 forkbase.toml
 *.log
 .DS_Store
+/.build/
+/.swiftpm/
+/Package.resolved

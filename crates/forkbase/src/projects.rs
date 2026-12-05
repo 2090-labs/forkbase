@@ -9,6 +9,9 @@
 //! the path inside the project first); any other caller (an app's anon key, a user's token) goes through untouched,
 //! for the child to check. WebSockets (realtime) are not forwarded.
 //!
+//! Dev branches (`branches`) are run the same way, as `Kind::Branch`: in `<data>/branches/<name>/`, reached at
+//! `/b/<name>/...`, a Postgres database `fb_br_<name>`.
+//!
 //! The list of projects is `<data>/projects/projects.json`. A child that ends is started again, waiting longer each
 //! time (1 s to 60 s). `Projects::stop` ends them all when this server stops.
 
@@ -33,9 +36,50 @@ const PREFIX: &str = "/platform/v1";
 pub const MOUNT: &str = "/p";
 const MAX: usize = 50;
 
-/// The path a request makes inside a project: `/p/shop/rest/v1/x` is `/rest/v1/x`; any other path is itself.
+/// What a child server is: another project, or a dev branch of this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Project,
+    Branch,
+}
+
+impl Kind {
+    /// Its folder in the data folder.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Kind::Project => "projects",
+            Kind::Branch => "branches",
+        }
+    }
+
+    /// Where its API is reached on this server.
+    pub fn mount(self) -> &'static str {
+        match self {
+            Kind::Project => MOUNT,
+            Kind::Branch => crate::branches::MOUNT,
+        }
+    }
+
+    pub fn noun(self) -> &'static str {
+        match self {
+            Kind::Project => "project",
+            Kind::Branch => "branch",
+        }
+    }
+
+    /// The Postgres database a child's data lives in.
+    pub fn pg_name(self, name: &str) -> String {
+        match self {
+            Kind::Project => format!("fb_{}", name.replace('-', "_")),
+            Kind::Branch => format!("fb_br_{}", name.replace('-', "_")),
+        }
+    }
+}
+
+/// The path a request makes inside a project or a branch: `/p/shop/rest/v1/x` (or `/b/dev/rest/v1/x`) is
+/// `/rest/v1/x`; any other path is itself.
 pub fn inner(path: &str) -> &str {
-    let Some(rest) = path.strip_prefix("/p/") else { return path };
+    let Some(rest) = path.strip_prefix("/p/").or_else(|| path.strip_prefix("/b/")) else { return path };
     match rest.find('/') {
         Some(i) => &rest[i..],
         None => "/",
@@ -51,6 +95,9 @@ pub struct Entry {
     pub created_at: i64,
     #[serde(default)]
     pub created_by: Option<String>,
+    /// A branch: how its database began (`copy` of main's data, or main's `migrations` on an empty one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -90,7 +137,11 @@ pub struct Setup {
     pub bin: Option<PathBuf>,
     /// The engine, when one is installed.
     pub chronos_bin: Option<PathBuf>,
+    pub kind: Kind,
 }
+
+/// Work done on a child's folder and database after they are made and before it starts (a branch's copy of main).
+pub type Prepare = std::pin::Pin<Box<dyn std::future::Future<Output = Res<()>> + Send>>;
 
 pub struct Projects {
     setup: Setup,
@@ -124,13 +175,8 @@ pub fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The Postgres database a project's data lives in.
-fn pg_name(name: &str) -> String {
-    format!("fb_{}", name.replace('-', "_"))
-}
-
 /// `url` with its database name replaced by `db`.
-fn with_database(url: &str, db: &str) -> String {
+pub(crate) fn with_database(url: &str, db: &str) -> String {
     let (head, query) = url.split_once('?').map_or((url, None), |(h, q)| (h, Some(q)));
     let scheme_end = head.find("://").map(|i| i + 3).unwrap_or(0);
     let base = match head[scheme_end..].find('/') {
@@ -168,16 +214,35 @@ impl Projects {
         self.setup.enabled
     }
 
-    fn folder(&self) -> PathBuf {
-        self.setup.data.join("projects")
+    pub fn kind(&self) -> Kind {
+        self.setup.kind
     }
 
-    fn dir(&self, name: &str) -> PathBuf {
+    fn folder(&self) -> PathBuf {
+        self.setup.data.join(self.setup.kind.folder())
+    }
+
+    pub(crate) fn dir(&self, name: &str) -> PathBuf {
         self.folder().join(name)
     }
 
     fn list_path(&self) -> PathBuf {
-        self.folder().join("projects.json")
+        self.folder().join(format!("{}.json", self.setup.kind.folder()))
+    }
+
+    /// postgres: the URL of a child's own database.
+    pub(crate) fn database_url_of(&self, name: &str) -> Option<String> {
+        self.setup.database_url.as_deref().map(|u| with_database(u, &self.setup.kind.pg_name(name)))
+    }
+
+    /// Every entry in the list.
+    pub(crate) fn list_entries(&self) -> Result<Vec<Entry>, String> {
+        self.read()
+    }
+
+    /// The entry of `name`, if there is one.
+    pub(crate) fn entry(&self, name: &str) -> Result<Option<Entry>, String> {
+        Ok(self.read()?.into_iter().find(|e| e.name == name))
     }
 
     fn read(&self) -> Result<Vec<Entry>, String> {
@@ -220,8 +285,8 @@ impl Projects {
         }
     }
 
-    fn url_of(&self, name: &str) -> String {
-        format!("{}{MOUNT}/{name}", self.external.lock().unwrap())
+    pub(crate) fn url_of(&self, name: &str) -> String {
+        format!("{}{}/{name}", self.external.lock().unwrap(), self.setup.kind.mount())
     }
 
     /// The program children run.
@@ -245,7 +310,7 @@ impl Projects {
         database.insert("mode".into(), e.database.clone().into());
         if e.database == "postgres" {
             let base = self.setup.database_url.as_deref().ok_or("a postgres project needs this server on Postgres")?;
-            database.insert("url".into(), with_database(base, &pg_name(&e.name)).into());
+            database.insert("url".into(), with_database(base, &self.setup.kind.pg_name(&e.name)).into());
         }
         t.insert("database".into(), database.into());
         let mut chronos = toml::Table::new();
@@ -258,7 +323,8 @@ impl Projects {
         auth.insert("external_url".into(), self.url_of(&e.name).into());
         t.insert("auth".into(), auth.into());
         let text = format!(
-            "# Made by the main Forkbase server for the project {:?}; written again at each start.\n{}",
+            "# Made by the main Forkbase server for the {} {:?}; written again at each start.\n{}",
+            self.setup.kind.noun(),
             e.name,
             toml::to_string(&t).map_err(|err| err.to_string())?
         );
@@ -439,9 +505,10 @@ impl Projects {
         let names: Vec<String> = list.iter().map(|p| p["name"].as_str().unwrap_or_default().to_string()).collect();
         let dirs: Vec<PathBuf> = names.iter().map(|n| self.dir(n)).collect();
         let disk = tokio::task::spawn_blocking(move || dirs.iter().map(|d| folder_size(d)).collect::<Vec<u64>>()).await.unwrap_or_default();
-        let pg: Vec<String> = list.iter().filter(|p| p["database"] == "postgres").map(|p| pg_name(p["name"].as_str().unwrap_or_default())).collect();
+        let kind = self.setup.kind;
+        let pg: Vec<String> = list.iter().filter(|p| p["database"] == "postgres").map(|p| kind.pg_name(p["name"].as_str().unwrap_or_default())).collect();
         let db = if pg.is_empty() { HashMap::new() } else { self.pg_sizes(&pg).await.unwrap_or_default() };
-        let mut m: HashMap<String, u64> = names.iter().zip(disk).map(|(n, d)| (n.clone(), d + db.get(&pg_name(n)).copied().unwrap_or(0))).collect();
+        let mut m: HashMap<String, u64> = names.iter().zip(disk).map(|(n, d)| (n.clone(), d + db.get(&kind.pg_name(n)).copied().unwrap_or(0))).collect();
         m.insert("main".into(), main_size(app).await);
         *self.sizes.lock().unwrap() = Some((std::time::Instant::now(), m.clone()));
         m
@@ -457,29 +524,73 @@ impl Projects {
     }
 
     /// The project's port and service key, while it runs.
-    fn target(&self, name: &str) -> Result<(u16, String), Fail> {
+    pub(crate) fn target(&self, name: &str) -> Result<(u16, String), Fail> {
+        let noun = self.setup.kind.noun();
         let children = self.children.lock().unwrap();
         let Some(c) = children.get(name) else {
-            return Err(Fail::not_found(format!("there is no project {name:?}")));
+            return Err(Fail::not_found(format!("there is no {noun} {name:?}")));
         };
         let l = c.live.lock().unwrap();
         match (&l.key, l.status) {
             (Some(k), "running") => Ok((l.port, k.clone())),
             _ => Err(Fail::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "project",
+                noun,
                 match &l.error {
-                    Some(e) if l.status == "failed" => format!("the project {name} is not running: {e}"),
-                    _ => format!("the project {name} is {}: try again in a moment", l.status),
+                    Some(e) if l.status == "failed" => format!("the {noun} {name} is not running: {e}"),
+                    _ => format!("the {noun} {name} is {}: try again in a moment", l.status),
                 },
             )),
         }
     }
 
+    /// Waits until the child answers (at most `limit`): its port and service key.
+    pub(crate) async fn wait_running(&self, name: &str, limit: Duration) -> Res<(u16, String)> {
+        let until = tokio::time::Instant::now() + limit;
+        loop {
+            match self.target(name) {
+                Ok(t) => return Ok(t),
+                Err(f) if f.status == StatusCode::NOT_FOUND => return Err(f),
+                Err(f) => {
+                    let failed = self.children.lock().unwrap().get(name).is_some_and(|c| c.live.lock().unwrap().status == "failed");
+                    if failed || tokio::time::Instant::now() > until {
+                        return Err(f);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+
+    /// A call to a running child's API with its own service key.
+    pub(crate) async fn call(&self, name: &str, method: reqwest::Method, path: &str, body: Option<&Value>) -> Res<Value> {
+        let (port, key) = self.target(name)?;
+        let mut r = self.http.request(method, format!("http://127.0.0.1:{port}{path}")).header("apikey", &key).bearer_auth(&key).timeout(Duration::from_secs(660));
+        if let Some(b) = body {
+            r = r.json(b);
+        }
+        let noun = self.setup.kind.noun();
+        let res = r.send().await.map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, noun, format!("the {noun} {name} did not answer: {e}")))?;
+        let status = res.status();
+        let v: Value = res.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let msg = v["message"].as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            return Err(Fail::new(StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), noun, format!("the {noun} {name}: {path}: {msg}")));
+        }
+        Ok(v)
+    }
+
     /// Makes a project: its folder, its database, and starts it.
     pub async fn create(self: &Arc<Self>, name: &str, database: Option<&str>, by: Option<String>) -> Res<Value> {
+        self.create_with(name, database, by, None, None).await
+    }
+
+    /// Makes a child: its folder, its database, then `prepare` (a branch's copy), and starts it. When `prepare` fails,
+    /// what was made is taken away again.
+    pub async fn create_with(self: &Arc<Self>, name: &str, database: Option<&str>, by: Option<String>, from: Option<String>, prepare: Option<Prepare>) -> Res<Value> {
+        let noun = self.setup.kind.noun();
         if !self.setup.enabled {
-            return Err(Fail::bad("projects are made on the main server, not inside a project"));
+            return Err(Fail::bad(format!("a {noun} is made on the main server, not inside a project or a branch")));
         }
         check_name(name).map_err(Fail::bad)?;
         let database = database.unwrap_or(self.setup.mode.as_str());
@@ -499,19 +610,26 @@ impl Projects {
         let _one = self.changing.lock().await;
         let mut list = self.read().map_err(Fail::internal)?;
         if list.iter().any(|e| e.name == name) {
-            return Err(Fail::conflict(format!("there is a project {name} already")));
+            return Err(Fail::conflict(format!("there is a {noun} {name} already")));
         }
         if list.len() >= MAX {
-            return Err(Fail::bad(format!("one install holds at most {MAX} projects")));
+            return Err(Fail::bad(format!("one install holds at most {MAX} of them ({noun})")));
         }
         if self.dir(name).exists() {
             return Err(Fail::conflict(format!("{} is there already: delete it, or pick another name", self.dir(name).display())));
         }
+        let pg = self.setup.kind.pg_name(name);
         if database == "postgres" {
-            let sql = format!("create database {}", pg_name(name));
+            let sql = format!("create database {pg}");
             self.admin_sql(&sql).await.map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "database", format!("making the database: {e}")))?;
         }
-        let e = Entry { name: name.to_string(), database: database.to_string(), created_at: now_ms(), created_by: by };
+        if let Some(p) = prepare {
+            if let Err(f) = p.await {
+                self.undo_make(name, database == "postgres").await;
+                return Err(f);
+            }
+        }
+        let e = Entry { name: name.to_string(), database: database.to_string(), created_at: now_ms(), created_by: by, from };
         list.push(e.clone());
         self.write(list).map_err(Fail::internal)?;
         self.spawn(e);
@@ -519,10 +637,56 @@ impl Projects {
         Ok(out)
     }
 
+    /// After a failed make: drops the database and deletes the folder, saying so when that fails too.
+    async fn undo_make(&self, name: &str, postgres: bool) {
+        if postgres {
+            let sql = format!("drop database if exists {} with (force)", self.setup.kind.pg_name(name));
+            if let Err(e) = self.admin_sql(&sql).await {
+                tracing::error!(name, "dropping a half-made database: {e}");
+            }
+        }
+        let dir = self.dir(name);
+        if dir.exists()
+            && let Err(e) = std::fs::remove_dir_all(&dir)
+        {
+            tracing::error!(name, "deleting a half-made folder {}: {e}", dir.display());
+        }
+    }
+
+    /// Stops a child, makes its database again (postgres: dropped and made empty; chronos: its engine folder
+    /// deleted), runs `prepare`, and starts it again. Its secrets (and so its keys' signing secret) stay.
+    pub async fn reset(self: &Arc<Self>, name: &str, prepare: Option<Prepare>) -> Res<Entry> {
+        let noun = self.setup.kind.noun();
+        let _one = self.changing.lock().await;
+        let Some(e) = self.read().map_err(Fail::internal)?.into_iter().find(|e| e.name == name) else {
+            return Err(Fail::not_found(format!("there is no {noun} {name:?}")));
+        };
+        self.halt(name).await;
+        if e.database == "postgres" {
+            let pg = self.setup.kind.pg_name(name);
+            self.admin_sql(&format!("drop database if exists {pg} with (force)"))
+                .await
+                .and(self.admin_sql(&format!("create database {pg}")).await)
+                .map_err(|err| Fail::new(StatusCode::BAD_GATEWAY, "database", format!("making the database again: {err}")))?;
+        } else {
+            let db = self.dir(name).join("chronos").join("db");
+            if db.exists() {
+                std::fs::remove_dir_all(&db).map_err(|err| Fail::internal(format!("{}: {err}", db.display())))?;
+            }
+        }
+        let prepared = match prepare {
+            Some(p) => p.await,
+            None => Ok(()),
+        };
+        // started again either way: a failed copy leaves an empty database, said so in the answer
+        self.spawn(e.clone());
+        prepared.map(|_| e)
+    }
+
     pub async fn restart(self: &Arc<Self>, name: &str) -> Res<()> {
         let _one = self.changing.lock().await;
         let e = self.read().map_err(Fail::internal)?.into_iter().find(|e| e.name == name);
-        let Some(e) = e else { return Err(Fail::not_found(format!("there is no project {name:?}"))) };
+        let Some(e) = e else { return Err(Fail::not_found(format!("there is no {} {name:?}", self.setup.kind.noun()))) };
         self.halt(name).await;
         self.spawn(e);
         Ok(())
@@ -541,12 +705,12 @@ impl Projects {
         let _one = self.changing.lock().await;
         let mut list = self.read().map_err(Fail::internal)?;
         let Some(i) = list.iter().position(|e| e.name == name) else {
-            return Err(Fail::not_found(format!("there is no project {name:?}")));
+            return Err(Fail::not_found(format!("there is no {} {name:?}", self.setup.kind.noun())));
         };
         let e = list.remove(i);
         self.halt(name).await;
         if e.database == "postgres" {
-            let sql = format!("drop database if exists {} with (force)", pg_name(name));
+            let sql = format!("drop database if exists {} with (force)", self.setup.kind.pg_name(name));
             self.admin_sql(&sql).await.map_err(|err| Fail::new(StatusCode::BAD_GATEWAY, "database", format!("dropping the database: {err}")))?;
         }
         let dir = self.dir(name);
@@ -565,7 +729,7 @@ impl Projects {
     }
 
     /// A statement on this server's Postgres, outside a transaction (create and drop database need that).
-    async fn admin_sql(&self, sql: &str) -> Result<(), String> {
+    pub(crate) async fn admin_sql(&self, sql: &str) -> Result<(), String> {
         let c = self.pg().await?;
         c.batch_execute(sql).await.map_err(|e| fb_db::sql_words(&e))
     }
@@ -671,11 +835,13 @@ async fn delete(State(app): State<App>, h: HeaderMap, Path(name): Path<String>) 
 }
 
 async fn proxy_root(State(app): State<App>, Path(name): Path<String>, req: Request) -> Response {
-    forward(app, name, req).await.unwrap_or_else(|f| f.into_response())
+    let set = app.projects.clone();
+    forward(app, set, name, req).await.unwrap_or_else(|f| f.into_response())
 }
 
 async fn proxy(State(app): State<App>, Path((name, _rest)): Path<(String, String)>, req: Request) -> Response {
-    forward(app, name, req).await.unwrap_or_else(|f| f.into_response())
+    let set = app.projects.clone();
+    forward(app, set, name, req).await.unwrap_or_else(|f| f.into_response())
 }
 
 /// Headers that belong to one connection, not the request.
@@ -685,15 +851,17 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("bearer ")))
 }
 
-async fn forward(app: App, name: String, req: Request) -> Res<Response> {
+/// Forwards a request to the child `name` of `set` (a project or a branch).
+pub(crate) async fn forward(app: App, set: Arc<Projects>, name: String, req: Request) -> Res<Response> {
+    let noun = set.kind().noun();
     if req.headers().contains_key(header::UPGRADE) {
         return Err(Fail::new(
             StatusCode::NOT_IMPLEMENTED,
-            "project",
-            "realtime (WebSockets) is not forwarded to a project: connect to the project's server directly",
+            noun,
+            format!("realtime (WebSockets) is not forwarded to a {noun}: connect to its server directly"),
         ));
     }
-    let (port, child_key) = app.projects.target(&name)?;
+    let (port, child_key) = set.target(&name)?;
     let (parts, body) = req.into_parts();
     let path = inner(parts.uri.path());
     let url = match parts.uri.query() {
@@ -701,6 +869,12 @@ async fn forward(app: App, name: String, req: Request) -> Res<Response> {
         None => format!("http://127.0.0.1:{port}{path}"),
     };
     let mut headers = parts.headers.clone();
+    // the host the client addressed (S3 signatures sign it; the child is reached at 127.0.0.1)
+    if !headers.contains_key("x-forwarded-host")
+        && let Some(host) = parts.headers.get(header::HOST).cloned()
+    {
+        headers.insert("x-forwarded-host", host);
+    }
     for h in HOP {
         headers.remove(*h);
     }
@@ -716,15 +890,14 @@ async fn forward(app: App, name: String, req: Request) -> Res<Response> {
     }
     // the gate's member header is not the project's to trust
     headers.remove(fb_core::MEMBER_HEADER);
-    let res = app
-        .projects
+    let res = set
         .http
         .request(parts.method.clone(), url)
         .headers(headers)
         .body(reqwest::Body::wrap_stream(body.into_data_stream()))
         .send()
         .await
-        .map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "project", format!("the project {name} did not answer: {e}")))?;
+        .map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, noun, format!("the {noun} {name} did not answer: {e}")))?;
     let mut out = Response::builder().status(res.status().as_u16());
     for (k, v) in res.headers() {
         if !HOP.contains(&k.as_str()) {
@@ -745,6 +918,8 @@ mod tests {
         assert_eq!(inner("/p/shop/"), "/");
         assert_eq!(inner("/platform/v1/sql"), "/platform/v1/sql");
         assert_eq!(inner("/pages"), "/pages");
+        assert_eq!(inner("/b/dev/rest/v1/items"), "/rest/v1/items");
+        assert_eq!(inner("/branches"), "/branches");
     }
 
     #[test]
@@ -754,7 +929,8 @@ mod tests {
         for bad in ["s", "Shop", "2shop", "shop-", "shop_x", "main", "a/b", &"x".repeat(33)] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
-        assert_eq!(pg_name("my-shop"), "fb_my_shop");
+        assert_eq!(Kind::Project.pg_name("my-shop"), "fb_my_shop");
+        assert_eq!(Kind::Branch.pg_name("my-dev"), "fb_br_my_dev");
     }
 
     #[test]

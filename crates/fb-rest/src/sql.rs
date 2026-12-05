@@ -1,9 +1,10 @@
 //! A `Query` as SQL. Names are checked against the schema cache and quoted; every value is a parameter, cast to its
 //! column's type. The SQL is plain enough for Postgres and the Chronos engine alike: correlated subqueries for
-//! embedded tables (no lateral joins), `json_agg` for the result, `json_populate_record(set)` to read bodies.
+//! embedded tables (no lateral joins), at any depth, `exists` for `!inner` and for junction tables, `json_agg` for the
+//! result, `json_populate_record(set)` to read bodies. A read is always one statement.
 
 use crate::error::{Res, RestError};
-use crate::query::{Cond, Item, Op, Order, Query, Val};
+use crate::query::{Cond, Item, Op, Order, Query, Sub, Val};
 use crate::schema::{Function, Returns, Schema, Table, ident};
 use serde_json::Value;
 
@@ -97,44 +98,81 @@ fn where_clause(s: &mut Stmt, t: &Table, q: Option<&str>, filters: &[Cond]) -> R
     Ok(format!(" where {}", parts.join(" and ")))
 }
 
-fn order_clause(t: &Table, q: Option<&str>, order: &[Order]) -> Res<String> {
-    if order.is_empty() {
-        // a stable order, so pages don't overlap
-        return Ok(if t.pk.is_empty() {
-            String::new()
-        } else {
-            format!(" order by {}", t.pk.iter().map(|c| qcol(q, c)).collect::<Vec<_>>().join(", "))
-        });
-    }
-    let mut parts = vec![];
-    for o in order {
-        column(t, &o.col)?;
-        let mut p = format!("{} {}", qcol(q, &o.col), if o.desc { "desc" } else { "asc" });
-        match o.nulls_first {
-            Some(true) => p.push_str(" nulls first"),
-            Some(false) => p.push_str(" nulls last"),
-            None => {}
-        }
-        parts.push(p);
-    }
-    Ok(format!(" order by {}", parts.join(", ")))
+/// How an embedded table joins its parent.
+enum Join<'a> {
+    /// `other.their = parent.ours`; `one`: at most one row (a many-to-one key, or one-to-one).
+    Direct { their: String, ours: String, one: bool },
+    /// Through a junction table whose key holds both foreign keys: `junction.j_ours -> parent.ours` and
+    /// `junction.j_theirs -> other.theirs`. Always many rows.
+    Junction { junction: &'a Table, j_ours: String, ours: String, j_theirs: String, theirs: String },
 }
 
-/// The relationship `rel` from table `t`: (the other table, its column, `t`'s column, whether it is one row).
-fn relation<'a>(schema: &'a Schema, t: &Table, rel: &str, hint: Option<&str>) -> Res<(&'a Table, String, String, bool)> {
+impl Join<'_> {
+    fn one(&self) -> bool {
+        matches!(self, Join::Direct { one: true, .. })
+    }
+
+    /// The condition joining `alias` (the embedded table) to `parent`; `j` names the junction's alias.
+    fn on(&self, parent: &str, alias: &str, j: &str) -> String {
+        match self {
+            Join::Direct { their, ours, .. } => format!("{alias}.{} = {parent}.{}", ident(their), ident(ours)),
+            Join::Junction { junction, j_ours, ours, j_theirs, theirs } => format!(
+                "exists (select 1 from {} as {j} where {j}.{} = {alias}.{} and {j}.{} = {parent}.{})",
+                junction.sql(),
+                ident(j_theirs),
+                ident(theirs),
+                ident(j_ours),
+                ident(ours)
+            ),
+        }
+    }
+}
+
+/// The relationship `rel` from table `t`: the other table and how it joins. A foreign key either way, or a junction
+/// table whose primary key holds a foreign key to each (many-to-many); `hint` picks one of several by the key's name,
+/// its column, or the junction's name.
+fn relation<'a>(schema: &'a Schema, t: &Table, rel: &str, hint: Option<&str>) -> Res<(&'a Table, Join<'a>)> {
     let mut found = vec![];
     for f in &schema.fks {
         let fits = |col: &str| hint.is_none_or(|h| h == col || h == f.name);
         // t.column -> rel.ref_column: one row of rel
         if f.schema == t.schema && f.table == t.name && f.ref_table == rel && fits(&f.column) {
             if let Some(o) = schema.table(&f.ref_schema, &f.ref_table) {
-                found.push((o, f.ref_column.clone(), f.column.clone(), true));
+                found.push((o, Join::Direct { their: f.ref_column.clone(), ours: f.column.clone(), one: true }));
             }
         }
-        // rel.column -> t.ref_column: many rows of rel
+        // rel.column -> t.ref_column: many rows of rel (one, if that column is rel's whole key)
         if f.ref_schema == t.schema && f.ref_table == t.name && f.table == rel && fits(&f.column) {
             if let Some(o) = schema.table(&f.schema, &f.table) {
-                found.push((o, f.column.clone(), f.ref_column.clone(), false));
+                let one = o.pk.len() == 1 && o.pk[0] == f.column;
+                found.push((o, Join::Direct { their: f.column.clone(), ours: f.ref_column.clone(), one }));
+            }
+        }
+    }
+    // junctions: j.a -> t and j.b -> rel, both of j's key
+    for f1 in schema.fks.iter().filter(|f| f.ref_schema == t.schema && f.ref_table == t.name) {
+        let Some(j) = schema.table(&f1.schema, &f1.table) else { continue };
+        if (j.schema == t.schema && j.name == t.name) || j.name == rel || !j.pk.contains(&f1.column) {
+            continue;
+        }
+        for f2 in schema.fks.iter().filter(|f| f.schema == j.schema && f.table == j.name && f.ref_table == rel) {
+            if (f2.name == f1.name && f2.column == f1.column) || !j.pk.contains(&f2.column) {
+                continue;
+            }
+            if hint.is_some_and(|h| h != j.name && h != f1.name && h != f2.name && h != f1.column && h != f2.column) {
+                continue;
+            }
+            if let Some(o) = schema.table(&f2.ref_schema, &f2.ref_table) {
+                found.push((
+                    o,
+                    Join::Junction {
+                        junction: j,
+                        j_ours: f1.column.clone(),
+                        ours: f1.ref_column.clone(),
+                        j_theirs: f2.column.clone(),
+                        theirs: f2.ref_column.clone(),
+                    },
+                ));
             }
         }
     }
@@ -145,45 +183,285 @@ fn relation<'a>(schema: &'a Schema, t: &Table, rel: &str, hint: Option<&str>) ->
             "PGRST200",
             format!("no foreign key joins {} and {rel}", t.name),
         )
-        .hint("embedding follows single-column foreign keys between served tables")),
+        .hint("embedding follows single-column foreign keys between served tables, or a junction table whose primary key holds a key to each")),
         _ => Err(RestError::new(
             axum::http::StatusCode::MULTIPLE_CHOICES,
             "PGRST201",
-            format!("more than one foreign key joins {} and {rel}", t.name),
+            format!("more than one relationship joins {} and {rel}", t.name),
         )
-        .hint(format!("name the column: {rel}!<column>(...)"))),
+        .hint(format!("name the foreign key, its column or the junction table: {rel}!<name>(...)"))),
     }
 }
 
-fn select_list(s: &Schema, t: &Table, q: &str, items: &[Item], depth: u8) -> Res<String> {
-    let mut parts = vec![];
-    for it in items {
-        match it {
-            Item::Star => parts.push(format!("{q}.*")),
-            Item::Col { name, alias } => {
-                column(t, name)?;
-                parts.push(match alias {
-                    Some(a) => format!("{} as {}", qcol(Some(q), name), ident(a)),
-                    None => qcol(Some(q), name),
-                });
-            }
-            Item::Embed { rel, hint, alias, items } => {
-                if depth > 0 {
-                    return Err(RestError::parse("tables embed one level deep"));
-                }
-                let (o, their, ours, one) = relation(s, t, rel, hint.as_deref())?;
-                let inner = select_list(s, o, "t1", items, depth + 1)?;
-                let from = format!("select {inner} from {} as t1 where t1.{} = {q}.{}", o.sql(), ident(&their), ident(&ours));
-                let name = ident(alias.as_deref().unwrap_or(rel));
-                parts.push(if one {
-                    format!("(select row_to_json(e) from ({from} limit 1) e) as {name}")
-                } else {
-                    format!("(select coalesce(json_agg(e), '[]') from ({from}) e) as {name}")
-                });
-            }
+/// One entry of a select list: an expression, and the name it is given (`bare`: the expression names itself).
+struct Sel {
+    expr: String,
+    name: String,
+    bare: bool,
+}
+
+impl Sel {
+    fn sql(&self) -> String {
+        if self.bare { self.expr.clone() } else { format!("{} as {}", self.expr, ident(&self.name)) }
+    }
+}
+
+/// Postgres takes at most 100 arguments to a function: 50 key/value pairs to `json_build_object`.
+const MAX_PAIRS: usize = 50;
+
+/// An embedded row of table alias `b` as JSON: `row_to_json(b)` for `*` alone, else `json_build_object` of each
+/// entry of `cols` (its select list, `*` expanded). None: too many entries for one call.
+fn embed_object(b: &str, items: &[Item], cols: &[Sel]) -> Option<String> {
+    if matches!(items, [Item::Star]) {
+        return Some(format!("row_to_json({b})"));
+    }
+    if cols.len() > MAX_PAIRS {
+        return None;
+    }
+    let pairs = cols.iter().map(|c| format!("'{}', {}", c.name.replace('\'', "''"), c.expr)).collect::<Vec<_>>();
+    Some(format!("json_build_object({})", pairs.join(", ")))
+}
+
+/// The embed among `items` reached by `name` (its alias, else its table).
+fn embed_named<'i>(items: &'i [Item], name: &str) -> Option<&'i Item> {
+    items.iter().find(|i| i.embed_name() == Some(name))
+}
+
+/// Builds a read's SQL: the select list, the filters, the order, at every depth, noting which embed paths of the
+/// query string were used (one that names no embed is an error, not ignored).
+struct Build<'a> {
+    s: &'a Schema,
+    q: &'a Query,
+    used: std::collections::BTreeSet<String>,
+}
+
+fn path_key(path: &[String]) -> String {
+    path.join(".")
+}
+
+impl<'a> Build<'a> {
+    fn new(s: &'a Schema, q: &'a Query) -> Build<'a> {
+        Build { s, q, used: Default::default() }
+    }
+
+    fn sub(&mut self, path: &[String]) -> Option<&'a Sub> {
+        let k = path_key(path);
+        let q: &'a Query = self.q;
+        let found = q.embeds.get(&k);
+        if found.is_some() {
+            self.used.insert(k);
+        }
+        found
+    }
+
+    /// Every embed path of the query string was an embed of the select.
+    fn check_used(&self) -> Res<()> {
+        match self.q.embeds.keys().find(|k| !self.used.contains(*k)) {
+            Some(k) => Err(RestError::parse(format!("{k}: there is no embedded table {k} in select")).hint("filter an embed by its alias, or by its table's name when it has none: author.name=eq.x")),
+            None => Ok(()),
         }
     }
-    Ok(parts.join(", "))
+
+    /// The select list of `t` (aliased `a`) at `depth`; `expand`: `*` as each column (for a spread).
+    fn list(&mut self, st: &mut Stmt, t: &Table, a: &str, items: &[Item], path: &[String], depth: u8, expand: bool) -> Res<Vec<Sel>> {
+        let mut out = vec![];
+        for it in items {
+            match it {
+                Item::Star if expand => {
+                    out.extend(t.columns.iter().map(|c| Sel { expr: qcol(Some(a), &c.name), name: c.name.clone(), bare: false }))
+                }
+                Item::Star => out.push(Sel { expr: format!("{a}.*"), name: "*".into(), bare: true }),
+                Item::Col { name, alias } => {
+                    column(t, name)?;
+                    out.push(match alias {
+                        Some(al) => Sel { expr: qcol(Some(a), name), name: al.clone(), bare: false },
+                        None => Sel { expr: qcol(Some(a), name), name: name.clone(), bare: true },
+                    });
+                }
+                Item::Embed { rel, hint, items: inner, spread, .. } => {
+                    let (o, join) = relation(self.s, t, rel, hint.as_deref())?;
+                    let name = it.embed_name().unwrap_or(rel).to_string();
+                    let mut p = path.to_vec();
+                    p.push(name.clone());
+                    let b = format!("t{}", depth + 1);
+                    let wh = self.embed_where(st, o, &join, a, &b, depth + 1, inner, &p)?;
+                    if *spread {
+                        if !join.one() {
+                            return Err(RestError::parse(format!("...{rel}: only a to-one embed spreads into its parent")));
+                        }
+                        let cols = self.list(st, o, &b, inner, &p, depth + 1, true)?;
+                        for c in cols {
+                            out.push(Sel {
+                                expr: format!("(select {} from {} as {b} where {wh} limit 1)", c.expr, o.sql()),
+                                name: c.name,
+                                bare: false,
+                            });
+                        }
+                        continue;
+                    }
+                    // Each embed is a scalar subquery over its table that builds the object itself: no derived table
+                    // (`from (select ...) e`), since the Chronos engine resolves a derived table's outer references
+                    // only against the top-level query, and an embed below the first level refers to its parent.
+                    let cols = self.list(st, o, &b, inner, &p, depth + 1, true)?;
+                    let object = embed_object(&b, inner, &cols);
+                    let paging = if join.one() { None } else { self.q.embeds.get(&path_key(&p)).cloned() };
+                    let paged = paging.as_ref().is_some_and(|s| s.limit.is_some() || s.offset.is_some());
+                    let expr = match object {
+                        Some(obj) if join.one() => format!("(select {obj} from {} as {b} where {wh} limit 1)", o.sql()),
+                        Some(obj) if !paged || !o.pk.is_empty() => {
+                            let sub = paging.unwrap_or_default();
+                            let o_sql = if sub.order.is_empty() && !paged {
+                                String::new()
+                            } else {
+                                self.order(o, &b, &sub.order, inner, depth + 1)?
+                            };
+                            let mut wh = wh;
+                            if paged {
+                                // the page's rows, picked by their key in a subquery (a `where`, not a derived
+                                // table), then aggregated in the same order
+                                let pb = format!("p{}", depth + 1);
+                                let pwh = self.embed_where(st, o, &join, a, &pb, depth + 1, inner, &p)?;
+                                let mut p_sql = self.order(o, &pb, &sub.order, inner, depth + 1)?;
+                                if let Some(l) = sub.limit {
+                                    p_sql.push_str(&format!(" limit {l}"));
+                                }
+                                if let Some(f) = sub.offset {
+                                    p_sql.push_str(&format!(" offset {f}"));
+                                }
+                                let key = |al: &str| o.pk.iter().map(|c| qcol(Some(al), c)).collect::<Vec<_>>().join(", ");
+                                let (ours, theirs) = if o.pk.len() == 1 { (key(&b), key(&pb)) } else { (format!("({})", key(&b)), key(&pb)) };
+                                wh = format!("{wh} and {ours} in (select {theirs} from {} as {pb} where {pwh}{p_sql})", o.sql());
+                            }
+                            format!("(select coalesce(json_agg({obj}{o_sql}), '[]') from {} as {b} where {wh})", o.sql())
+                        }
+                        // too many columns for one json_build_object, or a page of a table without a key: a derived
+                        // table (works on Postgres at any depth, on the engine at the first level)
+                        _ => {
+                            let list = cols.iter().map(Sel::sql).collect::<Vec<_>>().join(", ");
+                            let from = format!("select {list} from {} as {b} where {wh}", o.sql());
+                            if join.one() {
+                                format!("(select row_to_json(e) from ({from} limit 1) e)")
+                            } else {
+                                let sub = paging.unwrap_or_default();
+                                let mut o_sql = self.order(o, &b, &sub.order, inner, depth + 1)?;
+                                if let Some(l) = sub.limit {
+                                    o_sql.push_str(&format!(" limit {l}"));
+                                }
+                                if let Some(f) = sub.offset {
+                                    o_sql.push_str(&format!(" offset {f}"));
+                                }
+                                format!("(select coalesce(json_agg(e), '[]') from ({from}{o_sql}) e)")
+                            }
+                        }
+                    };
+                    out.push(Sel { expr, name, bare: false });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// What an embedded table's rows must meet: the join to its parent, its filters, and each of its `!inner`
+    /// embeds having a match.
+    #[allow(clippy::too_many_arguments)]
+    fn embed_where(&mut self, st: &mut Stmt, o: &Table, join: &Join, parent: &str, b: &str, depth: u8, items: &[Item], path: &[String]) -> Res<String> {
+        let mut parts = vec![join.on(parent, b, &format!("j{depth}"))];
+        if let Some(sub) = self.sub(path) {
+            for c in &sub.filters {
+                parts.push(cond(st, o, Some(b), c)?);
+            }
+        }
+        parts.extend(self.inner_exists(st, o, b, items, path, depth)?);
+        Ok(parts.join(" and "))
+    }
+
+    /// `exists (...)` for each `!inner` embed among `items` of `t` (aliased `a`).
+    fn inner_exists(&mut self, st: &mut Stmt, t: &Table, a: &str, items: &[Item], path: &[String], depth: u8) -> Res<Vec<String>> {
+        let mut out = vec![];
+        for it in items {
+            if let Item::Embed { inner: true, .. } = it {
+                out.push(self.exists(st, t, a, it, path, depth)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `exists (select 1 from <embed> where <its conditions>)` for the embed `it` of `t` (aliased `a`).
+    fn exists(&mut self, st: &mut Stmt, t: &Table, a: &str, it: &Item, path: &[String], depth: u8) -> Res<String> {
+        let Item::Embed { rel, hint, items, .. } = it else { return Ok("true".into()) };
+        let (o, join) = relation(self.s, t, rel, hint.as_deref())?;
+        let mut p = path.to_vec();
+        p.push(it.embed_name().unwrap_or(rel).to_string());
+        let b = format!("t{}", depth + 1);
+        let wh = self.embed_where(st, o, &join, a, &b, depth + 1, items, &p)?;
+        Ok(format!("exists (select 1 from {} as {b} where {wh})", o.sql()))
+    }
+
+    /// The top level's `where`: its filters (`embed=is.null` / `embed=not.is.null` on an embed's name test whether
+    /// it has a row), and each `!inner` embed having a match.
+    fn top_where(&mut self, st: &mut Stmt, t: &Table, a: &str) -> Res<String> {
+        let q: &'a Query = self.q;
+        let mut parts = vec![];
+        for c in &q.filters {
+            let (leaf, negated) = match c {
+                Cond::Not(x) => (&**x, true),
+                x => (x, false),
+            };
+            if let Cond::Leaf { col, op: Op::Is, val: Val::One(v) } = leaf
+                && v == "null"
+                && t.column(col).is_none()
+                && let Some(it) = embed_named(&q.select, col)
+            {
+                let e = self.exists(st, t, a, it, &[], 0)?;
+                parts.push(if negated { e } else { format!("not {e}") });
+                continue;
+            }
+            parts.push(cond(st, t, Some(a), c)?);
+        }
+        parts.extend(self.inner_exists(st, t, a, &q.select, &[], 0)?);
+        Ok(if parts.is_empty() { String::new() } else { format!(" where {}", parts.join(" and ")) })
+    }
+
+    /// `order by` for `t` (aliased `a`), whose embeds are `items`: its own columns, and columns of to-one embeds
+    /// (`author(name)`), read with a subquery. No order: the primary key, so pages don't overlap.
+    fn order(&mut self, t: &Table, a: &str, order: &[Order], items: &[Item], depth: u8) -> Res<String> {
+        if order.is_empty() {
+            return Ok(if t.pk.is_empty() {
+                String::new()
+            } else {
+                format!(" order by {}", t.pk.iter().map(|c| qcol(Some(a), c)).collect::<Vec<_>>().join(", "))
+            });
+        }
+        let mut parts = vec![];
+        for o in order {
+            let expr = self.order_expr(t, a, &o.path, &o.col, items, depth)?;
+            let mut p = format!("{expr} {}", if o.desc { "desc" } else { "asc" });
+            match o.nulls_first {
+                Some(true) => p.push_str(" nulls first"),
+                Some(false) => p.push_str(" nulls last"),
+                None => {}
+            }
+            parts.push(p);
+        }
+        Ok(format!(" order by {}", parts.join(", ")))
+    }
+
+    fn order_expr(&mut self, t: &Table, a: &str, path: &[String], col: &str, items: &[Item], depth: u8) -> Res<String> {
+        let Some((first, rest)) = path.split_first() else {
+            column(t, col)?;
+            return Ok(qcol(Some(a), col));
+        };
+        let Some(Item::Embed { rel, hint, items: inner, .. }) = embed_named(items, first) else {
+            return Err(RestError::parse(format!("order {first}(...): there is no embedded table {first} in select")));
+        };
+        let (o, join) = relation(self.s, t, rel, hint.as_deref())?;
+        if !join.one() {
+            return Err(RestError::parse(format!("order {first}(...): {first} is many rows; order by a to-one embed's column")));
+        }
+        let b = format!("o{}", depth + 1);
+        let inner_expr = self.order_expr(o, &b, rest, col, inner, depth + 1)?;
+        Ok(format!("(select {inner_expr} from {} as {b} where {} limit 1)", o.sql(), join.on(a, &b, &format!("oj{}", depth + 1))))
+    }
 }
 
 /// The rows a read returns, as one JSON array (`text`), and, if `count`, the number of rows matching in all.
@@ -195,16 +473,18 @@ pub fn read(s: &Schema, t: &Table, q: &Query, limit: u64, offset: u64, count: bo
 #[allow(clippy::too_many_arguments)]
 fn read_from(s: &Schema, t: &Table, q: &Query, limit: u64, offset: u64, count: bool, mut st: Stmt, from: &str) -> Res<(Stmt, Option<Stmt>)> {
     let mut counted = if count { Some(Stmt { sql: String::new(), params: st.params.clone() }) } else { None };
-    let list = select_list(s, t, "t0", &q.select, 0)?;
-    let w = where_clause(&mut st, t, Some("t0"), &q.filters)?;
-    let o = order_clause(t, Some("t0"), &q.order)?;
+    let mut b = Build::new(s, q);
+    let list = b.list(&mut st, t, "t0", &q.select, &[], 0, false)?.iter().map(Sel::sql).collect::<Vec<_>>().join(", ");
+    let w = b.top_where(&mut st, t, "t0")?;
+    let o = b.order(t, "t0", &q.order, &q.select, 0)?;
     st.sql = format!(
         "select coalesce(json_agg(r), '[]')::text from (select {list} from {from} as t0{w}{o} limit {limit} offset {offset}) r"
     );
     if let Some(c) = counted.as_mut() {
-        let w = where_clause(c, t, Some("t0"), &q.filters)?;
+        let w = b.top_where(c, t, "t0")?;
         c.sql = format!("select count(*) from {from} as t0{w}");
     }
+    b.check_used()?;
     Ok((st, counted))
 }
 
@@ -254,7 +534,7 @@ pub fn call(
         passed.push(format!("{} => {val}", ident(name)));
     }
     let from = format!("{}({})", f.sql(), passed.join(", "));
-    let shaped = q.select != vec![Item::Star] || !q.filters.is_empty() || !q.order.is_empty();
+    let shaped = q.select != vec![Item::Star] || !q.filters.is_empty() || !q.order.is_empty() || !q.embeds.is_empty();
     let table = match &f.returns {
         Returns::Table(ts, tn) => s.table(ts, tn).cloned(),
         Returns::Columns(cols) => Some(Table { schema: f.schema.clone(), name: f.name.clone(), view: true, columns: cols.clone(), pk: vec![] }),
@@ -284,9 +564,11 @@ pub fn call(
     }
 }
 
-/// What a write returns: the changed rows (shaped by `select`) as one JSON array, from the CTE `w`.
-fn returning(s: &Schema, t: &Table, q: &Query) -> Res<String> {
-    let list = select_list(s, t, "t0", &q.select, 0)?;
+/// What a write returns: the changed rows (shaped by `select`, embeds and all) as one JSON array, from the CTE `w`.
+fn returning(s: &Schema, t: &Table, q: &Query, st: &mut Stmt) -> Res<String> {
+    let mut b = Build::new(s, q);
+    let list = b.list(st, t, "t0", &q.select, &[], 0, false)?.iter().map(Sel::sql).collect::<Vec<_>>().join(", ");
+    b.check_used()?;
     Ok(format!("select coalesce(json_agg(r), '[]')::text from (select {list} from w as t0) r"))
 }
 
@@ -370,7 +652,7 @@ pub fn insert(
         "insert into {tab} ({into}) select {into} from json_populate_recordset(null::{tab}, {json}){on}",
         tab = t.sql()
     );
-    st.sql = if want_rows { format!("with w as ({ins} returning *) {}", returning(s, t, q)?) } else { ins };
+    st.sql = if want_rows { format!("with w as ({ins} returning *) {}", returning(s, t, q, &mut st)?) } else { ins };
     Ok(Some(st))
 }
 
@@ -407,7 +689,7 @@ pub fn update(s: &Schema, t: &Table, q: &Query, body: &Value, want_rows: bool) -
         .collect();
     let w = where_clause(&mut st, t, None, &q.filters)?;
     let up = format!("update {tab} set {}{w}", set.join(", "));
-    st.sql = if want_rows { format!("with w as ({up} returning *) {}", returning(s, t, q)?) } else { up };
+    st.sql = if want_rows { format!("with w as ({up} returning *) {}", returning(s, t, q, &mut st)?) } else { up };
     Ok(st)
 }
 
@@ -416,7 +698,7 @@ pub fn delete(s: &Schema, t: &Table, q: &Query, want_rows: bool) -> Res<Stmt> {
     let mut st = Stmt::default();
     let w = where_clause(&mut st, t, None, &q.filters)?;
     let del = format!("delete from {}{w}", t.sql());
-    st.sql = if want_rows { format!("with w as ({del} returning *) {}", returning(s, t, q)?) } else { del };
+    st.sql = if want_rows { format!("with w as ({del} returning *) {}", returning(s, t, q, &mut st)?) } else { del };
     Ok(st)
 }
 
@@ -519,7 +801,7 @@ mod tests {
         assert!(st.sql.contains("t0.\"n\" > cast($1::text as integer)"), "{}", st.sql);
         assert!(st.sql.contains("t0.\"id\" in (cast($2::text as text), cast($3::text as text))"), "{}", st.sql);
         assert!(st.sql.contains("cast(t0.\"owner\" as text) like cast($4::text as text)"), "{}", st.sql);
-        assert!(st.sql.contains("coalesce(json_agg(e), '[]') from (select t1.\"name\" from \"public\".\"tags\" as t1 where t1.\"note_id\" = t0.\"id\")"), "{}", st.sql);
+        assert!(st.sql.contains("(select coalesce(json_agg(json_build_object('name', t1.\"name\")), '[]') from \"public\".\"tags\" as t1 where t1.\"note_id\" = t0.\"id\")"), "{}", st.sql);
         assert!(st.sql.ends_with("order by t0.\"n\" desc limit 10 offset 0) r"), "{}", st.sql);
         assert_eq!(st.params, vec!["3", "a", "b", "%x%"]);
         assert_eq!(count.unwrap().params.len(), 4);
@@ -527,7 +809,119 @@ mod tests {
         let tags = s.table("public", "tags").unwrap();
         let q = Query::parse(Some("select=name,note:notes(n)")).unwrap();
         let (st, _) = read(&s, tags, &q, 10, 0, false).unwrap();
-        assert!(st.sql.contains("(select row_to_json(e) from (select t1.\"n\" from \"public\".\"notes\" as t1 where t1.\"id\" = t0.\"note_id\" limit 1) e) as \"note\""), "{}", st.sql);
+        assert!(st.sql.contains("(select json_build_object('n', t1.\"n\") from \"public\".\"notes\" as t1 where t1.\"id\" = t0.\"note_id\" limit 1) as \"note\""), "{}", st.sql);
+    }
+
+    /// orgs <- authors <- books <-> tags (through book_tags), countries <- orgs; books.editor_id -> authors too.
+    fn library() -> Schema {
+        let col = |n: &str| Column { name: n.into(), ty: "text".into(), nullable: true, has_default: false };
+        let mut s = Schema::default();
+        let mut table = |name: &str, cols: &[&str], pk: &[&str]| {
+            s.tables.insert(
+                ("public".into(), name.into()),
+                Table {
+                    schema: "public".into(),
+                    name: name.into(),
+                    view: false,
+                    columns: cols.iter().map(|c| col(c)).collect(),
+                    pk: pk.iter().map(|c| c.to_string()).collect(),
+                },
+            );
+        };
+        table("countries", &["id", "name"], &["id"]);
+        table("orgs", &["id", "name", "country_id"], &["id"]);
+        table("authors", &["id", "name", "org_id"], &["id"]);
+        table("books", &["id", "title", "author_id", "editor_id"], &["id"]);
+        table("tags", &["id", "name"], &["id"]);
+        table("book_tags", &["book_id", "tag_id"], &["book_id", "tag_id"]);
+        let mut fk = |name: &str, t: &str, c: &str, rt: &str| {
+            s.fks.push(Fk {
+                name: name.into(),
+                schema: "public".into(),
+                table: t.into(),
+                column: c.into(),
+                ref_schema: "public".into(),
+                ref_table: rt.into(),
+                ref_column: "id".into(),
+            })
+        };
+        fk("orgs_country_fkey", "orgs", "country_id", "countries");
+        fk("authors_org_fkey", "authors", "org_id", "orgs");
+        fk("books_author_fkey", "books", "author_id", "authors");
+        fk("books_editor_fkey", "books", "editor_id", "authors");
+        fk("book_tags_book_fkey", "book_tags", "book_id", "books");
+        fk("book_tags_tag_fkey", "book_tags", "tag_id", "tags");
+        s
+    }
+
+    fn sql_of(raw: &str) -> Res<(Stmt, Option<Stmt>)> {
+        let s = library();
+        let t = s.table("public", "books").unwrap().clone();
+        read(&s, &t, &Query::parse(Some(raw)).map_err(RestError::parse)?, 10, 0, true)
+    }
+
+    #[test]
+    fn embeds_go_any_depth() {
+        let (st, _) = sql_of("select=id,author:authors!author_id(name,orgs(name,countries(name)))").unwrap();
+        assert!(st.sql.contains("from \"public\".\"countries\" as t3 where t3.\"id\" = t2.\"country_id\""), "{}", st.sql);
+        assert!(st.sql.contains("from \"public\".\"orgs\" as t2 where t2.\"id\" = t1.\"org_id\""), "{}", st.sql);
+        assert!(st.sql.contains("as \"author\""), "{}", st.sql);
+        // two keys join books and authors: the hint is needed
+        assert_eq!(sql_of("select=id,authors(name)").unwrap_err().code, "PGRST201");
+        assert!(sql_of("select=id,authors!books_editor_fkey(name)").is_ok());
+        // from authors, books are many
+        let s = library();
+        let a = s.table("public", "authors").unwrap();
+        let (st, _) = read(&s, a, &Query::parse(Some("select=name,books!author_id(title)")).unwrap(), 10, 0, false).unwrap();
+        assert!(st.sql.contains("(select coalesce(json_agg(json_build_object('title', t1.\"title\")), '[]') from \"public\".\"books\" as t1 where t1.\"author_id\" = t0.\"id\")"), "{}", st.sql);
+        assert!(!st.sql.contains(") e)"), "no derived tables in embeds: {}", st.sql);
+    }
+
+    #[test]
+    fn many_to_many_through_a_junction() {
+        let (st, _) = sql_of("select=title,tags(name)").unwrap();
+        assert!(
+            st.sql.contains("from \"public\".\"tags\" as t1 where exists (select 1 from \"public\".\"book_tags\" as j1 where j1.\"tag_id\" = t1.\"id\" and j1.\"book_id\" = t0.\"id\")"),
+            "{}",
+            st.sql
+        );
+        assert!(sql_of("select=title,tags!book_tags(name)").is_ok(), "the junction's name is a hint");
+        // and back: tags to books
+        let s = library();
+        let tags = s.table("public", "tags").unwrap();
+        assert!(read(&s, tags, &Query::parse(Some("select=name,books(title)")).unwrap(), 10, 0, false).is_ok());
+    }
+
+    #[test]
+    fn inner_joins_filters_order_and_paging() {
+        let (st, count) =
+            sql_of("select=title,author:authors!author_id!inner(name),tags(name)&author.name=eq.Ann&tags.limit=2&tags.order=name.desc").unwrap();
+        // the filter narrows the embed, and !inner the books
+        assert!(st.sql.contains("where t1.\"id\" = t0.\"author_id\" and t1.\"name\" = cast($1::text as text) limit 1"), "{}", st.sql);
+        assert!(st.sql.contains("where exists (select 1 from \"public\".\"authors\" as t1 where t1.\"id\" = t0.\"author_id\" and t1.\"name\" = cast($2::text as text))"), "{}", st.sql);
+        assert!(st.sql.contains("json_agg(json_build_object('name', t1.\"name\") order by t1.\"name\" desc)"), "{}", st.sql);
+        assert!(st.sql.contains("and t1.\"id\" in (select p1.\"id\" from \"public\".\"tags\" as p1 where exists"), "{}", st.sql);
+        assert!(st.sql.contains("order by p1.\"name\" desc limit 2)"), "{}", st.sql);
+        assert!(count.unwrap().sql.contains("where exists"), "the count counts the same rows");
+        // an embedded filter that names no embed is refused
+        assert!(sql_of("select=title&author.name=eq.x").is_err());
+        // order by a to-one embed's column
+        let (st, _) = sql_of("select=title,author:authors!author_id(name)&order=author(name).desc").unwrap();
+        assert!(st.sql.contains("order by (select o1.\"name\" from \"public\".\"authors\" as o1 where o1.\"id\" = t0.\"author_id\" limit 1) desc"), "{}", st.sql);
+        assert!(sql_of("select=title,tags(name)&order=tags(name)").is_err(), "many rows can't order");
+        // has one / has none
+        let (st, _) = sql_of("select=title,author:authors!author_id(name)&author=not.is.null").unwrap();
+        assert!(st.sql.contains("where exists (select 1 from \"public\".\"authors\""), "{}", st.sql);
+        let (st, _) = sql_of("select=title,tags(name)&tags=is.null").unwrap();
+        assert!(st.sql.contains("where not exists (select 1 from \"public\".\"tags\""), "{}", st.sql);
+    }
+
+    #[test]
+    fn spreads_flatten_a_to_one_embed() {
+        let (st, _) = sql_of("select=title,...authors!author_id(author_name:name,orgs(name))").unwrap();
+        assert!(st.sql.contains("(select t1.\"name\" from \"public\".\"authors\" as t1 where t1.\"id\" = t0.\"author_id\" limit 1) as \"author_name\""), "{}", st.sql);
+        assert!(st.sql.contains("as \"orgs\""), "{}", st.sql);
+        assert!(sql_of("select=title,...tags(name)").is_err(), "a to-many embed doesn't spread");
     }
 
     #[test]

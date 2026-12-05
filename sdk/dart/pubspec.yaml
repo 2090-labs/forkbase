@@ -1,0 +1,18 @@
+name: forkbase
+description: >-
+  Forkbase for Dart and Flutter: agents' runs (a world per run, propose, review), jobs, chat with declared agents,
+  evals, vectors and the gateway. Use supabase_flutter beside it for tables, auth, storage and realtime.
+version: 0.1.0
+homepage: https://forkbase.tech
+repository: https://github.com/2090-labs/forkbase/tree/main/sdk/dart
+topics: [forkbase, supabase, agents, database]
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  http: ">=1.1.0 <2.0.0"
+
+dev_dependencies:
+  test: ^1.24.0
+  lints: ">=3.0.0 <6.0.0"

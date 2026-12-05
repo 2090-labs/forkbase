@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, apiBase, currentProject, getKey, Me, openProject, Project, setApiBase, setKey, setProject, Table } from "@/lib/api";
+import { api, ApiError, currentProject, getKey, Me, Project, setApiBase, setKey, setProject, Table } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
 import { RotatingText, RotatingTextContainer } from "@animate-ui/react/primitives/texts/rotating";
 import { ConnectAgent, ConnectProject } from "./connect";
+import { AgentStatus, ContextSwitch } from "./context";
 import { Btn, Callout, Check, Icon, Lockup, Menu, Pill, Secret, Sheet, Tabs, Tip, useReturnFocus } from "./ui";
 
 // ---- the project, once signed in ----
@@ -258,7 +259,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 }
 
 // ---- frame ----
-type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "api" | "settings";
+type Section = "home" | "graph" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "reports" | "advisors" | "api" | "settings";
 type NavItem = { s: Section; href: string; icon: string; label: string };
 const NAV: { label?: string; items: NavItem[] }[] = [
   { items: [{ s: "home", href: "/", icon: "home", label: "Overview" }] },
@@ -268,6 +269,7 @@ const NAV: { label?: string; items: NavItem[] }[] = [
       { s: "tables", href: "/tables/", icon: "table", label: "Table editor" },
       { s: "sql", href: "/sql/", icon: "sql", label: "SQL editor" },
       { s: "database", href: "/database/", icon: "db", label: "Database" },
+      { s: "graph", href: "/graph/", icon: "graph", label: "Version graph" },
       { s: "storage", href: "/storage/", icon: "folder", label: "Storage" },
       { s: "realtime", href: "/realtime/", icon: "radio", label: "Realtime" },
     ],
@@ -283,7 +285,9 @@ const NAV: { label?: string; items: NavItem[] }[] = [
     label: "Platform",
     items: [
       { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
+      { s: "reports", href: "/reports/", icon: "chart", label: "Reports" },
       { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
+      { s: "advisors", href: "/advisors/", icon: "shield", label: "Advisors" },
       { s: "api", href: "/api/", icon: "code", label: "API docs" },
     ],
   },
@@ -327,6 +331,9 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
     localStorage.setItem("fb.side", next ? "pinned" : "auto");
   };
   const held = project.counts.held ?? 0;
+  // the security advisor's errors and warnings, as Supabase's sidebar shows them
+  const advisors = useApi<{ counts: { error: number; warn: number } }>("/platform/v1/advisors?type=security", 120000);
+  const issues = advisors.data ? advisors.data.counts.error + advisors.data.counts.warn : 0;
   return (
     <div className={`app ${pinned ? "" : "rail"} ${collapsed ? "collapsed" : ""} ${peek && !pinned ? "peek" : ""} ${nav ? "nav-open" : ""}`}>
       <nav
@@ -352,7 +359,7 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
           <div className="side-group" key={i}>
             {g.label && <h6>{g.label}</h6>}
             {g.items.map((r) => (
-              <SideLink key={r.s} r={r} on={r.s === section} count={r.s === "agents" ? held : 0} collapsed={collapsed} />
+              <SideLink key={r.s} r={r} on={r.s === section} count={r.s === "agents" ? held : r.s === "advisors" ? issues : 0} collapsed={collapsed} />
             ))}
           </div>
         ))}
@@ -385,7 +392,7 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
 
 function SideLink({ r, on, count, collapsed }: { r: NavItem; on: boolean; count: number; collapsed: boolean }) {
   const link = (
-    <Link className="nav" href={r.href} aria-label={count ? `${r.label}, ${count} waiting` : r.label} aria-current={on ? "page" : undefined}>
+    <Link className="nav" href={r.href} aria-label={count ? `${r.label}, ${count} ${r.s === "advisors" ? "to fix" : "waiting"}` : r.label} aria-current={on ? "page" : undefined}>
       <Icon name={r.icon} />
       <span className="tx">{r.label}</span>
       {count > 0 && <span className="count">{count}</span>}
@@ -394,48 +401,10 @@ function SideLink({ r, on, count, collapsed }: { r: NavItem; on: boolean; count:
   return collapsed ? <Tip label={r.label}>{link}</Tip> : link;
 }
 
-type ProjectList = { enabled: boolean; projects: { name: string; database: string; status: string }[] };
-
-/** The top bar's project: which one is shown, and a switch to another (each project is a server of its own). */
-function ProjectSwitch({ host, mode }: { host: string; mode: string }) {
-  const router = useRouter();
-  const { admin } = useCan();
-  const list = useApi<ProjectList>("/platform/v1/projects");
-  const here = currentProject() ?? "main";
-  const all = [{ name: "main", database: "", status: "running" }, ...(list.data?.projects ?? [])];
-  return (
-    <Menu
-      label="Projects"
-      align="start"
-      trigger={
-        <button type="button" className="proj" aria-label={`Project: ${here}. Switch project`}>
-          <span className="host hide-sm">{host}</span>
-          <span className="slash hide-sm" aria-hidden="true">/</span>
-          <span className="proj-name">{here}</span>
-          <Pill>{mode}</Pill>
-          <Icon name="down" size={14} style={{ color: "var(--fg-lighter)" }} />
-        </button>
-      }
-      items={[
-        { group: "Projects" },
-        ...all.map((p) => ({
-          label: p.name,
-          icon: p.name === here ? "check" : "db",
-          hint: p.status === "running" ? p.database || undefined : p.status,
-          disabled: p.status !== "running" || p.name === here,
-          onSelect: () => openProject(p.name),
-        })),
-        "sep" as const,
-        { label: "All projects", icon: "folder", onSelect: () => router.push("/settings/projects/") },
-        ...(admin && list.data?.enabled ? [{ label: "New project", icon: "plus", onSelect: () => router.push("/settings/projects/?new=1") }] : []),
-      ]}
-    />
-  );
-}
-
 function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab) => void; onSearch: () => void; nav: boolean; onNav: () => void }) {
   const router = useRouter();
   const { project, signOut } = useProject();
+  const { admin } = useCan();
   const [dark, setDark] = useState(true);
   useEffect(() => setDark(document.documentElement.classList.contains("dark")), []);
   const flip = () => {
@@ -446,20 +415,15 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab
     localStorage.setItem("fb.theme", next);
     setDark(next === "dark");
   };
-  const host = typeof window === "undefined" ? "" : new URL(apiBase()).host;
   const me = project.me ?? { kind: "service", role: "owner" };
   const who = me.kind === "member" ? `${me.email} · ${me.role}` : "Service role key";
   const initials = me.kind === "member" ? (me.email ?? "?").slice(0, 2).toUpperCase() : "SR";
   return (
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
-      <nav className="crumb" aria-label="Project">
-        <ProjectSwitch host={host} mode={project.mode} />
-        <span className="slash hide-sm" aria-hidden="true">/</span>
-        <Link href="/agents/worlds/" aria-label="World: main">
-          <Icon name="branch" style={{ color: "var(--fg-lighter)" }} />
-          <span className="world">main</span>
-        </Link>
+      <nav className="crumb" aria-label="Where you are">
+        <ContextSwitch mode={project.mode} admin={admin} />
+        <AgentStatus on={project.agents} held={project.counts.held ?? 0} />
       </nav>
       <span className="sp" />
       {me.kind === "member" && me.role !== "admin" && <span className="pill hide-sm" title="What your role lets you do: Project settings, Team">{me.role}</span>}
@@ -485,7 +449,7 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab
         />
       </span>
       <Tip label={dark ? "Light theme" : "Dark theme"}>
-        <Btn iconOnly icon={dark ? "sun" : "moon"} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"} onClick={flip} />
+        <Btn iconOnly className="hide-sm" icon={dark ? "sun" : "moon"} aria-label={dark ? "Switch to light theme" : "Switch to dark theme"} onClick={flip} />
       </Tip>
       <Menu
         label="Account"
@@ -600,12 +564,14 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Email and SMTP", href: "/auth/settings/?tab=email", g: "Auth" },
   { label: "Email templates", href: "/auth/settings/?tab=templates", g: "Auth" },
   { label: "API docs", href: "/api/", g: "Page" },
+  { label: "GraphQL", href: "/api/graphql/", g: "Page" },
   { label: "Storage buckets", href: "/storage/", g: "Storage" },
   { label: "Approvals", href: "/agents/approvals/", g: "Agents" },
   { label: "Runs", href: "/agents/runs/", g: "Agents" },
   { label: "Evals", href: "/agents/evals/", g: "Agents" },
   { label: "Chat", href: "/agents/chat/", g: "Agents" },
   { label: "Worlds and undo", href: "/agents/worlds/", g: "Agents" },
+  { label: "Version graph", href: "/graph/", g: "Page" },
   { label: "Agents and tokens", href: "/agents/agents/", g: "Agents" },
   { label: "Declared agents", href: "/agents/declared/", g: "Agents" },
   { label: "Tools", href: "/agents/tools/", g: "Agents" },
@@ -619,6 +585,12 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Schedules", href: "/jobs/schedules/", g: "Jobs" },
   { label: "Triggers", href: "/jobs/triggers/", g: "Jobs" },
   { label: "API logs", href: "/logs/", g: "Logs" },
+  { label: "API report", href: "/reports/", g: "Reports" },
+  { label: "Auth report", href: "/reports/auth/", g: "Reports" },
+  { label: "Storage report", href: "/reports/storage/", g: "Reports" },
+  { label: "Realtime report", href: "/reports/realtime/", g: "Reports" },
+  { label: "Database report", href: "/reports/database/", g: "Reports" },
+  { label: "Jobs and agents report", href: "/reports/jobs/", g: "Reports" },
   { label: "Agent events", href: "/logs/?src=agents", g: "Logs" },
   { label: "Visualiser", href: "/database/?tab=diagram", g: "Database" },
   { label: "Indexes", href: "/database/?tab=indexes", g: "Database" },
@@ -628,6 +600,8 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Enums", href: "/database/?tab=enums", g: "Database" },
   { label: "Database roles", href: "/database/?tab=roles", g: "Database" },
   { label: "Backups and restore", href: "/database/backups/", g: "Database" },
+  { label: "Branches", href: "/settings/branches/", g: "Settings" },
+  { label: "Log drains", href: "/settings/log-drains/", g: "Settings" },
   { label: "Connection string", href: "/database/connection/", g: "Database" },
   { label: "Realtime clients and channels", href: "/realtime/", g: "Realtime" },
   { label: "Team members", href: "/settings/team/", g: "Settings" },

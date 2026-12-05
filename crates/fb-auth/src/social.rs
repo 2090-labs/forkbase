@@ -1,17 +1,20 @@
-//! Sign-in with Google or GitHub. `GET /auth/v1/authorize?provider=&redirect_to=&code_challenge=` sends the browser
-//! to the provider; it comes back to `/auth/v1/callback/<provider>`, which finds or makes the person and goes on to
-//! the app's page with a one-time `?code=` (redeemed with `grant_type=pkce`).
+//! Social sign-in: Google, GitHub, Apple, Microsoft (Azure), GitLab, Bitbucket, Discord, Facebook, X (Twitter),
+//! Slack, Spotify, Twitch, LinkedIn, Notion, Zoom, Keycloak, WorkOS, Figma and Kakao, each described as data in
+//! `providers`. `GET /auth/v1/authorize?provider=&redirect_to=&code_challenge=` sends the browser to the provider; it
+//! comes back to `/auth/v1/callback/<provider>` (a `GET`, or a form `POST` from Apple), which finds or makes the
+//! person and goes on to the app's page with a one-time `?code=` (redeemed with `grant_type=pkce`).
 //!
 //! An account at a provider is linked to a user by the provider's own id. The first time, it is linked to the user
 //! with the same address only when the provider says the address is verified.
 
 use crate::error::{Fail, Res};
 use crate::keys::{now, s256};
+use crate::providers::{self, Extra, Source, Spec};
 use crate::routes::{CODE_TTL_S, MAX_NAME, allowed_redirect, challenge, event, page, redirect_for, with_params};
 use crate::store::{self, NewOnce, NewUser, User};
 use crate::{Auth, PREFIX};
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -24,48 +27,29 @@ const STATE_TTL_S: i64 = 600;
 pub fn router(auth: Auth) -> Router {
     Router::new()
         .route(&format!("{PREFIX}/authorize"), get(authorize))
-        .route(&format!("{PREFIX}/callback/{{provider}}"), get(callback))
+        .route(&format!("{PREFIX}/callback/{{provider}}"), get(callback_get).post(callback_post))
         .with_state(auth)
 }
 
-fn label(p: &str) -> &'static str {
-    match p {
-        "google" => "Google",
-        "github" => "GitHub",
-        _ => "the provider",
+pub(crate) fn label(p: &str) -> &'static str {
+    providers::spec(p).map(|s| s.label).unwrap_or("the provider")
+}
+
+/// Whether provider `p` is set up in `cfg`.
+pub(crate) fn on(cfg: &fb_core::AuthConfig, p: &str) -> bool {
+    match (providers::spec(p), cfg.provider(p)) {
+        (Some(sp), Some(s)) => providers::ready(sp, s),
+        _ => false,
     }
 }
 
-fn setup(auth: &Auth, p: &str) -> Res<Provider> {
+fn setup(auth: &Auth, p: &str) -> Res<(&'static Spec, Provider)> {
+    let sp = providers::spec(p).ok_or_else(|| {
+        Fail::bad(format!("provider is one of: {}", providers::ids().collect::<Vec<_>>().join(", ")))
+    })?;
     let cfg = auth.cfg();
-    let s = match p {
-        "google" => cfg.google.clone(),
-        "github" => cfg.github.clone(),
-        _ => return Err(Fail::bad("provider is google or github")),
-    };
-    if s.on() { Ok(s) } else { Err(Fail::bad(format!("{} sign-in is not set up on this server", label(p)))) }
-}
-
-struct Urls {
-    auth: String,
-    token: String,
-    api: String,
-}
-
-fn urls(p: &str, s: &Provider) -> Urls {
-    let (a, t, api) = match p {
-        "google" => (
-            "https://accounts.google.com/o/oauth2/v2/auth",
-            "https://oauth2.googleapis.com/token",
-            "https://openidconnect.googleapis.com/v1/userinfo",
-        ),
-        _ => ("https://github.com/login/oauth/authorize", "https://github.com/login/oauth/access_token", "https://api.github.com"),
-    };
-    Urls {
-        auth: s.auth_url.clone().unwrap_or_else(|| a.into()),
-        token: s.token_url.clone().unwrap_or_else(|| t.into()),
-        api: s.api_url.clone().unwrap_or_else(|| api.into()).trim_end_matches('/').to_string(),
-    }
+    let s = cfg.provider(p).cloned().unwrap_or_default();
+    if providers::ready(sp, &s) { Ok((sp, s)) } else { Err(Fail::bad(format!("{} sign-in is not set up on this server", sp.label))) }
 }
 
 fn callback_url(auth: &Auth, p: &str) -> String {
@@ -77,13 +61,22 @@ struct Start {
     provider: String,
     redirect_to: Option<String>,
     code_challenge: Option<String>,
+    /// More scopes, beside the provider's (supabase-js `options.scopes`).
+    scopes: Option<String>,
+    /// WorkOS: which connection, organization or provider signs in.
+    connection: Option<String>,
+    organization: Option<String>,
+    workos_provider: Option<String>,
 }
 
 async fn authorize(State(auth): State<Auth>, Query(q): Query<Start>) -> Res<Response> {
-    let s = setup(&auth, &q.provider)?;
+    let (sp, s) = setup(&auth, &q.provider)?;
     let back = redirect_for(&auth, q.redirect_to.as_deref())?
         .ok_or_else(|| Fail::bad("there is no page to come back to: set auth.site_url, or send redirect_to"))?;
     let app_challenge = challenge(q.code_challenge.as_deref())?;
+    if sp.id == "workos" && q.connection.is_none() && q.organization.is_none() && q.workos_provider.is_none() {
+        return Err(Fail::bad("WorkOS needs connection, organization or workos_provider"));
+    }
     let state = fb_core::token("st_");
     let verifier = fb_core::token("pk_");
     let c = auth.db().conn().await?;
@@ -93,52 +86,64 @@ async fn authorize(State(auth): State<Auth>, Query(q): Query<Start>) -> Res<Resp
         &[&state, &q.provider, &back, &verifier, &app_challenge, &(now() + STATE_TTL_S)],
     )
     .await?;
-    let u = urls(&q.provider, &s);
-    let redirect_uri = callback_url(&auth, &q.provider);
-    let to = match q.provider.as_str() {
-        "google" => with_params(
-            &u.auth,
-            &[
-                ("client_id", s.client_id.as_str()),
-                ("redirect_uri", redirect_uri.as_str()),
-                ("response_type", "code"),
-                ("scope", "openid email profile"),
-                ("state", state.as_str()),
-                ("code_challenge", s256(&verifier).as_str()),
-                ("code_challenge_method", "S256"),
-                ("prompt", "select_account"),
-            ],
-        ),
-        _ => with_params(
-            &u.auth,
-            &[
-                ("client_id", s.client_id.as_str()),
-                ("redirect_uri", redirect_uri.as_str()),
-                ("scope", "read:user user:email"),
-                ("state", state.as_str()),
-                ("code_challenge", s256(&verifier).as_str()),
-                ("code_challenge_method", "S256"),
-            ],
-        ),
-    };
-    Ok(Redirect::to(&to).into_response())
+    let u = providers::urls(sp, &s);
+    let redirect_uri = callback_url(&auth, sp.id);
+    let mut scope = s.scopes.clone().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| sp.scopes.to_string());
+    if let Some(more) = q.scopes.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+        for m in more.split([' ', ',']).filter(|m| !m.is_empty()) {
+            if !scope.split(' ').any(|have| have == m) {
+                scope = format!("{scope} {m}").trim().to_string();
+            }
+        }
+    }
+    let challenge = s256(&verifier);
+    let mut ps: Vec<(&str, &str)> =
+        vec![("client_id", s.client_id.as_str()), ("redirect_uri", redirect_uri.as_str()), ("response_type", "code"), ("state", state.as_str())];
+    if !scope.is_empty() {
+        ps.push(("scope", scope.as_str()));
+    }
+    if sp.pkce {
+        ps.push(("code_challenge", challenge.as_str()));
+        ps.push(("code_challenge_method", "S256"));
+    }
+    ps.extend_from_slice(sp.params);
+    for (k, v) in [("connection", &q.connection), ("organization", &q.organization), ("provider", &q.workos_provider)] {
+        if sp.id == "workos"
+            && let Some(v) = v
+        {
+            ps.push((k, v.as_str()));
+        }
+    }
+    Ok(Redirect::to(&with_params(&u.auth, &ps)).into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Back {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
+    /// Apple, on a first sign-in: `{"name": {"firstName", "lastName"}, "email"}`.
+    user: Option<String>,
 }
 
+#[derive(Default)]
 pub(crate) struct Profile {
     pub subject: String,
     pub email: Option<String>,
     pub verified: bool,
     pub name: Option<String>,
+    pub avatar: Option<String>,
 }
 
-async fn callback(State(auth): State<Auth>, Path(provider): Path<String>, h: HeaderMap, Query(q): Query<Back>) -> Response {
+async fn callback_get(State(auth): State<Auth>, Path(provider): Path<String>, h: HeaderMap, Query(q): Query<Back>) -> Response {
+    callback(auth, provider, h, q).await
+}
+
+async fn callback_post(State(auth): State<Auth>, Path(provider): Path<String>, h: HeaderMap, Form(q): Form<Back>) -> Response {
+    callback(auth, provider, h, q).await
+}
+
+async fn callback(auth: Auth, provider: String, h: HeaderMap, q: Back) -> Response {
     let row = async {
         let c = auth.db().conn().await?;
         let r = c
@@ -162,19 +167,21 @@ async fn callback(State(auth): State<Auth>, Path(provider): Path<String>, h: Hea
     if q.error.is_some() {
         return fail("access_denied", &format!("{} sign-in was cancelled", label(&provider)));
     }
-    match finish(&auth, &provider, q.code.as_deref().unwrap_or(""), &verifier, &app_challenge, &h).await {
+    match finish(&auth, &provider, &q, &verifier, &app_challenge, &h).await {
         Ok(code) => Redirect::to(&with_params(&back, &[("code", &code), ("type", &provider)])).into_response(),
         Err(e) => fail(e.code, &e.message),
     }
 }
 
-async fn finish(auth: &Auth, p: &str, code: &str, verifier: &str, app_challenge: &str, h: &HeaderMap) -> Res<String> {
-    let s = setup(auth, p)?;
-    let profile = match p {
-        "google" => google(auth, &s, code, verifier).await?,
-        _ => github(auth, &s, code, verifier).await?,
-    };
-    let user = person(auth, p, &profile, h).await?;
+async fn finish(auth: &Auth, p: &str, q: &Back, verifier: &str, app_challenge: &str, h: &HeaderMap) -> Res<String> {
+    let (sp, s) = setup(auth, p)?;
+    let profile = fetch_profile(auth, sp, &s, q, verifier).await?;
+    let user = person(auth, p, sp.label, &profile, h).await?;
+    once_code(auth, &user, p, app_challenge).await
+}
+
+/// The one-time `?code=` a sign-in by `method` hands the app's page.
+pub(crate) async fn once_code(auth: &Auth, user: &User, method: &str, app_challenge: &str) -> Res<String> {
     let (code, _) = store::new_once(
         auth.db(),
         NewOnce {
@@ -183,7 +190,7 @@ async fn finish(auth: &Auth, p: &str, code: &str, verifier: &str, app_challenge:
             user_id: Some(&user.id),
             ttl_s: CODE_TTL_S,
             code: false,
-            detail: json!({"method": p, "challenge": app_challenge}),
+            detail: json!({"method": method, "challenge": app_challenge}),
         },
     )
     .await?;
@@ -191,7 +198,8 @@ async fn finish(auth: &Auth, p: &str, code: &str, verifier: &str, app_challenge:
 }
 
 /// The user a provider's account signs in: linked before, else the one with its (verified) address, else new.
-async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User> {
+/// `p` names the provider in identities and `app_metadata` (`google`, `sso:<id>`), `label` in messages.
+pub(crate) async fn person(auth: &Auth, p: &str, label: &str, prof: &Profile, h: &HeaderMap) -> Res<User> {
     let t = now();
     let c = auth.db().conn().await?;
     let linked = c
@@ -207,9 +215,12 @@ async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User
             store::user_by_id(auth.db(), &uid).await?.ok_or_else(|| Fail::unauthorized("the account is gone"))?
         }
         None => {
-            let e = prof.email.as_deref().map(crate::routes::email).transpose()?.ok_or_else(|| {
-                Fail::bad(format!("{} didn't share an email address: allow it and try again", label(p)))
-            })?;
+            let e = prof
+                .email
+                .as_deref()
+                .map(crate::routes::email)
+                .transpose()?
+                .ok_or_else(|| Fail::bad(format!("{label} didn't share an email address: allow it and try again")))?;
             let user = match store::user_by_email(auth.db(), &e).await? {
                 Some(u) if prof.verified => {
                     if u.email_verified.is_none() {
@@ -225,22 +236,33 @@ async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User
                 }
                 Some(_) => {
                     return Err(Fail::conflict(format!(
-                        "an account with {e} exists, and {} hasn't verified that address: sign in another way",
-                        label(p)
+                        "an account with {e} exists, and {label} hasn't verified that address: sign in another way"
                     )));
                 }
                 None if auth.cfg().signups => {
                     let name = prof.name.as_deref().map(|n| n.trim().chars().take(MAX_NAME).collect::<String>()).filter(|n| !n.is_empty());
-                    let made = store::create_user(
-                        auth.db(),
+                    let mut meta = serde_json::Map::new();
+                    if let Some(n) = &name {
+                        meta.insert("full_name".into(), json!(n));
+                    }
+                    if let Some(a) = prof.avatar.as_deref().filter(|a| a.starts_with("https://") || a.starts_with("http://")) {
+                        meta.insert("avatar_url".into(), json!(a));
+                    }
+                    let made = crate::routes::make_user(
+                        auth,
                         NewUser {
-                            email: &e,
+                            id: None,
+                            email: Some(&e),
                             password_hash: None,
                             name,
                             verified: prof.verified,
-                            app_metadata: json!({"provider": p}),
-                            user_metadata: json!({}),
+                            app_metadata: json!({"provider": p, "providers": [p]}),
+                            user_metadata: Value::Object(meta),
+                            anonymous: false,
+                            phone: None,
+                            phone_verified: false,
                         },
+                        h,
                     )
                     .await?;
                     // Lost a race to another sign-up for this address: start over, so the account that won goes
@@ -280,76 +302,160 @@ async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User
     Ok(user)
 }
 
-fn upstream(p: &str, what: &str) -> Fail {
-    Fail::upstream(format!("{} sign-in failed ({what}): try again", label(p)))
+fn upstream(label: &str, what: &str) -> Fail {
+    Fail::upstream(format!("{label} sign-in failed ({what}): try again"))
 }
 
-async fn token(auth: &Auth, p: &str, s: &Provider, code: &str, verifier: &str) -> Res<String> {
-    let u = urls(p, s);
-    let redirect_uri = callback_url(auth, p);
-    let t: Value = auth
-        .http()
-        .post(&u.token)
-        .header("accept", "application/json")
-        .form(&[
-            ("code", code),
-            ("client_id", s.client_id.as_str()),
-            ("client_secret", s.client_secret.as_str()),
-            ("redirect_uri", redirect_uri.as_str()),
-            ("grant_type", "authorization_code"),
-            ("code_verifier", verifier),
-        ])
-        .send()
-        .await
-        .map_err(|_| upstream(p, "no answer"))?
-        .json()
-        .await
-        .map_err(|_| upstream(p, "an unreadable answer"))?;
-    t["access_token"].as_str().map(String::from).ok_or_else(|| upstream(p, "the code was refused"))
+/// The client secret: the setting, or (Apple) one made from the key.
+fn secret(sp: &Spec, s: &Provider) -> Res<String> {
+    if !s.client_secret.is_empty() || !sp.apple {
+        return Ok(s.client_secret.as_str().to_string());
+    }
+    crate::jwt::apple_secret(s.team_id.trim(), s.key_id.trim(), s.client_id.trim(), s.private_key.as_str())
+        .map_err(|e| Fail::bad(format!("Apple sign-in: {e}")))
 }
 
-async fn get_json(auth: &Auth, p: &str, url: &str, token: &str) -> Res<Value> {
-    auth.http()
-        .get(url)
-        .bearer_auth(token)
-        .header("accept", "application/json")
-        .send()
-        .await
-        .map_err(|_| upstream(p, "no profile"))?
-        .error_for_status()
-        .map_err(|_| upstream(p, "the profile was refused"))?
-        .json()
-        .await
-        .map_err(|_| upstream(p, "an unreadable profile"))
-}
-
-async fn google(auth: &Auth, s: &Provider, code: &str, verifier: &str) -> Res<Profile> {
-    let tok = token(auth, "google", s, code, verifier).await?;
-    let u = get_json(auth, "google", &urls("google", s).api, &tok).await?;
-    Ok(Profile {
-        subject: u["sub"].as_str().ok_or_else(|| upstream("google", "no account id"))?.to_string(),
-        email: u["email"].as_str().map(String::from),
-        verified: u["email_verified"].as_bool().unwrap_or(false),
-        name: u["name"].as_str().map(String::from),
-    })
-}
-
-async fn github(auth: &Auth, s: &Provider, code: &str, verifier: &str) -> Res<Profile> {
-    let tok = token(auth, "github", s, code, verifier).await?;
-    let api = urls("github", s).api;
-    let u = get_json(auth, "github", &format!("{api}/user"), &tok).await?;
-    let subject = u["id"].as_i64().map(|i| i.to_string()).ok_or_else(|| upstream("github", "no account id"))?;
-    // the primary, verified address (the profile's public one may be absent or unverified)
-    let emails = get_json(auth, "github", &format!("{api}/user/emails"), &tok).await.unwrap_or(json!([]));
-    let primary = emails.as_array().and_then(|a| a.iter().find(|e| e["primary"] == true && e["verified"] == true));
-    let (email, verified) = match primary {
-        Some(e) => (e["email"].as_str().map(String::from), true),
-        None => (u["email"].as_str().map(String::from), false),
+/// Trades the code for the provider's token answer.
+async fn token(auth: &Auth, sp: &Spec, s: &Provider, code: &str, verifier: &str) -> Res<Value> {
+    let u = providers::urls(sp, s);
+    let redirect_uri = callback_url(auth, sp.id);
+    let secret = secret(sp, s)?;
+    let mut form: Vec<(&str, &str)> =
+        vec![("code", code), ("redirect_uri", redirect_uri.as_str()), ("grant_type", "authorization_code")];
+    if sp.pkce {
+        form.push(("code_verifier", verifier));
+    }
+    if !sp.basic {
+        form.push(("client_id", s.client_id.as_str()));
+        form.push(("client_secret", secret.as_str()));
+    }
+    let mut req = auth.http().post(&u.token).header("accept", "application/json");
+    if sp.basic {
+        req = req.basic_auth(&s.client_id, Some(&secret));
+    }
+    req = if sp.json_token {
+        let body: serde_json::Map<String, Value> = form.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+        req.json(&body)
+    } else {
+        req.form(&form)
     };
-    Ok(Profile {
+    let res = req.send().await.map_err(|_| upstream(sp.label, "no answer"))?;
+    let ok = res.status().is_success();
+    let text = res.text().await.map_err(|_| upstream(sp.label, "an unreadable answer"))?;
+    // JSON, or a form-encoded answer (older OAuth servers)
+    let t: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
+        Value::Object(url::form_urlencoded::parse(text.as_bytes()).map(|(k, v)| (k.into_owned(), json!(v.into_owned()))).collect())
+    });
+    if !ok || t["access_token"].as_str().is_none() {
+        return Err(upstream(sp.label, "the code was refused"));
+    }
+    Ok(t)
+}
+
+async fn get_json(auth: &Auth, sp: &Spec, s: &Provider, url: &str, token: &str) -> Res<Value> {
+    let mut req = auth.http().get(url).bearer_auth(token).header("accept", "application/json");
+    for (k, v) in sp.headers {
+        req = req.header(*k, *v);
+    }
+    if let Some(hn) = sp.client_id_header {
+        req = req.header(hn, s.client_id.as_str());
+    }
+    req.send()
+        .await
+        .map_err(|_| upstream(sp.label, "no profile"))?
+        .error_for_status()
+        .map_err(|_| upstream(sp.label, "the profile was refused"))?
+        .json()
+        .await
+        .map_err(|_| upstream(sp.label, "an unreadable profile"))
+}
+
+/// The person at the provider, by the code it handed back.
+async fn fetch_profile(auth: &Auth, sp: &Spec, s: &Provider, q: &Back, verifier: &str) -> Res<Profile> {
+    let code = q.code.as_deref().unwrap_or("");
+    if code.is_empty() {
+        return Err(upstream(sp.label, "no code"));
+    }
+    let t = token(auth, sp, s, code, verifier).await?;
+    let access = t["access_token"].as_str().unwrap_or_default().to_string();
+    let u = providers::urls(sp, s);
+    let v: Value = match sp.from {
+        Source::Profile => {
+            // GitHub's and Bitbucket's setting is the API's base: the person is at /user under it
+            let at = match sp.extra {
+                Extra::GithubEmails | Extra::BitbucketEmails => format!("{}/user", u.profile),
+                _ => u.profile.clone(),
+            };
+            get_json(auth, sp, s, &at, &access).await?
+        }
+        Source::Token(path) => providers::at(&t, path).cloned().ok_or_else(|| upstream(sp.label, "no profile in the answer"))?,
+        Source::IdToken => {
+            let idt = t["id_token"].as_str().ok_or_else(|| upstream(sp.label, "no ID token"))?;
+            let jwks = s.jwks_url.clone().unwrap_or_else(|| sp.jwks.to_string());
+            let claims = crate::jwt::verify(auth.http(), &jwks, idt).await.map_err(|e| upstream(sp.label, &e.message))?;
+            crate::jwt::check_claims(&claims, Some(sp.issuer), s.client_id.trim(), None).map_err(|e| upstream(sp.label, &e))?;
+            claims
+        }
+    };
+    let subject = providers::text(&v, sp.id_at).ok_or_else(|| upstream(sp.label, "no account id"))?;
+    let mut p = Profile {
         subject,
-        email,
-        verified,
-        name: u["name"].as_str().or(u["login"].as_str()).map(String::from),
-    })
+        email: providers::text(&v, sp.email_at),
+        verified: providers::verified(sp, &v),
+        name: providers::text(&v, sp.name_at),
+        avatar: providers::text(&v, sp.avatar_at),
+    };
+    match sp.extra {
+        Extra::GithubEmails => {
+            // the primary, verified address (the profile's public one may be absent or unverified)
+            let emails = get_json(auth, sp, s, &format!("{}/user/emails", u.profile), &access).await.unwrap_or(json!([]));
+            let primary = emails.as_array().and_then(|a| a.iter().find(|e| e["primary"] == true && e["verified"] == true));
+            match primary {
+                Some(e) => {
+                    p.email = e["email"].as_str().map(String::from);
+                    p.verified = true;
+                }
+                None => p.verified = false,
+            }
+        }
+        Extra::BitbucketEmails => {
+            let emails = get_json(auth, sp, s, &format!("{}/user/emails", u.profile), &access).await.unwrap_or(json!({}));
+            let primary = emails["values"].as_array().and_then(|a| a.iter().find(|e| e["is_primary"] == true));
+            if let Some(e) = primary {
+                p.email = e["email"].as_str().map(String::from);
+                p.verified = e["is_confirmed"] == true;
+            }
+        }
+        Extra::DiscordAvatar => {
+            if let (Some(id), Some(h)) = (v["id"].as_str(), v["avatar"].as_str()) {
+                p.avatar = Some(format!("https://cdn.discordapp.com/avatars/{id}/{h}.png"));
+            }
+        }
+        Extra::None => {}
+    }
+    if sp.id == "workos" {
+        let last = providers::text(&v, &["last_name"]);
+        p.name = match (p.name.take(), last) {
+            (Some(f), Some(l)) => Some(format!("{f} {l}")),
+            (f, l) => f.or(l),
+        };
+    }
+    if sp.id == "zoom"
+        && let (Some(f), Some(l)) = (providers::text(&v, &["first_name"]), providers::text(&v, &["last_name"]))
+        && providers::text(&v, &["display_name"]).is_none()
+    {
+        p.name = Some(format!("{f} {l}"));
+    }
+    if sp.apple
+        && p.name.is_none()
+        && let Some(u) = q.user.as_deref().and_then(|u| serde_json::from_str::<Value>(u).ok())
+    {
+        let f = providers::text(&u, &["name.firstName"]);
+        let l = providers::text(&u, &["name.lastName"]);
+        p.name = match (f, l) {
+            (Some(f), Some(l)) => Some(format!("{f} {l}")),
+            (f, l) => f.or(l),
+        };
+    }
+    Ok(p)
 }

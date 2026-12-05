@@ -31,7 +31,7 @@ use std::time::Duration;
 pub const REFRESH: Duration = Duration::from_secs(10);
 
 /// What a setting holds, and so how its value is checked.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Ty {
     Bool,
     Int(u64, u64),
@@ -46,6 +46,14 @@ enum Ty {
     Secret,
     Mode,
     Tls,
+    /// Who sends texts (`fb_core::config::SMS_PROVIDERS`).
+    Sms,
+    /// `number=code` pairs that get a fixed code, never texted.
+    TestOtp,
+    /// Apple's `.p8` private key (a secret).
+    P8,
+    /// `hcaptcha`, `turnstile`, or "" for none.
+    Captcha,
 }
 
 const FIELDS: &[(&str, Ty)] = &[
@@ -70,7 +78,53 @@ const FIELDS: &[(&str, Ty)] = &[
     ("google.client_secret", Ty::Secret),
     ("github.client_id", Ty::Text(512)),
     ("github.client_secret", Ty::Secret),
+    ("phone.enabled", Ty::Bool),
+    ("phone.provider", Ty::Sms),
+    ("phone.twilio_account_sid", Ty::Text(64)),
+    ("phone.twilio_auth_token", Ty::Secret),
+    ("phone.twilio_message_service_sid", Ty::Text(64)),
+    ("phone.twilio_verify_service_sid", Ty::Text(64)),
+    ("phone.messagebird_access_key", Ty::Secret),
+    ("phone.messagebird_originator", Ty::Text(32)),
+    ("phone.vonage_api_key", Ty::Text(64)),
+    ("phone.vonage_api_secret", Ty::Secret),
+    ("phone.vonage_from", Ty::Text(32)),
+    ("phone.template", Ty::Text(500)),
+    ("phone.otp_ttl_s", Ty::Int(30, 86_400)),
+    ("phone.max_frequency_s", Ty::Int(0, 3600)),
+    ("phone.test_otp", Ty::TestOtp),
+    ("anonymous_sign_ins", Ty::Bool),
+    ("mfa.totp", Ty::Bool),
+    ("mfa.max_factors", Ty::Int(1, 50)),
+    ("captcha.provider", Ty::Captcha),
+    ("captcha.secret", Ty::Secret),
+    ("hooks.custom_access_token.url", Ty::Url),
+    ("hooks.custom_access_token.secret", Ty::Secret),
+    ("hooks.custom_access_token.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.send_email.url", Ty::Url),
+    ("hooks.send_email.secret", Ty::Secret),
+    ("hooks.send_email.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.send_sms.url", Ty::Url),
+    ("hooks.send_sms.secret", Ty::Secret),
+    ("hooks.send_sms.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.before_user_created.url", Ty::Url),
+    ("hooks.before_user_created.secret", Ty::Secret),
+    ("hooks.before_user_created.timeout_ms", Ty::Int(100, 30_000)),
 ];
+
+/// The settings of each social provider beside Google and GitHub (`<provider>.<field>`).
+const PROVIDER_FIELDS: &[(&str, Ty)] = &[
+    ("client_id", Ty::Text(512)),
+    ("client_secret", Ty::Secret),
+    ("url", Ty::Url),
+    ("scopes", Ty::Text(1000)),
+];
+/// Apple's, beside those: the client secret is made from a key.
+const APPLE_FIELDS: &[(&str, Ty)] = &[("team_id", Ty::Text(32)), ("key_id", Ty::Text(32)), ("private_key", Ty::P8)];
+
+fn is_secret(t: Ty) -> bool {
+    matches!(t, Ty::Secret | Ty::P8)
+}
 
 const PARTS: [(&str, usize); 3] = [("subject", 200), ("body", 2000), ("button", 60)];
 
@@ -84,6 +138,9 @@ pub(crate) struct Live {
 
 impl Live {
     pub fn new(cfg: AuthConfig, words: Templates) -> Result<Live, String> {
+        // what only makes sense together (a captcha and its secret, a hook and its signing secret)
+        cfg.captcha.check()?;
+        cfg.hooks.check()?;
         let mailer = Mailer::with_templates(&cfg.email, words)?;
         Ok(Live { cfg: Arc::new(cfg), mailer: Arc::new(mailer), rows: BTreeMap::new() })
     }
@@ -95,12 +152,26 @@ fn ty(name: &str) -> Option<Ty> {
         Kind::ALL.iter().find(|k| k.as_str() == kind)?;
         return PARTS.iter().find(|(p, _)| *p == part).map(|(_, n)| Ty::Text(*n));
     }
-    FIELDS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+    if let Some(t) = FIELDS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t) {
+        return Some(t);
+    }
+    let (p, field) = name.split_once('.')?;
+    if !fb_core::config::MORE_PROVIDERS.contains(&p) {
+        return None;
+    }
+    let extra: &[(&str, Ty)] = if p == "apple" { APPLE_FIELDS } else { &[] };
+    PROVIDER_FIELDS.iter().chain(extra).find(|(f, _)| *f == field).map(|(_, t)| *t)
 }
 
 /// Every setting's name, templates included.
 fn names() -> Vec<String> {
     let mut v: Vec<String> = FIELDS.iter().map(|(n, _)| n.to_string()).collect();
+    for p in fb_core::config::MORE_PROVIDERS {
+        let extra: &[(&str, Ty)] = if *p == "apple" { APPLE_FIELDS } else { &[] };
+        for (f, _) in PROVIDER_FIELDS.iter().chain(extra) {
+            v.push(format!("{p}.{f}"));
+        }
+    }
     for k in Kind::ALL {
         for (p, _) in PARTS {
             v.push(format!("templates.{}.{p}", k.as_str()));
@@ -134,6 +205,25 @@ fn check(name: &str, v: &Value) -> Result<Value, String> {
             json!(n)
         }
         Ty::Secret => Value::String(v.as_str().ok_or_else(|| want("text"))?.to_string()),
+        Ty::P8 => {
+            let s = v.as_str().ok_or_else(|| want("the .p8 key's text"))?.trim();
+            if !s.is_empty() && !crate::jwt::p8_ok(s) {
+                return Err(want("the .p8 file's text (-----BEGIN PRIVATE KEY----- ...), an EC P-256 key"));
+            }
+            Value::String(s.to_string())
+        }
+        Ty::Sms => {
+            let s = v.as_str().ok_or_else(|| want("text"))?.trim();
+            if !fb_core::config::SMS_PROVIDERS.contains(&s) {
+                return Err(want(&fb_core::config::SMS_PROVIDERS.join(", ")));
+            }
+            Value::String(s.to_string())
+        }
+        Ty::TestOtp => {
+            let s = v.as_str().ok_or_else(|| want("number=code pairs"))?.trim();
+            crate::phone::test_codes(s).map_err(|e| want(&e))?;
+            Value::String(s.to_string())
+        }
         Ty::Text(max) => {
             let s = v.as_str().ok_or_else(|| want("text"))?.trim().to_string();
             if s.chars().count() > max {
@@ -178,6 +268,13 @@ fn check(name: &str, v: &Value) -> Result<Value, String> {
                 _ => return Err(want("log, smtp or off")),
             }
         }
+        Ty::Captcha => {
+            let s = v.as_str().ok_or_else(|| want("hcaptcha, turnstile, or \"\" for none"))?.trim().to_ascii_lowercase();
+            match s.as_str() {
+                "" | "hcaptcha" | "turnstile" => Value::String(s),
+                _ => return Err(want("hcaptcha, turnstile, or \"\" for none")),
+            }
+        }
         Ty::Tls => {
             let s = v.as_str().ok_or_else(|| want("starttls, tls or none"))?;
             match s {
@@ -214,7 +311,9 @@ fn build(file: &AuthConfig, over: &BTreeMap<String, Value>) -> Result<(AuthConfi
         }
         let last = parts[parts.len() - 1];
         // "" is no site URL at all
-        let val = if name == "site_url" && val.as_str() == Some("") { Value::Null } else { val.clone() };
+        // "" is none, for a setting that may be absent
+        let optional = name == "site_url" || ty(name) == Some(Ty::Url) || name.ends_with(".scopes");
+        let val = if optional && val.as_str() == Some("") { Value::Null } else { val.clone() };
         at.as_object_mut().ok_or_else(|| format!("no setting {name}"))?.insert(last.to_string(), val);
     }
     let cfg: AuthConfig = serde_json::from_value(v).map_err(|e| e.to_string())?;
@@ -254,7 +353,7 @@ async fn rows(auth: &Auth) -> Res<(BTreeMap<String, String>, BTreeMap<String, Va
             Ok(v) => v,
             Err(_) => continue,
         };
-        let v = if t == Ty::Secret {
+        let v = if is_secret(t) {
             match v.as_str().and_then(|s| auth.sealer().open(s)).and_then(|b| String::from_utf8(b).ok()) {
                 Some(s) => Value::String(s),
                 None => {
@@ -316,7 +415,7 @@ async fn answer(auth: &Auth) -> Res<Value> {
     let none = Templates::new();
     let mut out = Map::new();
     for name in names() {
-        let secret = ty(&name) == Some(Ty::Secret);
+        let secret = ty(&name).is_some_and(is_secret);
         let now = value_of(&cfg, &words_now, &name);
         let was = value_of(file, &none, &name);
         let mut e = json!({ "set": over.contains_key(&name) });
@@ -331,13 +430,32 @@ async fn answer(auth: &Auth) -> Res<Value> {
         out.insert(name, e);
     }
     let base = auth.issuer();
+    let mut callbacks = Map::new();
+    let mut on = Map::new();
+    for p in crate::providers::ids() {
+        callbacks.insert(p.into(), json!(format!("{base}/callback/{p}")));
+        on.insert(p.into(), json!(crate::social::on(&cfg, p)));
+    }
+    let sp = crate::sso::sp(auth);
     Ok(json!({
         "settings": out,
         "external_url": base.trim_end_matches(PREFIX),
-        "callbacks": { "google": format!("{base}/callback/google"), "github": format!("{base}/callback/github") },
-        "email_on": auth.mailer().on(),
-        "google_on": cfg.google.on(),
-        "github_on": cfg.github.on(),
+        "callbacks": callbacks,
+        "providers_on": on,
+        "email_on": auth.emails_on(),
+        "google_on": crate::social::on(&cfg, "google"),
+        "github_on": crate::social::on(&cfg, "github"),
+        "phone_on": cfg.phone.enabled,
+        "sms_ready": if cfg.hooks.send_sms.on() { None } else { crate::sms::check(&cfg.phone).err() },
+        "saml": { "entity_id": sp.entity_id, "acs_url": sp.acs, "metadata_url": sp.entity_id },
+        "oidc_redirect_uri": format!("{base}/sso/oidc/callback"),
+        "captcha_on": cfg.captcha.on(),
+        "hooks_on": {
+            "custom_access_token": cfg.hooks.custom_access_token.on(),
+            "send_email": cfg.hooks.send_email.on(),
+            "send_sms": cfg.hooks.send_sms.on(),
+            "before_user_created": cfg.hooks.before_user_created.on(),
+        },
     }))
 }
 
@@ -379,7 +497,7 @@ async fn change(State(auth): State<Auth>, h: HeaderMap, Json(body): Json<Value>)
         tx.execute("delete from auth.settings where name = $1", &[k]).await?;
     }
     for (k, v) in &set {
-        let text = if ty(k) == Some(Ty::Secret) {
+        let text = if ty(k).is_some_and(is_secret) {
             Value::String(auth.sealer().seal(v.as_str().unwrap_or_default().as_bytes())).to_string()
         } else {
             v.to_string()
@@ -447,6 +565,28 @@ mod tests {
         assert_eq!(words.get("magic.subject").map(String::as_str), Some("Come in"));
         assert_eq!(value_of(&cfg, &words, "templates.magic.subject"), json!("Come in"));
         assert_eq!(value_of(&cfg, &words, "templates.reset.button"), json!("Choose a new password"));
-        assert_eq!(names().len(), FIELDS.len() + 12);
+        assert_eq!(names().len(), FIELDS.len() + 4 * fb_core::config::MORE_PROVIDERS.len() + 3 + 12);
+        over.insert("gitlab.url".to_string(), json!(""));
+        over.insert("gitlab.client_id".to_string(), json!("gl"));
+        over.insert("phone.provider".to_string(), json!("vonage"));
+        let (cfg, _) = build(&file, &over).unwrap();
+        assert_eq!(cfg.gitlab.url, None, "\"\" is no URL");
+        assert_eq!(cfg.gitlab.client_id, "gl");
+        assert_eq!(cfg.phone.provider, "vonage");
+    }
+
+    #[test]
+    fn provider_and_phone_settings() {
+        assert_eq!(ty("azure.client_secret"), Some(Ty::Secret));
+        assert_eq!(ty("apple.private_key"), Some(Ty::P8));
+        assert_eq!(ty("azure.private_key"), None, "only Apple has a key");
+        assert_eq!(ty("google.url"), None);
+        assert!(check("phone.provider", &json!("pigeon")).is_err());
+        assert_eq!(check("phone.provider", &json!("twilio")).unwrap(), json!("twilio"));
+        assert!(check("phone.test_otp", &json!("15550001111=12")).is_err());
+        assert!(check("phone.test_otp", &json!("15550001111=123456")).is_ok());
+        assert!(check("apple.private_key", &json!("not a key")).is_err());
+        assert_eq!(check("apple.private_key", &json!("")).unwrap(), json!(""));
+        assert!(check("keycloak.url", &json!("ftp://kc")).is_err());
     }
 }

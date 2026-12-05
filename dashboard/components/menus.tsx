@@ -20,8 +20,12 @@ export function AuthMenu() {
         <MenuLink href="/auth/settings/" on={tab === "methods"}>Sign-in methods</MenuLink>
         <MenuLink href="/auth/settings/?tab=urls" on={tab === "urls"}>URLs</MenuLink>
         <MenuLink href="/auth/settings/?tab=providers" on={tab === "providers"}><span className="branded"><Logo brand="google" size={14} /><Logo brand="github" size={14} /><span>Third-party</span></span></MenuLink>
+        <MenuLink href="/auth/settings/?tab=phone" on={tab === "phone"}>Phone</MenuLink>
+        <MenuLink href="/auth/sso/">Single sign-on</MenuLink>
         <MenuLink href="/auth/settings/?tab=email" on={tab === "email"}>Email</MenuLink>
         <MenuLink href="/auth/settings/?tab=templates" on={tab === "templates"}>Email templates</MenuLink>
+        <MenuLink href="/auth/settings/?tab=security" on={tab === "security"}>Security</MenuLink>
+        <MenuLink href="/auth/settings/?tab=hooks" on={tab === "hooks"}>Hooks</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={false}>Signing keys</MenuLink>
       </MenuSec>
       <MenuSec label="Activity">
@@ -85,6 +89,8 @@ export function SettingsMenu() {
         <MenuLink href="/settings/?tab=keys" on={tab === "keys"}>API keys</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
         <MenuLink href="/settings/server/">Server</MenuLink>
+        <MenuLink href="/settings/branches/">Branches</MenuLink>
+        <MenuLink href="/settings/log-drains/">Log drains</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
         <MenuLink href="/settings/connections/">Connections</MenuLink>
         <MenuLink href="/settings/slack/"><Branded name="Slack" brand="slack" size={14} /></MenuLink>
@@ -123,6 +129,7 @@ export function DatabaseMenu() {
       </MenuSec>
       <MenuSec label="Operations">
         <MenuLink href="/database/vectors/">Vectors</MenuLink>
+        <MenuLink href="/database/vault/">Vault</MenuLink>
         <MenuLink href="/database/backups/">Backups</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
         <MenuLink href="/realtime/" on={false}>Realtime</MenuLink>

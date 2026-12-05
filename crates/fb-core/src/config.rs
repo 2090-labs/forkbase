@@ -185,8 +185,9 @@ impl Default for Email {
     }
 }
 
-/// A social sign-in provider's app (Google or GitHub). On when it has a client id and secret. The endpoints have the
-/// provider's defaults; they are settings so a test (or a compatible provider) can stand in.
+/// A social sign-in provider's app (Google, GitHub, Apple, Azure, GitLab, ...). On when it has a client id and secret
+/// (Apple: or a team id, key id and private key to make the secret from). The endpoints have the provider's defaults;
+/// they are settings so a test (or a compatible provider) can stand in.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct Provider {
@@ -194,13 +195,226 @@ pub struct Provider {
     pub client_secret: Secret,
     pub auth_url: Option<String>,
     pub token_url: Option<String>,
-    /// Google: the userinfo endpoint. GitHub: the API's base (`/user`, `/user/emails` under it).
+    /// Where the person's profile is read: Google's userinfo endpoint, GitHub's API base (`/user`, `/user/emails`
+    /// under it), each other provider's profile endpoint.
     pub api_url: Option<String>,
+    /// The provider's own address, for those that have one per customer: Azure (the tenant,
+    /// `https://login.microsoftonline.com/<tenant>`), GitLab (self-hosted), Keycloak (the realm,
+    /// `https://kc.example.com/realms/<realm>`), WorkOS (`https://api.workos.com`).
+    pub url: Option<String>,
+    /// Scopes asked for, instead of the provider's defaults (space separated).
+    pub scopes: Option<String>,
+    /// Apple: the team id, the key id and the private key (the `.p8` file's text) the client secret is made from.
+    pub team_id: String,
+    pub key_id: String,
+    pub private_key: Secret,
+    /// Apple: where its public keys are read (tests stand in).
+    pub jwks_url: Option<String>,
 }
+
+/// The social sign-in providers beside Google and GitHub, as `[auth.<name>]` and `FORKBASE_<NAME>_CLIENT_ID` /
+/// `FORKBASE_<NAME>_CLIENT_SECRET` name them.
+pub const MORE_PROVIDERS: &[&str] = &[
+    "apple", "azure", "gitlab", "bitbucket", "discord", "facebook", "twitter", "slack", "spotify", "twitch", "linkedin",
+    "notion", "zoom", "keycloak", "workos", "figma", "kakao",
+];
+
+/// Sign-in by phone: six-digit codes by text message (`[auth.phone]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Phone {
+    /// Phone sign-in is on: codes by text message, and phone + password.
+    pub enabled: bool,
+    /// Who sends the texts: `twilio`, `twilio_verify`, `messagebird`, `vonage`, or `log` (written to the server's
+    /// log: development only).
+    pub provider: String,
+    pub twilio_account_sid: String,
+    pub twilio_auth_token: Secret,
+    /// A Messaging Service SID (`MG...`) or the phone number texts come from.
+    pub twilio_message_service_sid: String,
+    pub twilio_verify_service_sid: String,
+    pub messagebird_access_key: Secret,
+    pub messagebird_originator: String,
+    pub vonage_api_key: String,
+    pub vonage_api_secret: Secret,
+    pub vonage_from: String,
+    /// The provider's API, instead of its own address (tests stand in).
+    pub api_url: Option<String>,
+    /// The text sent; `{{ .Code }}` is the code.
+    pub template: String,
+    /// How long a code works, in seconds.
+    pub otp_ttl_s: u64,
+    /// Seconds between two texts to one number.
+    pub max_frequency_s: u64,
+    /// Fixed codes for given numbers, no text sent (`15555550100=123456, ...`): for app review and tests.
+    pub test_otp: String,
+}
+
+impl Default for Phone {
+    fn default() -> Self {
+        Phone {
+            enabled: false,
+            provider: "log".into(),
+            twilio_account_sid: String::new(),
+            twilio_auth_token: Secret::default(),
+            twilio_message_service_sid: String::new(),
+            twilio_verify_service_sid: String::new(),
+            messagebird_access_key: Secret::default(),
+            messagebird_originator: String::new(),
+            vonage_api_key: String::new(),
+            vonage_api_secret: Secret::default(),
+            vonage_from: String::new(),
+            api_url: None,
+            template: "Your code is {{ .Code }}".into(),
+            otp_ttl_s: 300,
+            max_frequency_s: 60,
+            test_otp: String::new(),
+        }
+    }
+}
+
+pub const SMS_PROVIDERS: &[&str] = &["twilio", "twilio_verify", "messagebird", "vonage", "log"];
 
 impl Provider {
     pub fn on(&self) -> bool {
         !self.client_id.trim().is_empty() && !self.client_secret.is_empty()
+    }
+}
+
+/// Multi-factor sign-in (`/auth/v1/factors`): authenticator-app codes (TOTP).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Mfa {
+    /// People may add an authenticator app and verify its codes.
+    pub totp: bool,
+    /// The most factors one person may have, verified or not.
+    pub max_factors: u64,
+}
+
+impl Default for Mfa {
+    fn default() -> Self {
+        Mfa { totp: true, max_factors: 10 }
+    }
+}
+
+/// A captcha checked on sign-up, password sign-in, emailed sign-in links and codes, and password recovery: the app
+/// sends the widget's token as `gotrue_meta_security.captcha_token`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Captcha {
+    /// `hcaptcha`, `turnstile` (Cloudflare), or empty for none.
+    pub provider: String,
+    /// The provider's secret key.
+    pub secret: Secret,
+    /// The provider's verify endpoint (its default when unset): a setting so a test or a proxy can stand in.
+    pub verify_url: Option<String>,
+}
+
+impl Captcha {
+    pub fn on(&self) -> bool {
+        !self.provider.trim().is_empty()
+    }
+
+    /// Where tokens are checked.
+    pub fn endpoint(&self) -> String {
+        match &self.verify_url {
+            Some(u) if !u.trim().is_empty() => u.trim().to_string(),
+            _ if self.provider == "turnstile" => "https://challenges.cloudflare.com/turnstile/v0/siteverify".into(),
+            _ => "https://api.hcaptcha.com/siteverify".into(),
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        match self.provider.trim() {
+            "" => Ok(()),
+            "hcaptcha" | "turnstile" if self.secret.is_empty() => {
+                Err(format!("auth.captcha.provider {} needs auth.captcha.secret", self.provider))
+            }
+            "hcaptcha" | "turnstile" => match &self.verify_url {
+                Some(u) if !u.trim().is_empty() && !(u.starts_with("https://") || u.starts_with("http://")) => {
+                    Err(format!("auth.captcha.verify_url {u:?} must start with https:// or http://"))
+                }
+                _ => Ok(()),
+            },
+            p => Err(format!("auth.captcha.provider {p:?}: hcaptcha, turnstile, or empty for none")),
+        }
+    }
+}
+
+/// An auth hook: an HTTPS endpoint of yours Forkbase calls, signed the Standard Webhooks way with `secret`
+/// (`v1,whsec_<base64>`, as Supabase gives it). On when it has a URL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Hook {
+    pub url: String,
+    pub secret: Secret,
+    /// How long to wait for the answer, in milliseconds.
+    pub timeout_ms: u64,
+}
+
+impl Default for Hook {
+    fn default() -> Self {
+        Hook { url: String::new(), secret: Secret::default(), timeout_ms: 5000 }
+    }
+}
+
+impl Hook {
+    pub fn on(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+
+    /// The signing key: the base64 after `v1,whsec_` (or `whsec_`).
+    pub fn key(&self) -> Result<Vec<u8>, String> {
+        use base64::Engine;
+        let s = self.secret.as_str().trim();
+        let b = s.strip_prefix("v1,").unwrap_or(s);
+        let b = b.strip_prefix("whsec_").unwrap_or(b);
+        let key = base64::engine::general_purpose::STANDARD.decode(b).map_err(|_| "is not v1,whsec_<base64>".to_string())?;
+        if key.len() < 16 {
+            return Err("is too short: at least 16 bytes of base64 after whsec_".into());
+        }
+        Ok(key)
+    }
+
+    fn check(&self, name: &str) -> Result<(), String> {
+        if !self.on() {
+            return Ok(());
+        }
+        let u = self.url.trim();
+        if !(u.starts_with("https://") || u.starts_with("http://")) {
+            return Err(format!("auth.hooks.{name}.url {u:?} must start with https:// or http://"));
+        }
+        if self.secret.is_empty() {
+            return Err(format!("auth.hooks.{name} needs a secret (v1,whsec_<base64>) to sign its calls"));
+        }
+        self.key().map_err(|e| format!("auth.hooks.{name}.secret {e}"))?;
+        if self.timeout_ms < 100 || self.timeout_ms > 30_000 {
+            return Err(format!("auth.hooks.{name}.timeout_ms: 100 to 30000"));
+        }
+        Ok(())
+    }
+}
+
+/// Auth hooks (Supabase's HTTP hooks).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Hooks {
+    /// Called before each access token is signed, with its claims; answers the claims to sign.
+    pub custom_access_token: Hook,
+    /// Called instead of sending each sign-in email, with the user and the link and code.
+    pub send_email: Hook,
+    /// Called instead of texting each phone code, with the user and the code (Supabase's send SMS hook).
+    pub send_sms: Hook,
+    /// Called before a person's account is made; may refuse it.
+    pub before_user_created: Hook,
+}
+
+impl Hooks {
+    pub fn check(&self) -> Result<(), String> {
+        self.custom_access_token.check("custom_access_token")?;
+        self.send_email.check("send_email")?;
+        self.send_sms.check("send_sms")?;
+        self.before_user_created.check("before_user_created")
     }
 }
 
@@ -235,9 +449,86 @@ pub struct Auth {
     /// A session not refreshed for this long, in seconds, ends; 0 (or "never"): no inactivity timeout.
     #[serde(deserialize_with = "ttl_or_never")]
     pub inactivity_ttl_s: u64,
+    /// Anonymous sign-ins: `POST /signup` with no email makes a user with `is_anonymous`, who can add an email and a
+    /// password later and keep the same id.
+    pub anonymous_sign_ins: bool,
     pub email: Email,
     pub google: Provider,
     pub github: Provider,
+    pub mfa: Mfa,
+    pub captcha: Captcha,
+    pub hooks: Hooks,
+    pub apple: Provider,
+    pub azure: Provider,
+    pub gitlab: Provider,
+    pub bitbucket: Provider,
+    pub discord: Provider,
+    pub facebook: Provider,
+    pub twitter: Provider,
+    pub slack: Provider,
+    pub spotify: Provider,
+    pub twitch: Provider,
+    pub linkedin: Provider,
+    pub notion: Provider,
+    pub zoom: Provider,
+    pub keycloak: Provider,
+    pub workos: Provider,
+    pub figma: Provider,
+    pub kakao: Provider,
+    pub phone: Phone,
+}
+
+impl Auth {
+    /// A social sign-in provider's settings, by name.
+    pub fn provider(&self, name: &str) -> Option<&Provider> {
+        Some(match name {
+            "google" => &self.google,
+            "github" => &self.github,
+            "apple" => &self.apple,
+            "azure" => &self.azure,
+            "gitlab" => &self.gitlab,
+            "bitbucket" => &self.bitbucket,
+            "discord" => &self.discord,
+            "facebook" => &self.facebook,
+            "twitter" => &self.twitter,
+            "slack" => &self.slack,
+            "spotify" => &self.spotify,
+            "twitch" => &self.twitch,
+            "linkedin" => &self.linkedin,
+            "notion" => &self.notion,
+            "zoom" => &self.zoom,
+            "keycloak" => &self.keycloak,
+            "workos" => &self.workos,
+            "figma" => &self.figma,
+            "kakao" => &self.kakao,
+            _ => return None,
+        })
+    }
+
+    pub fn provider_mut(&mut self, name: &str) -> Option<&mut Provider> {
+        Some(match name {
+            "google" => &mut self.google,
+            "github" => &mut self.github,
+            "apple" => &mut self.apple,
+            "azure" => &mut self.azure,
+            "gitlab" => &mut self.gitlab,
+            "bitbucket" => &mut self.bitbucket,
+            "discord" => &mut self.discord,
+            "facebook" => &mut self.facebook,
+            "twitter" => &mut self.twitter,
+            "slack" => &mut self.slack,
+            "spotify" => &mut self.spotify,
+            "twitch" => &mut self.twitch,
+            "linkedin" => &mut self.linkedin,
+            "notion" => &mut self.notion,
+            "zoom" => &mut self.zoom,
+            "keycloak" => &mut self.keycloak,
+            "workos" => &mut self.workos,
+            "figma" => &mut self.figma,
+            "kakao" => &mut self.kakao,
+            _ => return None,
+        })
+    }
 }
 
 impl Default for Auth {
@@ -254,9 +545,31 @@ impl Default for Auth {
             access_ttl_s: 3600,
             session_ttl_s: 0,
             inactivity_ttl_s: 0,
+            anonymous_sign_ins: false,
             email: Email::default(),
             google: Provider::default(),
             github: Provider::default(),
+            mfa: Mfa::default(),
+            captcha: Captcha::default(),
+            hooks: Hooks::default(),
+            apple: Provider::default(),
+            azure: Provider::default(),
+            gitlab: Provider::default(),
+            bitbucket: Provider::default(),
+            discord: Provider::default(),
+            facebook: Provider::default(),
+            twitter: Provider::default(),
+            slack: Provider::default(),
+            spotify: Provider::default(),
+            twitch: Provider::default(),
+            linkedin: Provider::default(),
+            notion: Provider::default(),
+            zoom: Provider::default(),
+            keycloak: Provider::default(),
+            workos: Provider::default(),
+            figma: Provider::default(),
+            kakao: Provider::default(),
+            phone: Phone::default(),
         }
     }
 }
@@ -279,12 +592,23 @@ impl Default for Rest {
 }
 
 /// Changes pushed to browsers over WebSocket (`/realtime/v1`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Realtime {
     /// The tables whose changes are sent (`schema.table`, or `table` in the first REST schema). Tables can also be
     /// added while running, with the service key (`POST /realtime/v1/tables`).
     pub tables: Vec<String>,
+    /// Only private channels (`config.private: true`, decided by the policies on `realtime.messages`) may be joined;
+    /// public ones are refused. The dashboard can change it while running (its choice wins over this).
+    pub private_only: bool,
+    /// The most clients tracked in one channel's presence (a client tracks one entry per channel).
+    pub presence_limit: usize,
+}
+
+impl Default for Realtime {
+    fn default() -> Self {
+        Realtime { tables: vec![], private_only: false, presence_limit: 1000 }
+    }
 }
 
 /// Where storage keeps files' bytes.
@@ -326,6 +650,16 @@ pub struct Storage {
     /// Default: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (or the machine's role).
     pub s3_access_key_id: Option<String>,
     pub s3_secret_access_key: Option<Secret>,
+    /// Image transformations at `/storage/v1/render/image/...` (resized, re-encoded copies of stored images).
+    pub image_transformation: bool,
+    /// The largest stored image a transformation reads, in bytes.
+    pub image_max_input_bytes: u64,
+    /// The largest width or height a transformation makes, in pixels.
+    pub image_max_dimension: u32,
+    /// Resumable (TUS) and S3 multipart uploads not finished within this many seconds are removed.
+    pub upload_expiry_s: u64,
+    /// The S3-compatible endpoint at `/storage/v1/s3`.
+    pub s3_protocol: bool,
 }
 
 impl Default for Storage {
@@ -339,6 +673,11 @@ impl Default for Storage {
             s3_endpoint: None,
             s3_access_key_id: None,
             s3_secret_access_key: None,
+            image_transformation: true,
+            image_max_input_bytes: 25 * 1024 * 1024,
+            image_max_dimension: 2500,
+            upload_expiry_s: 86_400,
+            s3_protocol: true,
         }
     }
 }
@@ -408,11 +747,19 @@ pub struct Gateway {
     /// again, in seconds; it gets one try more than this list is long. A 429's `Retry-After` is used instead (at most
     /// an hour).
     pub retry_waits_s: Vec<u64>,
+    /// The model the dashboard's SQL assistant uses, as `<connection>/<model>` (`anthropic/claude-sonnet-5-5`). Unset:
+    /// the only model connection, with Anthropic's default model, or the model each request names.
+    pub assistant_model: Option<String>,
 }
 
 impl Default for Gateway {
     fn default() -> Self {
-        Gateway { actions: "auto".into(), allow_private_urls: false, retry_waits_s: vec![60, 300, 1800, 7200, 21600] }
+        Gateway {
+            actions: "auto".into(),
+            allow_private_urls: false,
+            retry_waits_s: vec![60, 300, 1800, 7200, 21600],
+            assistant_model: None,
+        }
     }
 }
 
@@ -495,6 +842,28 @@ impl Default for Observe {
     }
 }
 
+/// Backups made on a schedule, kept in the data folder's `backups/` or an S3 bucket.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Backups {
+    /// When to back up, a cron expression in UTC (`0 3 * * *`, `@daily`, `@every 6h`). Unset: only by hand.
+    pub schedule: Option<String>,
+    /// How many scheduled backups are kept; older ones are deleted (made by hand, or before a restore, are kept).
+    pub retain: u32,
+    /// `local` (the data folder's `backups/`) or `s3`.
+    pub destination: String,
+    /// The bucket for `s3` (default: `storage.s3_bucket`); `storage.s3_region`, `s3_endpoint` and its keys are used.
+    pub s3_bucket: Option<String>,
+    /// Where in the bucket.
+    pub s3_prefix: String,
+}
+
+impl Default for Backups {
+    fn default() -> Self {
+        Backups { schedule: None, retain: 7, destination: "local".into(), s3_bucket: None, s3_prefix: "forkbase-backups/".into() }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -510,6 +879,7 @@ struct File {
     jobs: Jobs,
     observe: Observe,
     gateway: Gateway,
+    backups: Backups,
 }
 
 impl Default for File {
@@ -527,6 +897,7 @@ impl Default for File {
             jobs: Jobs::default(),
             observe: Observe::default(),
             gateway: Gateway::default(),
+            backups: Backups::default(),
         }
     }
 }
@@ -564,6 +935,18 @@ fn flag(k: &str, v: &str) -> Result<bool, ConfigError> {
     }
 }
 
+/// `FORKBASE_<NAME>_CLIENT_ID` / `_CLIENT_SECRET` of a provider in `MORE_PROVIDERS`: its name, and whether it is the
+/// secret.
+fn provider_var(k: &str) -> Option<(&'static str, bool)> {
+    let rest = k.strip_prefix("FORKBASE_")?;
+    let (name, secret) = match (rest.strip_suffix("_CLIENT_ID"), rest.strip_suffix("_CLIENT_SECRET")) {
+        (Some(n), _) => (n, false),
+        (_, Some(n)) => (n, true),
+        _ => return None,
+    };
+    MORE_PROVIDERS.iter().find(|p| p.eq_ignore_ascii_case(name)).map(|p| (*p, secret))
+}
+
 fn list(v: &str) -> Vec<String> {
     v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
@@ -591,6 +974,8 @@ pub struct Config {
     pub observe: Observe,
     /// `[gateway]`.
     pub gateway: Gateway,
+    /// `[backups]`.
+    pub backups: Backups,
     /// Every setting's effective value and where it came from, for the dashboard (secrets redacted).
     pub settings: Settings,
     /// The dashboard's first sign-in, made at start when no member has that email (`FORKBASE_OWNER_EMAIL` and
@@ -676,9 +1061,70 @@ const VARS: &[(&str, &[&str])] = &[
     ("auth.google.client_secret", &["FORKBASE_GOOGLE_CLIENT_SECRET"]),
     ("auth.github.client_id", &["FORKBASE_GITHUB_CLIENT_ID"]),
     ("auth.github.client_secret", &["FORKBASE_GITHUB_CLIENT_SECRET"]),
+    ("auth.anonymous_sign_ins", &["FORKBASE_ANONYMOUS_SIGN_INS"]),
+    ("auth.mfa.totp", &["FORKBASE_MFA_TOTP"]),
+    ("auth.captcha.provider", &["FORKBASE_CAPTCHA_PROVIDER"]),
+    ("auth.captcha.secret", &["FORKBASE_CAPTCHA_SECRET"]),
+    ("auth.hooks.custom_access_token.url", &["FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_URL"]),
+    ("auth.hooks.custom_access_token.secret", &["FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET"]),
+    ("auth.hooks.send_email.url", &["FORKBASE_HOOK_SEND_EMAIL_URL"]),
+    ("auth.hooks.send_email.secret", &["FORKBASE_HOOK_SEND_EMAIL_SECRET"]),
+    ("auth.hooks.send_sms.url", &["FORKBASE_HOOK_SEND_SMS_URL"]),
+    ("auth.hooks.send_sms.secret", &["FORKBASE_HOOK_SEND_SMS_SECRET"]),
+    ("auth.hooks.before_user_created.url", &["FORKBASE_HOOK_BEFORE_USER_CREATED_URL"]),
+    ("auth.hooks.before_user_created.secret", &["FORKBASE_HOOK_BEFORE_USER_CREATED_SECRET"]),
+    ("auth.apple.client_id", &["FORKBASE_APPLE_CLIENT_ID"]),
+    ("auth.apple.client_secret", &["FORKBASE_APPLE_CLIENT_SECRET"]),
+    ("auth.azure.client_id", &["FORKBASE_AZURE_CLIENT_ID"]),
+    ("auth.azure.client_secret", &["FORKBASE_AZURE_CLIENT_SECRET"]),
+    ("auth.gitlab.client_id", &["FORKBASE_GITLAB_CLIENT_ID"]),
+    ("auth.gitlab.client_secret", &["FORKBASE_GITLAB_CLIENT_SECRET"]),
+    ("auth.bitbucket.client_id", &["FORKBASE_BITBUCKET_CLIENT_ID"]),
+    ("auth.bitbucket.client_secret", &["FORKBASE_BITBUCKET_CLIENT_SECRET"]),
+    ("auth.discord.client_id", &["FORKBASE_DISCORD_CLIENT_ID"]),
+    ("auth.discord.client_secret", &["FORKBASE_DISCORD_CLIENT_SECRET"]),
+    ("auth.facebook.client_id", &["FORKBASE_FACEBOOK_CLIENT_ID"]),
+    ("auth.facebook.client_secret", &["FORKBASE_FACEBOOK_CLIENT_SECRET"]),
+    ("auth.twitter.client_id", &["FORKBASE_TWITTER_CLIENT_ID"]),
+    ("auth.twitter.client_secret", &["FORKBASE_TWITTER_CLIENT_SECRET"]),
+    ("auth.slack.client_id", &["FORKBASE_SLACK_CLIENT_ID"]),
+    ("auth.slack.client_secret", &["FORKBASE_SLACK_CLIENT_SECRET"]),
+    ("auth.spotify.client_id", &["FORKBASE_SPOTIFY_CLIENT_ID"]),
+    ("auth.spotify.client_secret", &["FORKBASE_SPOTIFY_CLIENT_SECRET"]),
+    ("auth.twitch.client_id", &["FORKBASE_TWITCH_CLIENT_ID"]),
+    ("auth.twitch.client_secret", &["FORKBASE_TWITCH_CLIENT_SECRET"]),
+    ("auth.linkedin.client_id", &["FORKBASE_LINKEDIN_CLIENT_ID"]),
+    ("auth.linkedin.client_secret", &["FORKBASE_LINKEDIN_CLIENT_SECRET"]),
+    ("auth.notion.client_id", &["FORKBASE_NOTION_CLIENT_ID"]),
+    ("auth.notion.client_secret", &["FORKBASE_NOTION_CLIENT_SECRET"]),
+    ("auth.zoom.client_id", &["FORKBASE_ZOOM_CLIENT_ID"]),
+    ("auth.zoom.client_secret", &["FORKBASE_ZOOM_CLIENT_SECRET"]),
+    ("auth.keycloak.client_id", &["FORKBASE_KEYCLOAK_CLIENT_ID"]),
+    ("auth.keycloak.client_secret", &["FORKBASE_KEYCLOAK_CLIENT_SECRET"]),
+    ("auth.workos.client_id", &["FORKBASE_WORKOS_CLIENT_ID"]),
+    ("auth.workos.client_secret", &["FORKBASE_WORKOS_CLIENT_SECRET"]),
+    ("auth.figma.client_id", &["FORKBASE_FIGMA_CLIENT_ID"]),
+    ("auth.figma.client_secret", &["FORKBASE_FIGMA_CLIENT_SECRET"]),
+    ("auth.kakao.client_id", &["FORKBASE_KAKAO_CLIENT_ID"]),
+    ("auth.kakao.client_secret", &["FORKBASE_KAKAO_CLIENT_SECRET"]),
+    ("auth.apple.private_key", &["FORKBASE_APPLE_PRIVATE_KEY"]),
+    ("auth.phone.enabled", &["FORKBASE_PHONE"]),
+    ("auth.phone.provider", &["FORKBASE_SMS_PROVIDER"]),
+    ("auth.phone.twilio_account_sid", &["FORKBASE_TWILIO_ACCOUNT_SID"]),
+    ("auth.phone.twilio_auth_token", &["FORKBASE_TWILIO_AUTH_TOKEN"]),
+    ("auth.phone.twilio_message_service_sid", &["FORKBASE_TWILIO_MESSAGE_SERVICE_SID"]),
+    ("auth.phone.twilio_verify_service_sid", &["FORKBASE_TWILIO_VERIFY_SERVICE_SID"]),
+    ("auth.phone.messagebird_access_key", &["FORKBASE_MESSAGEBIRD_ACCESS_KEY"]),
+    ("auth.phone.messagebird_originator", &["FORKBASE_MESSAGEBIRD_ORIGINATOR"]),
+    ("auth.phone.vonage_api_key", &["FORKBASE_VONAGE_API_KEY"]),
+    ("auth.phone.vonage_api_secret", &["FORKBASE_VONAGE_API_SECRET"]),
+    ("auth.phone.vonage_from", &["FORKBASE_VONAGE_FROM"]),
+    ("auth.phone.test_otp", &["FORKBASE_SMS_TEST_OTP"]),
     ("rest.schemas", &["FORKBASE_REST_SCHEMAS"]),
     ("rest.max_rows", &["FORKBASE_MAX_ROWS"]),
     ("realtime.tables", &["FORKBASE_REALTIME_TABLES"]),
+    ("realtime.private_only", &["FORKBASE_REALTIME_PRIVATE_ONLY"]),
+    ("realtime.presence_limit", &["FORKBASE_REALTIME_PRESENCE_LIMIT"]),
     ("storage.backend", &["FORKBASE_STORAGE_BACKEND"]),
     ("storage.path", &["FORKBASE_STORAGE_PATH"]),
     ("storage.file_size_limit", &["FORKBASE_FILE_SIZE_LIMIT"]),
@@ -687,6 +1133,11 @@ const VARS: &[(&str, &[&str])] = &[
     ("storage.s3_endpoint", &["FORKBASE_S3_ENDPOINT"]),
     ("storage.s3_access_key_id", &["FORKBASE_S3_ACCESS_KEY_ID"]),
     ("storage.s3_secret_access_key", &["FORKBASE_S3_SECRET_ACCESS_KEY"]),
+    ("storage.image_transformation", &["FORKBASE_IMAGE_TRANSFORMATION"]),
+    ("storage.image_max_input_bytes", &["FORKBASE_IMAGE_MAX_INPUT_BYTES"]),
+    ("storage.image_max_dimension", &["FORKBASE_IMAGE_MAX_DIMENSION"]),
+    ("storage.upload_expiry_s", &["FORKBASE_UPLOAD_EXPIRY_S"]),
+    ("storage.s3_protocol", &["FORKBASE_S3_PROTOCOL"]),
     ("agents.policies", &["FORKBASE_POLICIES"]),
     ("agents.default_policy", &["FORKBASE_DEFAULT_POLICY"]),
     ("agents.run_ttl_s", &["FORKBASE_RUN_TTL_S"]),
@@ -703,10 +1154,16 @@ const VARS: &[(&str, &[&str])] = &[
     ("jobs.python_bin", &["FORKBASE_PYTHON_BIN"]),
     ("gateway.actions", &["FORKBASE_GATEWAY_ACTIONS"]),
     ("gateway.allow_private_urls", &["FORKBASE_ALLOW_PRIVATE_URLS"]),
+    ("gateway.assistant_model", &["FORKBASE_ASSISTANT_MODEL"]),
     ("observe.retention_days", &["FORKBASE_LEDGER_DAYS"]),
     ("observe.otlp_endpoint", &["FORKBASE_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"]),
     ("observe.otlp_headers", &["OTEL_EXPORTER_OTLP_HEADERS"]),
     ("observe.service_name", &["OTEL_SERVICE_NAME"]),
+    ("backups.schedule", &["FORKBASE_BACKUP_SCHEDULE"]),
+    ("backups.retain", &["FORKBASE_BACKUP_RETAIN"]),
+    ("backups.destination", &["FORKBASE_BACKUP_DESTINATION"]),
+    ("backups.s3_bucket", &["FORKBASE_BACKUP_S3_BUCKET"]),
+    ("backups.s3_prefix", &["FORKBASE_BACKUP_S3_PREFIX"]),
 ];
 
 /// Settings whose values are never shown: only whether they are set. (`database.url` carries a password.)
@@ -715,6 +1172,32 @@ const SECRETS: &[&str] = &[
     "auth.email.smtp_password",
     "auth.google.client_secret",
     "auth.github.client_secret",
+    "auth.captcha.secret",
+    "auth.hooks.custom_access_token.secret",
+    "auth.hooks.send_email.secret",
+    "auth.hooks.send_sms.secret",
+    "auth.hooks.before_user_created.secret",
+    "auth.apple.client_secret",
+    "auth.azure.client_secret",
+    "auth.gitlab.client_secret",
+    "auth.bitbucket.client_secret",
+    "auth.discord.client_secret",
+    "auth.facebook.client_secret",
+    "auth.twitter.client_secret",
+    "auth.slack.client_secret",
+    "auth.spotify.client_secret",
+    "auth.twitch.client_secret",
+    "auth.linkedin.client_secret",
+    "auth.notion.client_secret",
+    "auth.zoom.client_secret",
+    "auth.keycloak.client_secret",
+    "auth.workos.client_secret",
+    "auth.figma.client_secret",
+    "auth.kakao.client_secret",
+    "auth.apple.private_key",
+    "auth.phone.twilio_auth_token",
+    "auth.phone.messagebird_access_key",
+    "auth.phone.vonage_api_secret",
     "storage.s3_secret_access_key",
     "agents.slack_webhook_url",
     "observe.otlp_headers",
@@ -851,12 +1334,53 @@ impl Config {
                 "FORKBASE_GOOGLE_CLIENT_SECRET" => f.auth.google.client_secret = Secret(v),
                 "FORKBASE_GITHUB_CLIENT_ID" => f.auth.github.client_id = v,
                 "FORKBASE_GITHUB_CLIENT_SECRET" => f.auth.github.client_secret = Secret(v),
+                "FORKBASE_ANONYMOUS_SIGN_INS" => f.auth.anonymous_sign_ins = flag(&k, &v)?,
+                "FORKBASE_MFA_TOTP" => f.auth.mfa.totp = flag(&k, &v)?,
+                "FORKBASE_CAPTCHA_PROVIDER" => f.auth.captcha.provider = v.trim().to_ascii_lowercase(),
+                "FORKBASE_CAPTCHA_SECRET" => f.auth.captcha.secret = Secret(v),
+                "FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_URL" => f.auth.hooks.custom_access_token.url = v,
+                "FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET" => f.auth.hooks.custom_access_token.secret = Secret(v),
+                "FORKBASE_HOOK_SEND_EMAIL_URL" => f.auth.hooks.send_email.url = v,
+                "FORKBASE_HOOK_SEND_EMAIL_SECRET" => f.auth.hooks.send_email.secret = Secret(v),
+                "FORKBASE_HOOK_SEND_SMS_URL" => f.auth.hooks.send_sms.url = v,
+                "FORKBASE_HOOK_SEND_SMS_SECRET" => f.auth.hooks.send_sms.secret = Secret(v),
+                "FORKBASE_HOOK_BEFORE_USER_CREATED_URL" => f.auth.hooks.before_user_created.url = v,
+                "FORKBASE_HOOK_BEFORE_USER_CREATED_SECRET" => f.auth.hooks.before_user_created.secret = Secret(v),
+                "FORKBASE_APPLE_PRIVATE_KEY" => f.auth.apple.private_key = Secret(v),
+                "FORKBASE_PHONE" => f.auth.phone.enabled = flag(&k, &v)?,
+                "FORKBASE_SMS_PROVIDER" => f.auth.phone.provider = v.trim().to_ascii_lowercase(),
+                "FORKBASE_TWILIO_ACCOUNT_SID" => f.auth.phone.twilio_account_sid = v,
+                "FORKBASE_TWILIO_AUTH_TOKEN" => f.auth.phone.twilio_auth_token = Secret(v),
+                "FORKBASE_TWILIO_MESSAGE_SERVICE_SID" => f.auth.phone.twilio_message_service_sid = v,
+                "FORKBASE_TWILIO_VERIFY_SERVICE_SID" => f.auth.phone.twilio_verify_service_sid = v,
+                "FORKBASE_MESSAGEBIRD_ACCESS_KEY" => f.auth.phone.messagebird_access_key = Secret(v),
+                "FORKBASE_MESSAGEBIRD_ORIGINATOR" => f.auth.phone.messagebird_originator = v,
+                "FORKBASE_VONAGE_API_KEY" => f.auth.phone.vonage_api_key = v,
+                "FORKBASE_VONAGE_API_SECRET" => f.auth.phone.vonage_api_secret = Secret(v),
+                "FORKBASE_VONAGE_FROM" => f.auth.phone.vonage_from = v,
+                "FORKBASE_SMS_TEST_OTP" => f.auth.phone.test_otp = v,
+                _ if provider_var(&k).is_some() => {
+                    if let Some((name, secret)) = provider_var(&k)
+                        && let Some(p) = f.auth.provider_mut(name)
+                    {
+                        if secret {
+                            p.client_secret = Secret(v);
+                        } else {
+                            p.client_id = v;
+                        }
+                    }
+                }
                 "FORKBASE_REST_SCHEMAS" => f.rest.schemas = list(&v),
                 "FORKBASE_MAX_ROWS" => {
                     f.rest.max_rows =
                         v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of rows")))?
                 }
                 "FORKBASE_REALTIME_TABLES" => f.realtime.tables = list(&v),
+                "FORKBASE_REALTIME_PRIVATE_ONLY" => f.realtime.private_only = flag(&k, &v)?,
+                "FORKBASE_REALTIME_PRESENCE_LIMIT" => {
+                    f.realtime.presence_limit =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of clients")))?
+                }
                 "FORKBASE_STORAGE_BACKEND" => f.storage.backend = v.parse()?,
                 "FORKBASE_STORAGE_PATH" => f.storage.path = Some(PathBuf::from(v)),
                 "FORKBASE_FILE_SIZE_LIMIT" => {
@@ -868,6 +1392,20 @@ impl Config {
                 "FORKBASE_S3_ENDPOINT" => f.storage.s3_endpoint = Some(v),
                 "FORKBASE_S3_ACCESS_KEY_ID" => f.storage.s3_access_key_id = Some(v),
                 "FORKBASE_S3_SECRET_ACCESS_KEY" => f.storage.s3_secret_access_key = Some(Secret(v)),
+                "FORKBASE_IMAGE_TRANSFORMATION" => f.storage.image_transformation = flag(&k, &v)?,
+                "FORKBASE_S3_PROTOCOL" => f.storage.s3_protocol = flag(&k, &v)?,
+                "FORKBASE_IMAGE_MAX_INPUT_BYTES" | "FORKBASE_UPLOAD_EXPIRY_S" => {
+                    let n = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?;
+                    if k == "FORKBASE_UPLOAD_EXPIRY_S" {
+                        f.storage.upload_expiry_s = n;
+                    } else {
+                        f.storage.image_max_input_bytes = n;
+                    }
+                }
+                "FORKBASE_IMAGE_MAX_DIMENSION" => {
+                    f.storage.image_max_dimension =
+                        v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number of pixels")))?
+                }
                 "FORKBASE_POLICIES" => f.agents.policies = PathBuf::from(v),
                 "FORKBASE_DEFAULT_POLICY" => f.agents.default_policy = v,
                 "FORKBASE_RUN_TTL_S" | "FORKBASE_HOLD_TTL_S" | "FORKBASE_REFRESH_EVERY_S" => {
@@ -887,6 +1425,9 @@ impl Config {
                 }
                 "FORKBASE_GATEWAY_ACTIONS" => f.gateway.actions = v.trim().to_string(),
                 "FORKBASE_ALLOW_PRIVATE_URLS" => f.gateway.allow_private_urls = flag(&k, &v)?,
+                "FORKBASE_ASSISTANT_MODEL" => {
+                    f.gateway.assistant_model = Some(v.trim().to_string()).filter(|m| !m.is_empty())
+                }
                 "FORKBASE_TRIAL_WORKERS" => {
                     f.jobs.trial_workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
                 }
@@ -910,6 +1451,13 @@ impl Config {
                     f.observe.otlp_headers = list(&v).into_iter().map(Secret).collect();
                 }
                 "OTEL_SERVICE_NAME" => f.observe.service_name = v,
+                "FORKBASE_BACKUP_SCHEDULE" => f.backups.schedule = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
+                "FORKBASE_BACKUP_RETAIN" => {
+                    f.backups.retain = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
+                }
+                "FORKBASE_BACKUP_DESTINATION" => f.backups.destination = v.trim().to_string(),
+                "FORKBASE_BACKUP_S3_BUCKET" => f.backups.s3_bucket = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
+                "FORKBASE_BACKUP_S3_PREFIX" => f.backups.s3_prefix = v.trim().to_string(),
                 "FORKBASE_OWNER_EMAIL" => owner_email = Some(v.trim().to_lowercase()).filter(|e| !e.is_empty()),
                 "FORKBASE_OWNER_PASSWORD" => owner_pw = Some(v).filter(|p| !p.is_empty()),
                 "FORKBASE_OWNER_PASSWORD_FILE" => owner_pw_file = Some(PathBuf::from(v)),
@@ -973,6 +1521,15 @@ impl Config {
         if f.gateway.retry_waits_s.len() > 20 || f.gateway.retry_waits_s.iter().any(|w| *w == 0 || *w > 86_400) {
             return Err(ConfigError::Invalid("gateway.retry_waits_s: at most 20 waits, each 1 to 86400 seconds".into()));
         }
+        if !matches!(f.backups.destination.as_str(), "local" | "s3") {
+            return Err(ConfigError::Invalid(format!("backups.destination {:?}: local or s3", f.backups.destination)));
+        }
+        if f.backups.destination == "s3" && f.backups.s3_bucket.as_deref().unwrap_or(&storage.s3_bucket).is_empty() {
+            return Err(ConfigError::Invalid("backups.destination = \"s3\" needs backups.s3_bucket (or storage.s3_bucket)".into()));
+        }
+        if f.backups.retain == 0 {
+            return Err(ConfigError::Invalid("backups.retain: at least 1".into()));
+        }
         if !matches!(f.gateway.actions.as_str(), "auto" | "on" | "off") {
             return Err(ConfigError::Invalid(format!("gateway.actions {:?}: auto, on or off", f.gateway.actions)));
         }
@@ -996,6 +1553,7 @@ impl Config {
             settings,
             agents,
             gateway: f.gateway,
+            backups: f.backups,
             jobs: f.jobs,
             observe,
             listen,
@@ -1033,7 +1591,7 @@ impl Config {
         if self.rest.schemas.is_empty() || !self.rest.schemas.iter().all(|x| ident(x)) {
             return Err(ConfigError::Invalid("rest.schemas: one or more schema names (letters, digits, _)".into()));
         }
-        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "forkbase" | "agents" | "jobs" | "mcp" | "observe" | "pg_catalog" | "information_schema")) {
+        if self.rest.schemas.iter().any(|x| matches!(x.as_str(), "auth" | "storage" | "forkbase" | "agents" | "jobs" | "mcp" | "observe" | "realtime" | "pg_catalog" | "information_schema")) {
             return Err(ConfigError::Invalid("rest.schemas: Forkbase's own and the system's schemas are not served".into()));
         }
         if self.rest.max_rows == 0 {
@@ -1044,12 +1602,23 @@ impl Config {
                 return Err(ConfigError::Invalid(format!("realtime.tables {t:?}: schema.table or table")));
             }
         }
+        if self.realtime.presence_limit == 0 || self.realtime.presence_limit > 100_000 {
+            return Err(ConfigError::Invalid("realtime.presence_limit: between 1 and 100000 clients".into()));
+        }
         let st = &self.storage;
         if st.file_size_limit == 0 {
             return Err(ConfigError::Invalid("storage.file_size_limit: at least 1 byte".into()));
         }
         if st.backend == StorageBackend::S3 && st.s3_bucket.trim().is_empty() {
             return Err(ConfigError::Invalid("storage.backend s3 needs storage.s3_bucket (or FORKBASE_S3_BUCKET)".into()));
+        }
+        if st.image_max_input_bytes == 0 || !(16..=16_384).contains(&st.image_max_dimension) {
+            return Err(ConfigError::Invalid(
+                "storage: image_max_input_bytes at least 1, image_max_dimension 16 to 16384".into(),
+            ));
+        }
+        if st.upload_expiry_s < 60 {
+            return Err(ConfigError::Invalid("storage.upload_expiry_s: at least 60 seconds".into()));
         }
         let ag = &self.agents;
         if !ident(&ag.default_policy) {
@@ -1110,6 +1679,31 @@ impl Config {
                 return Err(ConfigError::Invalid(format!("{name} must be at most {MAX_SESSION_TTL_S} seconds (0: never)")));
             }
         }
+        if a.mfa.max_factors == 0 || a.mfa.max_factors > 50 {
+            return Err(ConfigError::Invalid("auth.mfa.max_factors: 1 to 50".into()));
+        }
+        a.captcha.check().map_err(ConfigError::Invalid)?;
+        a.hooks.check().map_err(ConfigError::Invalid)?;
+        if !SMS_PROVIDERS.contains(&a.phone.provider.as_str()) {
+            return Err(ConfigError::Invalid(format!("auth.phone.provider {:?}: use {}", a.phone.provider, SMS_PROVIDERS.join(", "))));
+        }
+        if a.phone.otp_ttl_s < 30 || a.phone.otp_ttl_s > 86_400 {
+            return Err(ConfigError::Invalid("auth.phone.otp_ttl_s must be between 30 and 86400 seconds".into()));
+        }
+        if a.phone.max_frequency_s > 3600 {
+            return Err(ConfigError::Invalid("auth.phone.max_frequency_s must be at most 3600 seconds".into()));
+        }
+        if let Some(u) = &a.phone.api_url {
+            web("auth.phone.api_url", u)?;
+        }
+        for name in ["google", "github"].iter().chain(MORE_PROVIDERS) {
+            let p = a.provider(name).expect("a provider");
+            for (k, u) in [("auth_url", &p.auth_url), ("token_url", &p.token_url), ("api_url", &p.api_url), ("url", &p.url), ("jwks_url", &p.jwks_url)] {
+                if let Some(u) = u {
+                    web(&format!("auth.{name}.{k}"), u)?;
+                }
+            }
+        }
         match a.email.mode {
             MailMode::Smtp if a.email.smtp_host.trim().is_empty() => {
                 return Err(ConfigError::Invalid("auth.email.mode smtp needs auth.email.smtp_host".into()));
@@ -1149,10 +1743,14 @@ impl Config {
              # [auth.google]\n# client_id = \"...\"   # client_secret: FORKBASE_GOOGLE_CLIENT_SECRET\n\
              # [auth.github]\n# client_id = \"...\"   # client_secret: FORKBASE_GITHUB_CLIENT_SECRET\n\n\
              [rest]\nschemas = [\"public\"]\nmax_rows = 1000\n\n\
-             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\n\
+             [realtime]\ntables = []   # e.g. [\"public.messages\"]\n\
+             private_only = false   # true: only private channels, decided by policies on realtime.messages\n\
+             presence_limit = 1000   # clients tracked in one channel's presence\n\n\
              [storage]\nbackend = \"local\"   # or \"s3\" (s3_bucket, s3_region, s3_endpoint; AWS_* credentials)\n\
              # path = \"storage\"   # local backend: inside the data folder\n\
-             file_size_limit = 52428800   # bytes\n\n\
+             file_size_limit = 52428800   # bytes\n\
+             image_transformation = true   # /storage/v1/render/image\nimage_max_input_bytes = 26214400\nimage_max_dimension = 2500\n\
+             upload_expiry_s = 86400   # unfinished resumable and S3 multipart uploads\ns3_protocol = true   # /storage/v1/s3\n\n\
              [agents]\npolicies = \"policies\"   # merge policies, one <name>.toml each\n\
              default_policy = \"forkbase_default\"   # max_deletes = 0 unless policies/ defines it\n\
              run_ttl_s = 3600\nhold_ttl_s = 604800\nrefresh_every_s = 60   # postgres mode\n\
@@ -1164,10 +1762,14 @@ impl Config {
              # python_bin = \"/usr/bin/python3\"   # default: python3 on PATH\n\
              timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n\n\
              [gateway]\nactions = \"auto\"   # Forkbase sends slack.post, email.send and http.request effects after a merge\n\
-             allow_private_urls = false\n\n\
+             allow_private_urls = false\n\
+             # assistant_model = \"anthropic/claude-sonnet-5-5\"   # the SQL editor's assistant; default: the only model connection\n\n\
              [observe]\nretention_days = 30   # the run ledger\nsql_text_bytes = 4000\n\
              # otlp_endpoint = \"http://127.0.0.1:4318\"   # or OTEL_EXPORTER_OTLP_ENDPOINT; headers: OTEL_EXPORTER_OTLP_HEADERS\n\
-             service_name = \"forkbase\"\nmetrics_every_s = 60\n"
+             service_name = \"forkbase\"\nmetrics_every_s = 60\n\n\
+             [backups]\n# schedule = \"0 3 * * *\"   # cron, UTC; unset: backups only by hand\nretain = 7\n\
+             destination = \"local\"   # or \"s3\" (storage.s3_* credentials)\n# s3_bucket = \"my-backups\"   # default: storage.s3_bucket\n\
+             s3_prefix = \"forkbase-backups/\"\n"
         )
     }
 }
@@ -1304,6 +1906,35 @@ mod tests {
         assert!(e.to_string().contains("smtp_host"));
         let e = parse(None, &[pg, ("FORKBASE_SITE_URL", "localhost:3000")]).unwrap_err();
         assert!(e.to_string().contains("auth.site_url"));
+    }
+
+    #[test]
+    fn auth_mfa_captcha_hooks() {
+        let pg = ("FORKBASE_DATABASE_URL", "postgres://u@h/db");
+        let c = parse(None, &[pg]).unwrap();
+        assert!(!c.auth.anonymous_sign_ins, "anonymous sign-ins are off by default");
+        assert!(c.auth.mfa.totp && c.auth.mfa.max_factors == 10);
+        assert!(!c.auth.captcha.on() && !c.auth.hooks.send_email.on());
+        let key = "v1,whsec_c2VjcmV0LXNpZ25pbmcta2V5LTEyMzQ1Ng==";
+        let c = parse(
+            Some("[auth.captcha]\nprovider = \"turnstile\"\n[auth.hooks.send_email]\nurl = \"https://hooks.test/email\"\n"),
+            &[pg, ("FORKBASE_ANONYMOUS_SIGN_INS", "true"), ("FORKBASE_CAPTCHA_SECRET", "cs"), ("FORKBASE_HOOK_SEND_EMAIL_SECRET", key)],
+        )
+        .unwrap();
+        assert!(c.auth.anonymous_sign_ins && c.auth.captcha.on() && c.auth.hooks.send_email.on());
+        assert_eq!(c.auth.captcha.endpoint(), "https://challenges.cloudflare.com/turnstile/v0/siteverify");
+        assert_eq!(c.auth.hooks.send_email.key().unwrap(), b"secret-signing-key-123456");
+        assert!(!format!("{c:?}").contains("whsec"), "hook secrets are never printed");
+        let hidden = c.settings.items.iter().find(|i| i.section == "auth.hooks.send_email" && i.key == "secret").unwrap();
+        assert_eq!(hidden.value, serde_json::json!({"secret": true, "set": true}));
+        let e = parse(Some("[auth.captcha]\nprovider = \"recaptcha\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("hcaptcha, turnstile"));
+        let e = parse(Some("[auth.captcha]\nprovider = \"hcaptcha\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("auth.captcha.secret"));
+        let e = parse(Some("[auth.hooks.custom_access_token]\nurl = \"https://h.test\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("needs a secret"));
+        let e = parse(Some("[auth.hooks.before_user_created]\nurl = \"https://h.test\"\nsecret = \"v1,whsec_!!\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("v1,whsec_"));
     }
 
     #[test]

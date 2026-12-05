@@ -46,11 +46,14 @@ async fn list(State(auth): State<Auth>, h: HeaderMap, Query(q): Query<ListQuery>
     let (rows, total) = match &pattern {
         Some(p) => (
             c.query(
-                &format!("select {USER_COLS} from auth.users where email like $1 order by created desc, id desc limit $2 offset $3"),
+                &format!(
+                    "select {USER_COLS} from auth.users where email like $1 or phone like $1 \
+                     order by created desc, id desc limit $2 offset $3"
+                ),
                 &[p, &per, &off],
             )
             .await?,
-            c.query_one("select count(*) from auth.users where email like $1", &[p]).await?.get::<_, i64>(0),
+            c.query_one("select count(*) from auth.users where email like $1 or phone like $1", &[p]).await?.get::<_, i64>(0),
         ),
         None => (
             c.query(&format!("select {USER_COLS} from auth.users order by created desc, id desc limit $1 offset $2"), &[&per, &off])
@@ -74,6 +77,8 @@ async fn one(State(auth): State<Auth>, h: HeaderMap, Path(id): Path<String>) -> 
     let ids = c
         .query("select provider, email, created, last_use from auth.identities where user_id = $1 order by created", &[&id])
         .await?;
+    let mut u = u;
+    crate::mfa::load_factors(&auth, &mut u).await?;
     let mut v = u.admin_json();
     v["identities"] = ids
         .iter()
@@ -87,7 +92,11 @@ async fn one(State(auth): State<Auth>, h: HeaderMap, Path(id): Path<String>) -> 
 
 #[derive(Deserialize)]
 struct NewBody {
-    email: String,
+    email: Option<String>,
+    /// a phone number, beside or instead of the email
+    phone: Option<String>,
+    /// the phone number counts as verified
+    phone_confirm: Option<bool>,
     password: Option<String>,
     name: Option<String>,
     /// the address counts as verified
@@ -96,10 +105,18 @@ struct NewBody {
     user_metadata: Option<Value>,
 }
 
-/// `POST /admin/users {email, password?, name?, email_confirm?, app_metadata?, user_metadata?}`.
+/// `POST /admin/users {email?, phone?, password?, name?, email_confirm?, phone_confirm?, app_metadata?,
+/// user_metadata?}`: an email, a phone number, or both.
 async fn create(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<NewBody>) -> Res<(StatusCode, Json<Value>)> {
     service(&auth, &h).await?;
-    let e = crate::routes::email(&b.email)?;
+    let e = match b.email.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+        Some(x) => crate::routes::email(x)?,
+        None => String::new(),
+    };
+    let phone = b.phone.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(crate::phone::number).transpose()?;
+    if e.is_empty() && phone.is_none() {
+        return Err(Fail::bad("send an email, a phone, or both"));
+    }
     let hash = match b.password {
         Some(p) => {
             password(&p)?;
@@ -108,27 +125,34 @@ async fn create(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<NewBody>) 
         None => None,
     };
     let mut app = metadata(b.app_metadata)?;
-    app.as_object_mut().expect("object").entry("provider").or_insert(json!("email"));
+    app.as_object_mut().expect("object").entry("provider").or_insert(json!(if e.is_empty() { "phone" } else { "email" }));
     let made = store::create_user(
         auth.db(),
         NewUser {
-            email: &e,
+            id: None,
+            email: (!e.is_empty()).then_some(e.as_str()),
             password_hash: hash,
             name: name(b.name.as_deref())?,
             verified: b.email_confirm.unwrap_or(false),
             app_metadata: app,
             user_metadata: metadata(b.user_metadata)?,
+            phone: phone.as_deref(),
+            phone_verified: b.phone_confirm.unwrap_or(false),
+            anonymous: false,
         },
     )
     .await?
-    .ok_or_else(|| Fail::conflict("that email already has an account"))?;
-    event(&auth, "admin_created", Some(&made.id), Some(&e), Some(&h), json!({})).await;
+    .ok_or_else(|| Fail::conflict("that email or phone already has an account"))?;
+    event(&auth, "admin_created", Some(&made.id), (!e.is_empty()).then_some(e.as_str()), Some(&h), json!({})).await;
     Ok((StatusCode::CREATED, Json(made.admin_json())))
 }
 
 #[derive(Deserialize)]
 struct Change {
     email: Option<String>,
+    /// a phone number ("" removes it)
+    phone: Option<String>,
+    phone_confirm: Option<bool>,
     password: Option<String>,
     name: Option<String>,
     email_confirm: Option<bool>,
@@ -148,7 +172,7 @@ async fn update(State(auth): State<Auth>, h: HeaderMap, Path(id): Path<String>, 
     if let Some(e) = &b.email {
         let e = crate::routes::email(e)?;
         if e != u.email {
-            let r = c.execute("update auth.users set email = $2, email_verified = null, updated = $3 where id = $1", &[&id, &e, &t]).await;
+            let r = c.execute("update auth.users set email = $2, email_verified = null, is_anonymous = false, updated = $3 where id = $1", &[&id, &e, &t]).await;
             match r {
                 Err(x) if crate::error::is_unique(&x) => return Err(Fail::conflict("that email already has an account")),
                 r => {
@@ -158,6 +182,36 @@ async fn update(State(auth): State<Auth>, h: HeaderMap, Path(id): Path<String>, 
             // links already mailed to the old address must not work for the account now
             c.execute("update auth.one_time set used = $2 where user_id = $1 and used is null", &[&id, &t]).await?;
         }
+    }
+    if let Some(ph) = b.phone.as_deref().map(str::trim) {
+        let ph = if ph.is_empty() { None } else { Some(crate::phone::number(ph)?) };
+        if ph.is_none() && u.email.is_empty() {
+            return Err(Fail::bad("this user has no email: they need their phone number"));
+        }
+        if ph != u.phone {
+            let r = c.execute("update auth.users set phone = $2, phone_verified = null, updated = $3 where id = $1", &[&id, &ph, &t]).await;
+            match r {
+                Err(x) if crate::error::is_unique(&x) => return Err(Fail::conflict("that phone already has an account")),
+                r => {
+                    r?;
+                }
+            }
+            // codes texted to the old number must not work for the account now
+            c.execute("update auth.sms_codes set used = $2 where user_id = $1 and used is null", &[&id, &t]).await?;
+        }
+    }
+    match b.phone_confirm {
+        Some(true) => {
+            c.execute(
+                "update auth.users set phone_verified = $2, updated = $2 where id = $1 and phone is not null and phone_verified is null",
+                &[&id, &t],
+            )
+            .await?;
+        }
+        Some(false) => {
+            c.execute("update auth.users set phone_verified = null, updated = $2 where id = $1", &[&id, &t]).await?;
+        }
+        None => {}
     }
     if let Some(p) = b.password {
         password(&p)?;
@@ -235,7 +289,7 @@ struct Invite {
 /// the app's page (`?type=invite&token=`), where they set a password with `POST /reset`.
 async fn invite(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<Invite>) -> Res<(StatusCode, Json<Value>)> {
     service(&auth, &h).await?;
-    if !auth.mailer().on() {
+    if !auth.emails_on() {
         return Err(Fail::new(StatusCode::SERVICE_UNAVAILABLE, "email_off", "email is not set up on this server"));
     }
     let e = crate::routes::email(&b.email)?;
@@ -246,12 +300,16 @@ async fn invite(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<Invite>) -
         None => store::create_user(
             auth.db(),
             NewUser {
-                email: &e,
+                id: None,
+                email: Some(&e),
                 password_hash: None,
                 name: name(b.name.as_deref())?,
                 verified: false,
                 app_metadata: json!({"provider": "email", "invited": true}),
                 user_metadata: metadata(b.user_metadata)?,
+                phone: None,
+                phone_verified: false,
+                anonymous: false,
             },
         )
         .await?

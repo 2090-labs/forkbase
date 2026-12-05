@@ -11,9 +11,13 @@
 //!   a run's or an agent's token, within the policy's `models` and budgets, and counts tokens and cost on the run
 //!   from the price table (`/gateway/v1/prices`).
 //!
+//! - **Forkbase's own calls:** `Gateway::complete` asks a model connection directly, streamed, for the dashboard's SQL
+//!   assistant: no run's policy or budget, nothing metered to a run.
+//!
 //! Every `/gateway/v1` route takes the service key (the dashboard's admins reach it through the team gate).
 
 mod actions;
+mod complete;
 mod connections;
 mod guard;
 mod llm;
@@ -24,6 +28,7 @@ mod send;
 mod slack;
 pub mod tools;
 
+pub use complete::{Answer, Ask, DEFAULT_ANTHROPIC_MODEL, MODEL_KINDS};
 pub use connections::{Connections, KINDS};
 pub use tools::Tools;
 

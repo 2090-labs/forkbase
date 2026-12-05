@@ -3,13 +3,21 @@
 //!
 //! - `postgres_changes`: inserts, updates and deletes of the tables that send changes, filtered (`col=eq.value`),
 //!   and checked against the subscriber's row-level security before they are sent (see `socket`);
-//! - `broadcast`: messages between the clients joined to one topic.
+//! - `broadcast`: messages between the clients joined to one topic, from the database (`realtime.send`), and from
+//!   `POST /realtime/v1/api/broadcast`;
+//! - `presence`: who is on a channel (`track`/`untrack`, `presence_state` and `presence_diff`), see `presence`.
+//!
+//! A channel joined with `config.private: true` is private: row-level security policies on `realtime.messages`
+//! decide who may join it, receive and send there (see `access`). `realtime.private_only` (or the dashboard) refuses
+//! public channels.
 //!
 //! A table sends changes once it has Forkbase's trigger (`forkbase.notify_change`): the tables in
 //! `realtime.tables` get it at start, and the service key adds or removes it while running (`/realtime/v1/tables`).
 //! Changes reach every Forkbase on the database through `LISTEN forkbase_changes`; while that connection is
 //! down (it reconnects), changes are not sent: a client that must not miss any reads the table again on reconnect.
 
+mod access;
+mod presence;
 mod socket;
 
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
@@ -62,13 +70,23 @@ impl Change {
     }
 }
 
-/// A broadcast from one socket to the others on its topic.
+/// A message to the sockets joined to a topic: a broadcast, or a presence diff.
 #[derive(Debug, Clone)]
 pub(crate) struct Shout {
+    /// The socket that sent it (not sent back to it), or 0.
     pub from: u64,
     pub topic: String,
+    /// For the private channel of that name (or the public one).
+    pub private: bool,
+    /// `broadcast` or `presence_diff`.
+    pub event: &'static str,
     pub payload: Value,
 }
+
+/// How long the `private_only` choice is kept before it is read again (another server may have changed it).
+const SETTING_LIFE: Duration = Duration::from_secs(5);
+/// How long `realtime.messages` keeps a row.
+const KEEP_MS: i64 = 3 * 86_400_000;
 
 #[derive(Clone)]
 pub struct Realtime {
@@ -89,6 +107,24 @@ struct Inner {
     recent: std::sync::Mutex<std::collections::VecDeque<Value>>,
     /// Changes heard since start.
     heard: std::sync::atomic::AtomicU64,
+    presence: presence::Presences,
+    /// The dashboard's `private_only` (None: the file's), and when it was read.
+    private_only: std::sync::Mutex<(Option<bool>, Option<std::time::Instant>)>,
+    /// Since start: sockets opened, messages sent to clients, messages clients sent.
+    opened_total: std::sync::atomic::AtomicU64,
+    sent_total: std::sync::atomic::AtomicU64,
+    received_total: std::sync::atomic::AtomicU64,
+}
+
+/// This server's realtime counts, for the dashboard's reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Sockets open now.
+    pub open: u64,
+    /// Since start.
+    pub opened: u64,
+    pub sent: u64,
+    pub received: u64,
 }
 
 /// How many recent messages the inspector keeps.
@@ -103,7 +139,7 @@ pub(crate) struct SocketInfo {
     sent: Arc<std::sync::atomic::AtomicU64>,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
@@ -120,6 +156,11 @@ impl Realtime {
                 sockets: Default::default(),
                 recent: Default::default(),
                 heard: Default::default(),
+                presence: Default::default(),
+                private_only: std::sync::Mutex::new((None, None)),
+                opened_total: Default::default(),
+                sent_total: Default::default(),
+                received_total: Default::default(),
             }),
         }
     }
@@ -141,16 +182,192 @@ impl Realtime {
             self.enable(&s, &n).await.map_err(|e| format!("realtime.tables {t}: {}", e.message))?;
         }
         self.refresh().await.map_err(|e| e.message)?;
+        self.grant().await?;
+        self.read_private_only().await.map_err(|e| format!("realtime.settings: {e}"))?;
         let first = self.inner.rest.db().listen(CHANNEL).await.map_err(|e| format!("listening for changes: {e}"))?;
         let me = self.clone();
         Ok(tokio::spawn(async move { me.listen(first).await }))
     }
 
+    /// Lets the API roles use `realtime.messages` (their policies decide what) and its functions.
+    async fn grant(&self) -> Result<(), String> {
+        let c = self.inner.rest.db().conn().await.map_err(|e| e.to_string())?;
+        for q in [
+            "grant usage on schema realtime to anon, authenticated, service_role",
+            "grant select, insert on realtime.messages to anon, authenticated, service_role",
+            "grant execute on function realtime.topic(), realtime.send(jsonb, text, text, boolean) to anon, authenticated, service_role",
+        ] {
+            if let Err(e) = c.batch_execute(q).await {
+                tracing::warn!("{q}: {}", fb_db::sql_words(&e));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the dashboard's `private_only`, if it set one.
+    async fn read_private_only(&self) -> Result<Option<bool>, String> {
+        let c = self.inner.rest.db().conn().await.map_err(|e| e.to_string())?;
+        let row = c
+            .query_opt("select value from realtime.settings where name = 'private_only'", &[])
+            .await
+            .map_err(|e| fb_db::sql_words(&e))?;
+        let v = match row {
+            Some(r) => {
+                let text: String = r.get(0);
+                Some(serde_json::from_str::<bool>(&text).map_err(|_| format!("private_only is {text:?}, not true or false"))?)
+            }
+            None => None,
+        };
+        *self.inner.private_only.lock().unwrap() = (v, Some(std::time::Instant::now()));
+        Ok(v)
+    }
+
+    /// Whether only private channels may be joined now.
+    pub async fn private_only(&self) -> bool {
+        let (v, at) = *self.inner.private_only.lock().unwrap();
+        let v = if at.is_none_or(|t| t.elapsed() > SETTING_LIFE) {
+            match self.read_private_only().await {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!("realtime: reading private_only: {e}");
+                    v
+                }
+            }
+        } else {
+            v
+        };
+        v.unwrap_or(self.inner.cfg.private_only)
+    }
+
+    /// Sets `private_only` for every server on this database (None: back to the file's).
+    pub async fn set_private_only(&self, v: Option<bool>) -> Res<()> {
+        let c = self.inner.rest.db().conn().await.map_err(RestError::internal)?;
+        let r = match v {
+            Some(b) => {
+                c.execute(
+                    "insert into realtime.settings (name, value, updated_at) values ('private_only', $1, $2) \
+                     on conflict (name) do update set value = excluded.value, updated_at = excluded.updated_at",
+                    &[&b.to_string(), &now_ms()],
+                )
+                .await
+            }
+            None => c.execute("delete from realtime.settings where name = 'private_only'", &[]).await,
+        };
+        r.map_err(|e| RestError::from_sql(&e, Role::Service))?;
+        *self.inner.private_only.lock().unwrap() = (v, Some(std::time::Instant::now()));
+        Ok(())
+    }
+
+    pub(crate) fn presence_limit(&self) -> usize {
+        self.inner.cfg.presence_limit
+    }
+
+    pub(crate) fn presences(&self) -> &presence::Presences {
+        &self.inner.presence
+    }
+
+    /// A presence diff to the channel's sockets.
+    pub(crate) fn presence_diff(&self, ch: &presence::Channel, d: &presence::Diff) {
+        let _ = self.inner.shouts.send(Arc::new(Shout {
+            from: 0,
+            topic: ch.0.clone(),
+            private: ch.1,
+            event: "presence_diff",
+            payload: d.payload(),
+        }));
+    }
+
+    /// A broadcast row from the database (`realtime.send`, an insert, the REST endpoint): to the channel's sockets.
+    async fn from_database(&self, v: &Value) {
+        let v = if v["too_big"].as_bool() == Some(true) {
+            let Some(id) = v["id"].as_str() else { return };
+            match self.read_message(id).await {
+                Ok(Some(m)) => m,
+                Ok(None) => return,
+                Err(e) => {
+                    tracing::warn!("realtime: reading broadcast {id}: {e}");
+                    return;
+                }
+            }
+        } else {
+            v.clone()
+        };
+        let Some(topic) = v["topic"].as_str() else { return };
+        let payload = json!({ "type": "broadcast", "event": v["event"], "payload": v["payload"], "meta": { "id": v["id"] } });
+        self.shout(Shout {
+            from: 0,
+            topic: format!("realtime:{topic}"),
+            private: v["private"].as_bool().unwrap_or(false),
+            event: "broadcast",
+            payload,
+        });
+    }
+
+    async fn read_message(&self, id: &str) -> Result<Option<Value>, String> {
+        let c = self.inner.rest.db().conn().await.map_err(|e| e.to_string())?;
+        let r = c
+            .query_opt("select id, topic, event, payload::text, private from realtime.messages where id = $1", &[&id])
+            .await
+            .map_err(|e| fb_db::sql_words(&e))?;
+        Ok(r.map(|r| {
+            let payload: Option<String> = r.get(3);
+            json!({ "id": r.get::<_, String>(0), "topic": r.get::<_, String>(1), "event": r.get::<_, Option<String>>(2),
+                    "payload": payload.and_then(|p| serde_json::from_str::<Value>(&p).ok()).unwrap_or(Value::Null),
+                    "private": r.get::<_, bool>(4) })
+        }))
+    }
+
+    /// Removes `realtime.messages` rows older than three days.
+    async fn prune(&self) {
+        let cut = now_ms() - KEEP_MS;
+        match self.inner.rest.db().conn().await {
+            Ok(c) => {
+                if let Err(e) = c.execute("delete from realtime.messages where inserted_at < $1", &[&cut]).await {
+                    tracing::warn!("realtime: removing old messages: {}", fb_db::sql_words(&e));
+                }
+            }
+            Err(e) => tracing::warn!("realtime: removing old messages: {e}"),
+        }
+    }
+
+    /// Sends the broadcasts `msgs` through the database (so every server's subscribers get them).
+    async fn store(&self, msgs: &[(String, String, Value, bool)]) -> Res<()> {
+        let mut c = self.inner.rest.db().conn().await.map_err(RestError::internal)?;
+        let tx = c.transaction().await.map_err(|e| RestError::from_sql(&e, Role::Service))?;
+        let at = now_ms();
+        for (topic, event, payload, private) in msgs {
+            tx.execute(
+                "insert into realtime.messages (id, topic, extension, event, payload, private, inserted_at, updated_at) \
+                 values ($1, $2, 'broadcast', $3, ($4::text)::jsonb, $5, $6, $6)",
+                &[&fb_core::id("rtm_"), topic, event, &payload.to_string(), private, &at],
+            )
+            .await
+            .map_err(|e| RestError::from_sql(&e, Role::Service))?;
+        }
+        tx.commit().await.map_err(|e| RestError::from_sql(&e, Role::Service))?;
+        Ok(())
+    }
+
     async fn listen(self, mut l: fb_db::Listening) {
         let mut wait = Duration::from_secs(1);
+        let mut prune = tokio::time::interval(Duration::from_secs(3600));
         loop {
-            while let Some(n) = l.next().await {
+            loop {
+                let n = tokio::select! {
+                    n = l.next() => n,
+                    _ = prune.tick() => {
+                        self.prune().await;
+                        continue;
+                    }
+                };
+                let Some(n) = n else { break };
                 wait = Duration::from_secs(1);
+                if let Ok(v) = serde_json::from_str::<Value>(&n.payload)
+                    && v["kind"] == "broadcast"
+                {
+                    self.from_database(&v).await;
+                    continue;
+                }
                 match Change::parse(&n.payload) {
                     Some(c) => {
                         self.inner.heard.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -248,6 +465,8 @@ impl Realtime {
     pub fn router(&self) -> Router {
         Router::new()
             .route(&format!("{PREFIX}/websocket"), get(upgrade))
+            .route(&format!("{PREFIX}/api/broadcast"), axum::routing::post(rest_broadcast))
+            .route(&format!("{PREFIX}/settings"), get(settings).patch(change_settings))
             .route(&format!("{PREFIX}/tables"), get(list).post(add))
             .route(&format!("{PREFIX}/inspect"), get(inspect))
             .route(&format!("{PREFIX}/tables/{{name}}"), delete(remove))
@@ -267,15 +486,22 @@ impl Realtime {
         self.inner.shouts.subscribe()
     }
 
-    /// Sends a broadcast from the server to every client joined to `topic` (as `supabase.channel(topic)` names it):
-    /// `{"type": "broadcast", "event": event, "payload": payload}`. Only to this server's clients.
+    /// Sends a broadcast from the server to every client joined to the public channel `topic` (as
+    /// `supabase.channel(topic)` names it): `{"type": "broadcast", "event": event, "payload": payload}`. Only to this
+    /// server's clients.
     pub fn broadcast(&self, topic: &str, event: &str, payload: Value) {
-        self.shout(Shout { from: 0, topic: format!("realtime:{topic}"), payload: json!({ "type": "broadcast", "event": event, "payload": payload }) });
+        self.shout(Shout {
+            from: 0,
+            topic: format!("realtime:{topic}"),
+            private: false,
+            event: "broadcast",
+            payload: json!({ "type": "broadcast", "event": event, "payload": payload }),
+        });
     }
 
     pub(crate) fn shout(&self, s: Shout) {
-        self.note(json!({ "at": now_ms(), "kind": "broadcast", "topic": s.topic, "event": s.payload["event"],
-                          "bytes": s.payload.to_string().len() }));
+        self.note(json!({ "at": now_ms(), "kind": "broadcast", "topic": s.topic, "private": s.private,
+                          "event": s.payload["event"], "bytes": s.payload.to_string().len() }));
         let _ = self.inner.shouts.send(Arc::new(s));
     }
 
@@ -292,6 +518,7 @@ impl Realtime {
         let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let user = c.claims["email"].as_str().or(c.claims["sub"].as_str()).map(String::from);
         let info = SocketInfo { role: c.role.as_str(), user, since: now_ms(), topics: vec![], sent: sent.clone() };
+        self.inner.opened_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.sockets.lock().unwrap().insert(id, info);
         sent
     }
@@ -300,6 +527,27 @@ impl Realtime {
     pub(crate) fn set_topics(&self, id: u64, topics: Vec<Value>) {
         if let Some(s) = self.inner.sockets.lock().unwrap().get_mut(&id) {
             s.topics = topics;
+        }
+    }
+
+    /// A message went to a client.
+    pub(crate) fn count_sent(&self) {
+        self.inner.sent_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A client sent a message.
+    pub(crate) fn count_received(&self) {
+        self.inner.received_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sockets open now, and what was opened, sent and received since start.
+    pub fn counts(&self) -> Counts {
+        use std::sync::atomic::Ordering::Relaxed;
+        Counts {
+            open: self.inner.sockets.lock().unwrap().len() as u64,
+            opened: self.inner.opened_total.load(Relaxed),
+            sent: self.inner.sent_total.load(Relaxed),
+            received: self.inner.received_total.load(Relaxed),
         }
     }
 
@@ -323,17 +571,26 @@ impl Realtime {
             v.sort_by_key(|x| x["since"].as_i64());
             v
         };
-        let mut channels: std::collections::BTreeMap<String, u64> = Default::default();
+        let mut channels: std::collections::BTreeMap<(String, bool), u64> = Default::default();
         for s in &sockets {
             for t in s["topics"].as_array().into_iter().flatten() {
-                *channels.entry(t["name"].as_str().unwrap_or_default().to_string()).or_default() += 1;
+                let key = (t["name"].as_str().unwrap_or_default().to_string(), t["private"].as_bool().unwrap_or(false));
+                *channels.entry(key).or_default() += 1;
             }
         }
+        let presence = self.inner.presence.counts();
         let tables: Vec<String> = self.inner.enabled.read().await.iter().map(|(s, t)| format!("{s}.{t}")).collect();
         let recent: Vec<Value> = self.inner.recent.lock().unwrap().iter().cloned().collect();
         Ok(json!({
             "sockets": sockets,
-            "channels": channels.into_iter().map(|(n, c)| json!({ "name": n, "sockets": c })).collect::<Vec<_>>(),
+            "channels": channels
+                .into_iter()
+                .map(|((n, p), c)| {
+                    let present = presence.get(&(n.clone(), p)).copied().unwrap_or(0);
+                    json!({ "name": n, "private": p, "sockets": c, "presence": present })
+                })
+                .collect::<Vec<_>>(),
+            "private_only": self.private_only().await,
             "tables": tables,
             "recent": recent,
             "heard": self.inner.heard.load(std::sync::atomic::Ordering::Relaxed),
@@ -390,6 +647,74 @@ async fn list(State(rt): State<Realtime>, h: HeaderMap) -> Res<Json<Value>> {
 async fn inspect(State(rt): State<Realtime>, h: HeaderMap) -> Res<Json<Value>> {
     service(&rt, &h).await?;
     Ok(Json(rt.inspect().await?))
+}
+
+/// `GET /realtime/v1/settings`: `{"private_only", "private_only_source", "presence_limit"}`.
+async fn settings(State(rt): State<Realtime>, h: HeaderMap) -> Res<Json<Value>> {
+    service(&rt, &h).await?;
+    let set = rt.read_private_only().await.map_err(RestError::internal)?;
+    Ok(Json(json!({
+        "private_only": set.unwrap_or(rt.inner.cfg.private_only),
+        "private_only_source": if set.is_some() { "dashboard" } else { "file" },
+        "presence_limit": rt.inner.cfg.presence_limit,
+    })))
+}
+
+/// `PATCH /realtime/v1/settings` `{"private_only": true | false | null}` (null: back to the file's).
+async fn change_settings(State(rt): State<Realtime>, h: HeaderMap, body: axum::body::Bytes) -> Res<Json<Value>> {
+    service(&rt, &h).await?;
+    let v: Value = serde_json::from_slice(&body).map_err(|e| RestError::parse(format!("the body is not JSON: {e}")))?;
+    let Some(m) = v.as_object() else { return Err(RestError::parse("send {\"private_only\": true}")) };
+    if let Some(k) = m.keys().find(|k| *k != "private_only") {
+        return Err(RestError::parse(format!("{k} is not a setting here: private_only only")));
+    }
+    match m.get("private_only") {
+        Some(Value::Bool(b)) => rt.set_private_only(Some(*b)).await?,
+        Some(Value::Null) => rt.set_private_only(None).await?,
+        Some(_) => return Err(RestError::parse("private_only is true, false or null")),
+        None => {}
+    }
+    settings(State(rt), h).await
+}
+
+/// The most messages one `POST /realtime/v1/api/broadcast` takes.
+const REST_MESSAGES: usize = 100;
+
+/// `POST /realtime/v1/api/broadcast` `{"messages": [{"topic", "event", "payload", "private"}]}`, as supabase-js sends
+/// a channel's message before it has joined: 202. A private message needs the service key, or a person whose
+/// insert policies on `realtime.messages` let them send to that topic; with `private_only`, a public one needs the
+/// service key.
+async fn rest_broadcast(State(rt): State<Realtime>, h: HeaderMap, body: axum::body::Bytes) -> Res<Response> {
+    let caller = rt.inner.rest.auth().caller(&h).await.map_err(RestError::from_auth)?;
+    let v: Value = serde_json::from_slice(&body).map_err(|e| RestError::parse(format!("the body is not JSON: {e}")))?;
+    let list = v["messages"].as_array().ok_or_else(|| RestError::parse("send {\"messages\": [{\"topic\", \"event\", \"payload\"}]}"))?;
+    if list.is_empty() {
+        return Err(RestError::parse("messages is empty"));
+    }
+    if list.len() > REST_MESSAGES {
+        return Err(RestError::parse(format!("at most {REST_MESSAGES} messages at once")));
+    }
+    let forbidden = |m: String| RestError::new(StatusCode::FORBIDDEN, "42501", m);
+    let mut msgs = vec![];
+    for m in list {
+        let topic = m["topic"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| RestError::parse("each message needs a topic"))?;
+        let topic = topic.strip_prefix("realtime:").unwrap_or(topic).to_string();
+        let event = m["event"].as_str().filter(|e| !e.is_empty()).ok_or_else(|| RestError::parse("each message needs an event"))?;
+        let private = m["private"].as_bool().unwrap_or(false);
+        if private {
+            if caller.role == Role::Anon {
+                return Err(forbidden(format!("{topic} is private: send a person's access token, or the service key")));
+            }
+            if !access::may_send(&rt, &caller, &topic).await.map_err(RestError::internal)? {
+                return Err(forbidden(format!("Unauthorized: you may not send to the private channel {topic}")));
+            }
+        } else if caller.role != Role::Service && rt.private_only().await {
+            return Err(forbidden("only private channels are allowed here: send with \"private\": true".into()));
+        }
+        msgs.push((topic, event.to_string(), m["payload"].clone(), private));
+    }
+    rt.store(&msgs).await?;
+    Ok(StatusCode::ACCEPTED.into_response())
 }
 
 async fn add(State(rt): State<Realtime>, h: HeaderMap, body: axum::body::Bytes) -> Res<Response> {

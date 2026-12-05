@@ -138,6 +138,7 @@ export default function ApiDocs() {
         <MenuLink href="/api/" on={page === "intro"}>Getting started</MenuLink>
         <MenuLink href="/api/?p=auth" on={page === "auth"}>Authentication</MenuLink>
         <MenuLink href="/api/?p=storage" on={page === "storage"}>Storage</MenuLink>
+        <MenuLink href="/api/graphql/" on={false}>GraphQL</MenuLink>
       </MenuSec>
       <MenuSec label={`Tables and views · ${list.length}`}>
         {tables.data && !list.length && <div className="menu-empty">No tables yet.</div>}

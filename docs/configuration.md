@@ -63,6 +63,7 @@ them in a terminal instead, and the installer asks during setup.
 | `access_ttl_s` | `FORKBASE_ACCESS_TTL_S` | `3600` | access token (JWT) lifetime in seconds, 60 to 604800 |
 | `session_ttl_s` | `FORKBASE_SESSION_TTL_S` | `0` | session lifetime from sign-in, in seconds; `0` or `"never"`: until sign-out (up to ten years) |
 | `inactivity_ttl_s` | `FORKBASE_INACTIVITY_TTL_S` | `0` | a session not refreshed for this long ends; `0` or `"never"`: no timeout |
+| `anonymous_sign_ins` | `FORKBASE_ANONYMOUS_SIGN_INS` | `false` | `POST /signup` with no email makes an anonymous user (supabase-js `signInAnonymously`) |
 
 ### `[auth.email]`
 
@@ -87,6 +88,71 @@ them in a terminal instead, and the installer asks during setup.
 
 A provider is on when it has both an id and a secret.
 
+### `[auth.<provider>]`: Apple, Azure, GitLab and the rest
+
+`apple`, `azure`, `gitlab`, `bitbucket`, `discord`, `facebook`, `twitter`, `slack`, `spotify`, `twitch`, `linkedin`,
+`notion`, `zoom`, `keycloak`, `workos`, `figma`, `kakao`.
+
+| Key | Variable | |
+|---|---|---|
+| `client_id` | `FORKBASE_<PROVIDER>_CLIENT_ID` | |
+| `client_secret` | `FORKBASE_<PROVIDER>_CLIENT_SECRET` | |
+| `url` | | the provider's own address: Azure's tenant, a self-hosted GitLab, a Keycloak realm |
+| `scopes` | | scopes asked for instead of the provider's default (space separated) |
+| `team_id`, `key_id` | | Apple: the team and the key the client secret is made from |
+| `private_key` | `FORKBASE_APPLE_PRIVATE_KEY` | Apple: the `.p8` file's text |
+| `auth_url`, `token_url`, `api_url`, `jwks_url` | | override the provider's endpoints (tests, compatible providers) |
+
+On when it has an id and a secret (Apple: or a team id, key id and private key).
+
+### `[auth.phone]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `enabled` | `FORKBASE_PHONE` | `false` | phone sign-in: texted codes, and phone + password |
+| `provider` | `FORKBASE_SMS_PROVIDER` | `log` | `twilio`, `twilio_verify`, `messagebird`, `vonage`, or `log` (the server's log: development only) |
+| `twilio_account_sid` | `FORKBASE_TWILIO_ACCOUNT_SID` | | |
+| `twilio_auth_token` | `FORKBASE_TWILIO_AUTH_TOKEN` | | |
+| `twilio_message_service_sid` | `FORKBASE_TWILIO_MESSAGE_SERVICE_SID` | | a Messaging Service SID (`MG...`) or the sending number |
+| `twilio_verify_service_sid` | `FORKBASE_TWILIO_VERIFY_SERVICE_SID` | | for `twilio_verify` |
+| `messagebird_access_key` | `FORKBASE_MESSAGEBIRD_ACCESS_KEY` | | |
+| `messagebird_originator` | `FORKBASE_MESSAGEBIRD_ORIGINATOR` | | |
+| `vonage_api_key` | `FORKBASE_VONAGE_API_KEY` | | |
+| `vonage_api_secret` | `FORKBASE_VONAGE_API_SECRET` | | |
+| `vonage_from` | `FORKBASE_VONAGE_FROM` | | |
+| `template` | | `Your code is {{ .Code }}` | the text |
+| `otp_ttl_s` | | `300` | how long a code lasts, 30 to 86400 |
+| `max_frequency_s` | | `60` | the least time between two codes to a number, up to 3600 |
+| `test_otp` | `FORKBASE_SMS_TEST_OTP` | | `number=code` pairs (commas): these numbers get that code, never texted |
+| `api_url` | | | the provider's API address, for a stand-in in tests |
+
+SSO providers are not configuration: add them in the dashboard (**Auth, SSO**) or at `/auth/v1/admin/sso/providers`.
+### `[auth.mfa]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `totp` | `FORKBASE_MFA_TOTP` | `true` | people may add an authenticator app (`/auth/v1/factors`) and verify its codes |
+| `max_factors` | | `10` | most factors one person may have, 1 to 50 |
+
+### `[auth.captcha]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `provider` | `FORKBASE_CAPTCHA_PROVIDER` | | `hcaptcha` or `turnstile`; empty: no captcha |
+| `secret` | `FORKBASE_CAPTCHA_SECRET` | | the provider's secret key; required with a provider |
+| `verify_url` | | the provider's | its verify endpoint (tests, proxies) |
+
+### `[auth.hooks.custom_access_token]`, `[auth.hooks.send_email]`, `[auth.hooks.send_sms]`, `[auth.hooks.before_user_created]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `url` | `FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_URL`, `FORKBASE_HOOK_SEND_EMAIL_URL`, `FORKBASE_HOOK_SEND_SMS_URL`, `FORKBASE_HOOK_BEFORE_USER_CREATED_URL` | | your endpoint; empty: the hook is off |
+| `secret` | `FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET`, `FORKBASE_HOOK_SEND_EMAIL_SECRET`, `FORKBASE_HOOK_SEND_SMS_SECRET`, `FORKBASE_HOOK_BEFORE_USER_CREATED_SECRET` | | `v1,whsec_<base64>`, signs each call; required with a URL |
+| `timeout_ms` | | `5000` | how long to wait for the answer, 100 to 30000 |
+
+Every setting in these sections can also be changed in the dashboard (**Authentication, Settings**); secrets are
+sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
+
 ## `[rest]`
 
 | Key | Variable | Default | |
@@ -99,6 +165,8 @@ A provider is on when it has both an id and a secret.
 | Key | Variable | Default | |
 |---|---|---|---|
 | `tables` | `FORKBASE_REALTIME_TABLES` (commas) | `[]` | tables whose changes are sent: `schema.table` or `table` |
+| `private_only` | `FORKBASE_REALTIME_PRIVATE_ONLY` | `false` | only private channels may be joined (the dashboard's choice, if set, wins) |
+| `presence_limit` | `FORKBASE_REALTIME_PRESENCE_LIMIT` | `1000` | most clients tracked in one channel's presence (1 to 100000) |
 
 ## `[storage]`
 
@@ -112,6 +180,11 @@ A provider is on when it has both an id and a secret.
 | `s3_endpoint` | `FORKBASE_S3_ENDPOINT` | | for S3-compatible services (path-style requests) |
 | `s3_access_key_id` | `FORKBASE_S3_ACCESS_KEY_ID` | `AWS_ACCESS_KEY_ID` or the machine's role | |
 | `s3_secret_access_key` | `FORKBASE_S3_SECRET_ACCESS_KEY` | `AWS_SECRET_ACCESS_KEY` | |
+| `image_transformation` | `FORKBASE_IMAGE_TRANSFORMATION` | `true` | `/storage/v1/render/image` |
+| `image_max_input_bytes` | `FORKBASE_IMAGE_MAX_INPUT_BYTES` | `26214400` (25 MiB) | the largest stored image a transformation reads |
+| `image_max_dimension` | `FORKBASE_IMAGE_MAX_DIMENSION` | `2500` | the largest width or height made (16 to 16384) |
+| `upload_expiry_s` | `FORKBASE_UPLOAD_EXPIRY_S` | `86400` | unfinished resumable and S3 multipart uploads are removed after this |
+| `s3_protocol` | `FORKBASE_S3_PROTOCOL` | `true` | the S3-compatible endpoint at `/storage/v1/s3` |
 
 ## `[agents]`
 
@@ -155,7 +228,20 @@ A provider is on when it has both an id and a secret.
 |---|---|---|---|
 | `actions` | `FORKBASE_GATEWAY_ACTIONS` | `auto` | Forkbase sends `slack.post`, `email.send` and `http.request` effects after a merge: `auto` (unless a webhook listens for them), `on`, `off` |
 | `allow_private_urls` | `FORKBASE_ALLOW_PRIVATE_URLS` | `false` | connections may reach private, loopback and link-local addresses (one connection can allow it alone: `allow_private`) |
+| `assistant_model` | `FORKBASE_ASSISTANT_MODEL` | | the [SQL assistant](dashboard.md#sql-assistant)'s model: `connection/model` (or a model name when one model connection exists). Unset: the only model connection, `claude-sonnet-5-5` on Anthropic |
 | `retry_waits_s` | | `[60, 300, 1800, 7200, 21600]` | seconds before each try again of an action that may go through later; one try more than the list is long |
+
+## `[backups]`
+
+[Backups](self-hosting.md#backups), in both modes. Log drains are set in the dashboard or the API, not here.
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `schedule` | `FORKBASE_BACKUP_SCHEDULE` | | cron (5 fields, UTC) for scheduled backups; unset: none |
+| `retain` | `FORKBASE_BACKUP_RETAIN` | `7` | scheduled backups kept (at least 1); manual and pre-restore ones are never deleted by it |
+| `destination` | `FORKBASE_BACKUP_DESTINATION` | `local` | `local` (`<data>/backups/`) or `s3` |
+| `s3_bucket` | `FORKBASE_BACKUP_S3_BUCKET` | `storage.s3_bucket` | the bucket, with `[storage]`'s S3 region, endpoint and credentials |
+| `s3_prefix` | `FORKBASE_BACKUP_S3_PREFIX` | `forkbase-backups/` | the folder in the bucket |
 
 ## `[observe]`
 
@@ -179,7 +265,7 @@ The [run ledger and OpenTelemetry export](observability.md).
 | `FORKBASE_PROJECTS` | `off` stops this server making or running other projects (default on; set off inside a project's own server) |
 | `FORKBASE_BIN` | the forkbase program projects run (default: the one running) |
 | `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
-| `FORKBASE_PG_DUMP` | the `pg_dump` the dashboard's dump download runs (postgres mode); default: the one on `PATH` |
+| `FORKBASE_PG_DUMP`, `FORKBASE_PG_RESTORE` | the `pg_dump` and `pg_restore` backups, restores and branch copies run (postgres mode); default: the newest of the server's major version or later on `PATH` or in the usual install folders |
 | `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |
 
 ## A production file

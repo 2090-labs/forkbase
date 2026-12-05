@@ -1,6 +1,6 @@
 //! The HTTP API's routes. M0 serves what an operator needs: `/` (what this is), `/health` (200 when the database,
 //! and in chronos mode the engine, answer; 503 otherwise) and `/metrics` (Prometheus text). Each later service mounts
-//! under its own prefix (`/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/jobs/v1`, `/gateway/v1`, `/llm/v1`, `/mcp`), and the
+//! under its own prefix (`/auth/v1`, `/rest/v1`, `/graphql/v1`, `/storage/v1`, `/realtime/v1`, `/agents/v1`, `/jobs/v1`, `/gateway/v1`, `/llm/v1`, `/mcp`), and the
 //! dashboard at `/dashboard` with its API at `/platform/v1`.
 
 use crate::App;
@@ -19,6 +19,7 @@ pub fn router(app: App) -> Router {
         .with_state(app.clone())
         .merge(app.auth.router())
         .merge(app.rest.router())
+        .merge(app.graphql.router())
         .merge(app.realtime.router())
         .merge(app.storage.router())
         .merge(app.agents.as_ref().map(|a| a.router()).unwrap_or_default())
@@ -32,8 +33,12 @@ pub fn router(app: App) -> Router {
         .merge(crate::ops::router(app.clone()))
         .merge(crate::eval_runs::router(app.clone()))
         .merge(crate::projects::router(app.clone()))
+        .merge(crate::branches::router(app.clone()))
+        .merge(crate::log_drains::router(app.clone()))
         .merge(crate::vectors::router(app.clone()))
         .merge(crate::migrations::router(app.clone()))
+        .merge(crate::vault::router(app.clone()))
+        .merge(crate::advisors::router(app.clone()))
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::team::gate))
         .layer(axum::middleware::from_fn_with_state(app, crate::studio::record))
 }
@@ -46,6 +51,7 @@ async fn root(State(app): State<App>) -> Json<Value> {
         "health": "/health",
         "auth": fb_auth::PREFIX,
         "rest": fb_rest::PREFIX,
+        "graphql": fb_graphql::PREFIX,
         "realtime": fb_realtime::PREFIX,
         "storage": fb_storage::PREFIX,
         "agents": app.agents.as_ref().map(|_| fb_agents::PREFIX),

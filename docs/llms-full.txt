@@ -378,8 +378,9 @@ whether you want that at the end.
 # Auth
 
 `/auth/v1` signs in your app's people: email and password, emailed sign-in links and six-digit codes, Google and
-GitHub. It speaks the API supabase-js uses, so `supabase.auth.signUp`, `signInWithPassword`, `signInWithOtp`,
-`signInWithOAuth`, `getUser` and `signOut` work against Forkbase.
+GitHub, anonymous users, and a second factor from an authenticator app. It speaks the API supabase-js uses, so
+`supabase.auth.signUp`, `signInWithPassword`, `signInWithOtp`, `signInWithOAuth`, `signInAnonymously`, `getUser`,
+`signOut` and `supabase.auth.mfa.*` work against Forkbase.
 
 ## Keys and tokens
 
@@ -408,15 +409,17 @@ session's refresh answers `400 {"error": "session_expired"}`: sign in again. The
 open, from their next refresh. Change them in `forkbase.toml` or in the dashboard (**Authentication, Settings, Sign-in
 methods, Sessions**), at once and without a restart.
 
-The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `email`, `aal`, `session_id`,
-`app_metadata`, `user_metadata`. In SQL, `auth.uid()` (text), `auth.role()` and `auth.jwt()` read them.
+The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `email`, `phone`, `aal` (`aal1`, or `aal2` after
+a second factor), `amr` (how the session was signed in, newest first: `[{"method": "totp", "timestamp"}, {"method":
+"password", ...}]`; a texted code is `otp`, a social provider `oauth`, SSO `sso/saml` or `sso/oidc`), `is_anonymous`, `session_id`, `app_metadata`, `user_metadata`. In SQL, `auth.uid()` (text), `auth.role()` and `auth.jwt()` read them.
 
 ## Routes
 
 | Route | Body | |
 |---|---|---|
-| `GET /settings` | | which sign-ins are on: `passwords`, `magic_links`, `signups`, `providers` |
+| `GET /settings` | | which sign-ins are on: `passwords`, `magic_links`, `signups`, `providers`, `phone`, `sso`, `anonymous_users`, `mfa`, `captcha`, and Supabase's `external` map |
 | `POST /signup` | `{email, password, name?, data?, redirect_to?}` | makes the user, signs them in, emails a verification link |
+| `POST /signup` | `{data?}` (no email) | an anonymous user, signed in (see [Anonymous users](#anonymous-users)) |
 | `POST /token?grant_type=password` | `{email, password}` | sign in |
 | `POST /token?grant_type=refresh_token` | `{refresh_token}` | a new access token |
 | `POST /otp` | `{email, code_challenge, redirect_to?}` | emails a sign-in link and a six-digit code |
@@ -427,7 +430,11 @@ The claims your SQL sees: `sub` (the user's id), `role` (`authenticated`), `emai
 | `POST /reset` | `{token, password}` | set the new password |
 | `POST /resend` | `{email}` | another verification email |
 | `GET /user` | | the signed-in person |
-| `PUT /user` | `{password?, name?, data?}` | change own password, name, `data` |
+| `PUT /user` | `{password?, name?, data?}` | change own password, name, `data`; an anonymous user also `email` |
+| `POST /factors` | `{factor_type: "totp", friendly_name?, issuer?}` | add an authenticator app (see [Multi-factor sign-in](#multi-factor-sign-in)) |
+| `POST /factors/{id}/challenge` | | a challenge, answered within 5 minutes |
+| `POST /factors/{id}/verify` | `{challenge_id, code}` | check a code: the session becomes `aal2` |
+| `DELETE /factors/{id}` | | remove a factor |
 | `POST /logout?scope=local\|global\|others` | | this session, all sessions, or the others |
 
 Sign-in answers `{access_token, token_type, expires_in, expires_at, refresh_token, user}`.
@@ -454,6 +461,7 @@ does this for you with `flowType: 'pkce'`.
 | `GET /admin/users/{id}/sessions`, `POST /admin/users/{id}/logout` | their sessions; sign them out everywhere |
 | `POST /admin/invite` | `{email, redirect_to?}`: emails an invitation |
 | `GET /admin/events` | the sign-in audit log |
+| `GET /admin/users/{id}/factors`, `DELETE /admin/users/{id}/factors/{factor}` | a user's MFA factors; remove one (`supabase.auth.admin.mfa.*`) |
 | `GET /admin/keys`, `POST /admin/keys/rotate`, `POST /admin/keys/{kid}/retire` | the signing keys: list, add a new one, retire an old one |
 
 Rotate signing keys without signing anyone out: `rotate` adds a key that signs from now on while the old one still
@@ -502,6 +510,225 @@ client_id = "Iv1...."                          # secret: FORKBASE_GITHUB_CLIENT_
 
 Register the callback `https://<external_url>/auth/v1/callback/google` (or `/github`) with the provider. A provider is
 on when it has both a client id and a secret.
+
+## More social providers
+
+Beside Google and GitHub: Apple, Azure (Microsoft), GitLab, Bitbucket, Discord, Facebook, Twitter (X, OAuth 2),
+Slack (OpenID Connect), Spotify, Twitch, LinkedIn (OpenID Connect), Notion, Zoom, Keycloak, WorkOS, Figma and Kakao.
+Each is a section named after it, on when it has a client id and secret:
+
+```toml
+[auth.discord]
+client_id = "1234..."                  # secret: FORKBASE_DISCORD_CLIENT_SECRET
+```
+
+Start one as with Google: `GET /authorize?provider=discord&code_challenge=&redirect_to=` (supabase-js
+`signInWithOAuth({provider: 'discord'})`). Send more `scopes` (space or comma separated) to ask for more than the
+default. Register `https://<external_url>/auth/v1/callback/<provider>` with the provider; **Auth, Settings,
+Providers** in the dashboard shows each one's address, and sets ids and secrets there (secrets sealed).
+
+| Provider | Also needs |
+|---|---|
+| `apple` | `client_id` is the Services ID. Instead of a secret: `team_id`, `key_id` and `private_key` (the `.p8` file's text, or `FORKBASE_APPLE_PRIVATE_KEY`); the client secret is made from it for each sign-in. Apple posts back to the callback. |
+| `azure` | `url`: `https://login.microsoftonline.com/<tenant>` (default `common`) |
+| `gitlab` | `url` for a self-hosted GitLab (default `https://gitlab.com`) |
+| `keycloak` | `url`: the realm, `https://kc.example.com/realms/<realm>` |
+| `workos` | start with `connection`, `organization` or `workos_provider` beside `provider=workos` |
+
+An account at a provider is linked to a user by the provider's own id. The first time, it joins the user with the
+same address only when the provider says the address is verified.
+
+## Phone sign-in
+
+Codes by text message, and phone + password, as in Supabase:
+
+| Route | Body | |
+|---|---|---|
+| `POST /otp` | `{phone, create_user?, data?, channel?}` | texts a six-digit code (`channel`: `sms`, or `whatsapp` with Twilio) |
+| `POST /verify` | `{type: "sms", phone, token}` | signs in (or up) with the code |
+| `POST /signup` | `{phone, password, data?}` | an account, confirmed by the code texted to it |
+| `POST /token?grant_type=password` | `{phone, password}` | sign in |
+| `PUT /user` | `{phone}` | texts a code to a new number; `POST /verify {type: "phone_change", phone, token}` makes it the account's |
+| `POST /resend` | `{type: "sms" \| "phone_change", phone}` | another code |
+
+Numbers are stored as digits without the `+` (`15550100001`), as Supabase does. A code lasts `otp_ttl_s` (5
+minutes) and takes five tries. One code a minute (`max_frequency_s`) and five an hour go to a number.
+
+```toml
+[auth.phone]
+enabled = true
+provider = "twilio"            # twilio, twilio_verify, messagebird, vonage, or log (development)
+twilio_account_sid = "AC..."
+twilio_message_service_sid = "MG..."   # or the number texts come from
+# secret: FORKBASE_TWILIO_AUTH_TOKEN
+template = "Your code is {{ .Code }}"
+test_otp = "15550000000=123456"        # numbers that get a fixed code, never texted
+```
+
+With `twilio_verify`, Twilio makes and checks the codes (`twilio_verify_service_sid`). MessageBird takes
+`messagebird_access_key` and `messagebird_originator`; Vonage `vonage_api_key`, `vonage_api_secret` and
+`vonage_from`. All can be set from **Auth, Settings, Phone** in the dashboard, secrets sealed.
+
+## Single sign-on (SSO)
+
+A company's identity provider signs its people in, by SAML 2.0 (Okta, Entra ID, Google Workspace, ADFS, ...) or
+OpenID Connect. supabase-js:
+
+```js
+const { data } = await supabase.auth.signInWithSSO({ domain: 'acme.com' })   // or { providerId }
+window.location.href = data.url
+```
+
+`POST /sso {domain | provider_id, redirect_to?, code_challenge}` answers `{url}`, the identity provider's sign-in
+page. It comes back to this server, which signs the person in and goes on to your page with a one-time `?code=`,
+redeemed like any other (`grant_type=pkce`).
+
+### Adding a provider
+
+In the dashboard: **Auth, SSO**. Or with the service key, the same API as Supabase:
+
+```sh
+curl -X POST "$URL/auth/v1/admin/sso/providers" -H "apikey: $SERVICE_KEY" -H 'content-type: application/json' \
+  -d '{"type": "saml", "metadata_url": "https://idp.acme.com/metadata", "domains": ["acme.com"]}'
+```
+
+| Route | |
+|---|---|
+| `GET`, `POST /admin/sso/providers` | list (`{items}`), add |
+| `GET`, `PUT`, `DELETE /admin/sso/providers/{id}` | one provider (by its id or `resource_id`): read, change, remove |
+
+A SAML provider takes `metadata_url` (https) or `metadata_xml`, `domains`, and optionally `attribute_mapping`
+(`{"keys": {"email": {"name": "mail"}, "name": {"names": ["displayName", "cn"]}}}`), `name_id_format` and
+`resource_id`. An OIDC provider takes `issuer` (its `/.well-known/openid-configuration` is read), `client_id`,
+`client_secret` (sealed; never sent back), `scopes`, `domains`. `disabled: true` turns one off.
+
+Give the identity provider this server's details:
+
+| | |
+|---|---|
+| SAML entity id and metadata | `https://<external_url>/auth/v1/sso/saml/metadata` (`?download=true` to save it) |
+| SAML ACS (reply) URL | `https://<external_url>/auth/v1/sso/saml/acs` |
+| OIDC redirect URI | `https://<external_url>/auth/v1/sso/oidc/callback` |
+
+### What is checked
+
+- SAML: the response or the assertion is signed (RSA or ECDSA with SHA-256 or more) by a certificate in the
+  provider's metadata; one assertion, for this server (`Audience`, `Recipient`, `Destination`), answering the request
+  this server sent (`InResponseTo`), within its times (two minutes of clock skew). Each assertion is taken once.
+  Encrypted assertions and sign-ins started at the identity provider are refused.
+- OIDC: the authorization code flow with PKCE and a nonce; the ID token's signature against the issuer's keys, its
+  issuer, audience and expiry.
+
+The email comes from the attribute mapping, the usual attribute names, or an email-shaped NameID. An address in one
+of the provider's domains counts as verified; so does one an OIDC provider says is verified.
+## Anonymous users
+
+With `auth.anonymous_sign_ins = true` (off by default; sign-ups must be open too), `POST /signup` with no email
+makes a user with `is_anonymous: true` and no email, and signs them in. Their tokens carry `"is_anonymous": true`
+and the role `authenticated`, so policies can tell them apart:
+
+```sql
+create policy members_only on posts for insert to authenticated
+  with check ((auth.jwt() ->> 'is_anonymous')::boolean is false);
+```
+
+```js
+const { data } = await supabase.auth.signInAnonymously({ options: { data: { theme: 'dark' } } })
+// later: keep everything, make the account permanent (the same user id)
+await supabase.auth.updateUser({ email: 'ann@example.com', password: 'correct horse' })
+```
+
+`PUT /user {email, password?}` makes an anonymous user permanent: the address is set (unverified, a verification
+email goes to it) and `is_anonymous` becomes false. An address that already has an account answers `422
+email_exists`. `PUT /user {phone}` does it with a number instead, once the texted code is verified (`POST /verify
+{type: "phone_change"}`). A password alone is refused until there is an email or a number. At most 30 anonymous sign-ins an hour come from
+one IP (when a proxy sets `X-Forwarded-For`). Admins see anonymous users in the list with an empty email.
+
+## Multi-factor sign-in
+
+People add an authenticator app (TOTP: RFC 6238, SHA-1, 30-second codes of six digits) and verify a code to raise
+their session from `aal1` to `aal2`, as `supabase.auth.mfa.*` expects:
+
+```js
+const { data: f } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Phone' })
+// show f.totp.qr_code (supabase-js makes it an SVG data URI: <img src=...>) or f.totp.secret once
+const { data: ch } = await supabase.auth.mfa.challenge({ factorId: f.id })
+await supabase.auth.mfa.verify({ factorId: f.id, challengeId: ch.id, code: '123456' })
+const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()   // currentLevel 'aal2'
+```
+
+- `POST /factors` answers `{id, type: "totp", friendly_name, totp: {qr_code, secret, uri}}`; `qr_code` is the SVG
+  itself, as GoTrue answers it (supabase-js prefixes `data:image/svg+xml;utf-8,`). The secret is sealed
+  with the instance's key and never shown again. A person who has a verified factor adds another only from an
+  `aal2` session. Up to `auth.mfa.max_factors` (10); friendly names are unique per person.
+- `POST /factors/{id}/verify` answers a new session (`access_token` with `aal: "aal2"` and `totp` first in `amr`,
+  `refresh_token`, `user`); refreshing keeps `aal2`. The first code a factor verifies makes it `verified` and ends
+  the person's other sessions that are not `aal2`.
+- A code is accepted within one 30-second step of the server's clock, and once only. Wrong codes: 5 per factor per
+  15 minutes, then `429`. A challenge is answered once, within 5 minutes.
+- The user (`GET /user`) lists `factors` (`id`, `friendly_name`, `factor_type`, `status`: `unverified` or
+  `verified`). Removing a verified factor needs an `aal2` session; sessions it raised go back to `aal1`.
+- Require `aal2` in your policies where it matters: `(auth.jwt() ->> 'aal') = 'aal2'`.
+
+Admins list and remove a person's factors from the dashboard (**Authentication, Users**, a user) or with
+`GET`/`DELETE /admin/users/{id}/factors`. `auth.mfa.totp = false` stops enrolling and verifying.
+
+## Captcha
+
+With a captcha on, sign-up (anonymous and by phone too), password sign-in (email or phone), `POST /otp` (email
+or phone) and `POST /recover` need the token your
+page got from the widget, in `gotrue_meta_security.captcha_token` (supabase-js: `options: { captchaToken }`). It is
+checked with the provider before anything else; a missing or refused token answers `400 captcha_failed`.
+
+```toml
+[auth.captcha]
+provider = "turnstile"        # or "hcaptcha"
+# secret: FORKBASE_CAPTCHA_SECRET, or the dashboard (sealed there)
+```
+
+## Auth hooks
+
+Four HTTP hooks, as Supabase's: endpoints of yours that Forkbase calls at a step of sign-in. Each call is a JSON
+`POST` signed the [Standard Webhooks](https://www.standardwebhooks.com/) way: headers `webhook-id`,
+`webhook-timestamp` and `webhook-signature: v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>">`, keyed with the
+base64 after `v1,whsec_` in the hook's secret (the `standardwebhooks` libraries check it for you). Forkbase waits
+`timeout_ms` (5 seconds) for the answer.
+
+| Hook | Called | Body | Answer |
+|---|---|---|---|
+| `custom_access_token` | before each access token is signed (sign-in, refresh, MFA verify) | `{user_id, claims, authentication_method}` | `{claims}`: the claims to sign |
+| `send_email` | instead of sending each sign-in email | `{user, email_data: {token, token_hash, redirect_to, email_action_type, site_url, link}}` | `{}` |
+| `send_sms` | instead of texting each sign-in code through `auth.phone.provider` | `{user, sms: {otp, channel}}` | `{}` |
+| `before_user_created` | before an account is made by sign-up, an emailed link, a texted code, a social provider, SSO, or an anonymous sign-in | `{metadata: {uuid, time, name, ip_address}, user}` | `{}` to allow |
+
+- **Custom access token**: add claims (`app_role`, a plan, ...). `sub`, `session_id`, `role`, `aal`,
+  `is_anonymous`, `iat` and `iss` must come back unchanged, and `exp` no later than it was sent.
+  `authentication_method` is the sign-in's (`password`, `otp`, `oauth`, `sso/saml`, `sso/oidc`, `anonymous`,
+  `recovery`, `totp`) or `token_refresh`. A texted code is `otp`, a phone and password `password`.
+- **Send email**: `email_action_type` is `signup` (verify the address), `magiclink`, `recovery` or `invite`;
+  `token` is the six-digit code (sign-in emails only); `link` is the link Forkbase would have sent, and
+  `token_hash` the token in it (`/auth/v1/verify?token=`, or `?token=` on your page for `recovery` and `invite`).
+  `user.id` is null for an address that has no account yet. With this hook on, email counts as set up even with
+  `auth.email.mode = "off"`.
+- **Send SMS**: `sms.otp` is the six-digit code to text to `user.phone` (digits, no `+`); `user` is just `{phone}`
+  for a number with no account yet. With this hook on, texting counts as set up whatever `auth.phone.provider` is,
+  and the codes are checked here (not by Twilio Verify).
+- **Before user created**: refuse with `{"error": {"http_code": 403, "message": "..."}}` (that status and message
+  go to the app) or `{"decision": "reject", "message": "..."}`. `user.id` is the id the account will have. Users
+  an admin makes or invites don't go through it.
+
+Any hook that can't be reached, times out, answers a non-2xx status without an `error`, or answers claims that
+break the rules above fails the step with `500 {"error": "hook_failed", "message": "the <hook> hook failed:
+<why>"}`: nothing is signed, sent or made. Errors are logged without the secret.
+
+```toml
+[auth.hooks.custom_access_token]
+url = "https://api.myapp.com/hooks/claims"
+# secret: FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET = "v1,whsec_..."
+timeout_ms = 5000
+```
+
+Set them in `forkbase.toml` or in the dashboard (**Authentication, Settings, Hooks**), where the secrets are sealed.
 
 ## Row-level security
 
@@ -554,12 +781,38 @@ apikey: <anon key>
 Authorization: Bearer <access token>     (when someone is signed in)
 ```
 
-- `select`: columns, `*`, renames (`title:body`), and one level of embedding along single-column foreign keys either
-  way: `tags(name)`, `note:notes(body)`, `rel!column(...)` when two keys join the same tables.
+- `select`: columns, `*`, renames (`title:body`), and embedded tables (see below).
 - `order=col.asc|desc[.nullsfirst|.nullslast]`, several separated by commas.
 - `limit`, `offset`. A read returns at most `rest.max_rows` (1000).
 - `Prefer: count=exact` adds the total to `Content-Range`.
 - `Accept: application/vnd.pgrst.object+json` asks for exactly one row (406 otherwise).
+
+## Embedded tables
+
+Foreign keys join tables in one read, to any depth (eight levels), as PostgREST does. One SQL statement answers it.
+
+```http
+GET /rest/v1/books?select=title,author:authors(name,orgs(name,countries(name))),tags(name)
+```
+
+- Either way along a foreign key: `books?select=authors(name)` (to one: an object, or `null`) and
+  `authors?select=books(title)` (to many: an array, `[]` when none).
+- Many to many through a junction table whose primary key holds both keys: `books?select=tags(name)` through
+  `book_tags (book_id, tag_id)`.
+- When two keys join the same tables, name one: `authors!books_editor_id_fkey(name)` (the key's name),
+  `authors!editor_id(name)` (its column), or the junction table's name. Without it the answer is `300` `PGRST201`
+  listing them.
+- `!inner` keeps only the rows with a match (`books!inner(title)`), at any level; `!left` is the default.
+- Filters, order and paging inside an embed, by its name or alias: `books.year=gte.2002`, `books.order=year.desc`,
+  `books.limit=2`, `books.offset=2`, `books.or=(year.eq.2001,year.eq.2003)`, `author.orgs.name=eq.Acme`. A filter on
+  an embed without `!inner` trims the embed, not the parent rows.
+- `embed=is.null` / `embed=not.is.null` keeps the rows without / with a match.
+- Order the parent by a to-one embed's column: `order=author(name).desc,id`.
+- Spread a to-one embed's columns into the parent: `select=title,...authors(author:name)` gives
+  `{"title": ..., "author": ...}`.
+- Embeds work the same on what a write returns (`Prefer: return=representation`) and on a function's rows when it
+  returns a table's type (`rpc/books_since?select=title,authors(name)`).
+- An embed path the select doesn't have is a `400`, never ignored.
 
 ## Filters
 
@@ -623,6 +876,9 @@ const { data } = await supabase.rpc("match_notes", { q: "plan" }).select("id, bo
 `GET /rest/v1/` lists the served tables, their columns and keys, and the served functions, their arguments and what
 they return. A table or function you make or change is served at once.
 
+The same tables, views and functions are served as GraphQL at `/graphql/v1`, as the caller in the same way: see
+[GraphQL](graphql.md).
+
 ## Who sees what
 
 Every request runs as a role (`anon`, `authenticated` or `service_role`) with the caller's token claims in
@@ -638,6 +894,207 @@ Forkbase's own schemas (`auth`, `storage`, `forkbase`, `agents`, `jobs`, `mcp`) 
 ```
 
 Postgres errors keep their SQLSTATE `code`. Request mistakes use PostgREST's `PGRST...` codes.
+
+
+---
+<!-- docs/graphql.md -->
+
+# GraphQL
+
+`/graphql/v1` serves the same tables, views and functions as [`/rest/v1`](rest.md) as a GraphQL API, with the schema
+conventions of Supabase's GraphQL (pg_graphql): `<type>Collection` connections, `node(nodeId:)`, filters and orderings
+per column, `insertInto`/`update`/`deleteFrom<type>Collection` mutations, and relationships from foreign keys. Apollo,
+urql, graphql-request, GraphiQL and GraphQL codegen work against it as they do against Supabase.
+
+Every request runs as the caller, exactly like REST: the anon key alone runs as `anon`, a signed-in person's access
+token as `authenticated` (with their claims, so `auth.uid()` works in policies), the service key as `service_role`.
+Grants and row-level security decide what each sees and changes; nothing else does.
+
+```ts
+const res = await fetch(`${FORKBASE_URL}/graphql/v1`, {
+  method: "POST",
+  headers: { apikey: ANON_KEY, Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ query: "{ todosCollection(first: 10) { edges { node { id title } } } }" }),
+});
+const { data, errors } = await res.json();
+```
+
+## Requests
+
+- `POST /graphql/v1` with `{"query": "...", "variables": {...}, "operationName": "..."}` (variables and operation name
+  optional), or the document itself with `Content-Type: application/graphql`.
+- `GET /graphql/v1?query=...&variables=<JSON>&operationName=...`: queries only; a mutation is sent with POST.
+- The `apikey` header (and `Authorization: Bearer <access token>` for a signed-in person), as for REST.
+
+The answer is `{"data": {...}}` with status 200. Anything that fails gives `{"data": null, "errors": [{"message",
+"locations"?}]}`, still status 200: a syntax error, a field or argument the schema lacks, a wrong variable, a refusal
+by the database (its own message: a policy, a constraint). A missing or invalid key is status 401. Subscriptions are
+not served: listen to changes over [realtime](realtime.md).
+
+Documents may use variables (with defaults), fragments, inline fragments, aliases, several operations picked by
+`operationName`, `@skip` and `@include`, and `__typename` anywhere.
+
+## The schema
+
+It is made from the served schemas (`rest.schemas`) and made again whenever REST reads them again: every 30 seconds,
+and at once when a request names a root field the schema lacks, so a table made a moment ago is found.
+
+**Per role.** Each role sees only what it was granted, as with pg_graphql: a table appears if the role may select,
+insert, update or delete it; its collection only with `select`, and each mutation only with that privilege; a function
+only if the role may execute it. So introspect with the key you will use. A table is closed to `anon` and
+`authenticated` until you `grant` it to them.
+
+**Names.** By default names are the database's own (`blog_post`, `blog_postCollection`, `created_at`). To get
+camelCase, as most GraphQL clients expect, inflect the schema's names, as with pg_graphql:
+
+```sql
+comment on schema public is e'@graphql({"inflect_names": true})';
+```
+
+Then `blog_post` is the type `BlogPost`, its collection `blogPostCollection`, its column `created_at` the field
+`createdAt`. A comment can rename one thing, and the rest of the comment becomes its description:
+
+```sql
+comment on table public.blog_post is e'Posts. @graphql({"name": "Post"})';
+comment on column public.blog_post.body is e'@graphql({"name": "text"})';
+comment on function public.search_posts is e'@graphql({"name": "search"})';
+comment on view public.recent is e'@graphql({"primary_key_columns": ["id"]})';
+comment on schema public is e'@graphql({"inflect_names": true, "max_rows": 50})';
+```
+
+A name that isn't a valid GraphQL name (spaces, dashes) is left out. Two served schemas with a table of the same name:
+the second's type is prefixed with its schema.
+
+**Scalars.** As pg_graphql maps them:
+
+| Postgres | GraphQL |
+|---|---|
+| `smallint`, `integer` | `Int` |
+| `bigint` | `BigInt` (a string, so no digits are lost) |
+| `real`, `double precision` | `Float` |
+| `numeric` | `BigFloat` (a string) |
+| `text`, `varchar`, `char` | `String` |
+| `boolean` | `Boolean` |
+| `uuid` | `UUID` |
+| `date` | `Date` |
+| `timestamp`, `timestamptz` | `Datetime` |
+| `time` | `Time` |
+| `json`, `jsonb` | `JSON` (the JSON's text, as a string, both ways) |
+| an enum | an enum of the same name, its labels as values |
+| an array | a list of the element's scalar |
+| anything else | `Opaque` (the value as JSON) |
+
+## Reading
+
+For every table and view the role may select, `Query` has a collection, a Relay connection:
+
+```graphql
+{
+  blogPostCollection(
+    first: 10                          # or last: 10
+    after: "WyIyIl0="                  # or before: a cursor
+    offset: 0
+    filter: { title: { ilike: "%news%" }, or: [{ id: { lt: 5 } }, { published: { eq: true } }] }
+    orderBy: [{ createdAt: DescNullsLast }, { id: AscNullsFirst }]
+  ) {
+    totalCount
+    pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+    edges {
+      cursor
+      node {
+        nodeId
+        id
+        title
+        blog { name }                                   # to-one: this row's foreign key
+        commentCollection(first: 5) { edges { node { body } } }   # to-many: rows whose key points here
+      }
+    }
+  }
+}
+```
+
+- **Paging.** `first` or `last` (not both) rows, after or before a cursor, after `offset` rows. Without `first` or
+  `last` a page is 30 rows (the schema's `max_rows` directive changes it); no page is longer than that or
+  `rest.max_rows`. Cursors are keyset positions in the page's order (its `orderBy`, then the primary key), so a page
+  stays right when rows are added before it; a cursor made for one order is refused for another. A table or view
+  without a primary key has no `nodeId` and pages forward only (`first`, `after`, `offset`; its cursors are positions).
+- **Filters.** Per column, by type: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `is: NULL | NOT_NULL`; text also
+  `like`, `ilike`, `startsWith`, `regex`, `iregex`; lists `contains`, `containedBy`, `overlaps`, `eq`, `is`. Several in
+  one object must all hold; `and: [...]`, `or: [...]` and `not: {...}` combine them; `nodeId: {eq: ...}` picks a row.
+  JSON columns have no filter.
+- **Order.** `orderBy` is a list, one column per item, with `AscNullsFirst`, `AscNullsLast`, `DescNullsFirst` or
+  `DescNullsLast`. The primary key is always last, so the order is total.
+- **Relationships** follow single-column foreign keys between tables the role may select. The referencing side gets
+  the row it points to, named after the column without `_id` (`blog_id` gives `blog`), else after the table it points
+  to. The other side gets a collection of the rows pointing to it (`<type>Collection`, paged and filtered like any),
+  or one row when the key column is that table's whole primary key.
+- **`node(nodeId: ID!)`** reads any row back by its `nodeId` (its schema, table and primary key, base64-encoded JSON,
+  as pg_graphql makes them). Use fragments for its fields: `node(nodeId: $id) { ... on BlogPost { title } }`.
+- **`totalCount`** counts the rows the filter matches, all pages together. It is computed only when asked for.
+
+A query is one SQL statement, however many collections and relationships it nests: each is a correlated subquery
+building JSON, never a query per row. Tables nest at most 16 deep.
+
+## Writing
+
+For every table the role may insert into, update or delete from, `Mutation` has:
+
+```graphql
+mutation {
+  insertIntoBlogPostCollection(objects: [{ title: "Hello", blogId: "1" }, { title: "Again", blogId: "1" }]) {
+    affectedCount
+    records { id title }
+  }
+  updateBlogPostCollection(set: { title: "Edited" }, filter: { id: { eq: 1 } }, atMost: 1) {
+    affectedCount
+    records { nodeId title }
+  }
+  deleteFromBlogPostCollection(filter: { title: { like: "draft%" } }, atMost: 5) {
+    affectedCount
+  }
+}
+```
+
+- An insert's rows may name different columns; a column a row leaves out takes its default.
+- `atMost` (default 1) guards updates and deletes: if more rows than that would change, nothing changes and the
+  request fails. Without a filter every row the caller's policies let them change is matched, so `atMost` is what
+  stops an accidental change of everything.
+- `records` returns the changed rows, read as the caller (their select policies apply to them too).
+- Root fields run in order, in one transaction: if any fails, none of them is kept.
+
+## Functions
+
+Functions of the served schemas become fields, as with pg_graphql: `stable` and `immutable` ones on `Query`,
+`volatile` ones on `Mutation`, named after the function (inflected like the rest), with their arguments by name.
+An argument without a default is required.
+
+- One value: a scalar field (`addOne(n: 41)`); `setof` values: a list.
+- One row of a served table (`returns blog_post`): that type.
+- Rows of a served table (`returns setof blog_post`): a collection, with `first`, `last`, `after`, `before`,
+  `offset`, `filter` and `orderBy` (a mutation function's rows are computed once).
+- `returns void`: `Opaque`, always null.
+
+Overloaded functions, functions with an unnamed argument, and functions returning `table(...)` or `record` are left
+out (call them over [`/rest/v1/rpc`](rest.md)).
+
+## Introspection
+
+`__schema` and `__type(name:)` are answered from the schema without touching the database, so GraphiQL, Apollo
+codegen, `graphql-codegen` and IDE plugins can load it. Introspect with the key your app uses: the schema is that
+role's.
+
+## In the dashboard
+
+**API docs > GraphQL** (`/dashboard/api/graphql/`) is a GraphiQL-style page: a query editor with variables, the
+answer, and a schema explorer to browse types, fields and arguments. It runs with the anon key or, for admins, the
+service key.
+
+## Compared with Supabase
+
+The paths, names, arguments and answers follow pg_graphql. Beyond it: `totalCount` is always offered (pg_graphql
+needs a directive), tables without a primary key are served (forward paging only), and `GET` works for queries. Not
+served: subscriptions, computed fields from functions taking a row, `@graphql` directives on foreign keys and enum
+values, and aggregates.
 
 
 ---
@@ -752,12 +1209,239 @@ The service key or a team admin applies; anyone on the team reads. See [HTTP ref
 
 
 ---
+<!-- docs/vault.md -->
+
+# Vault
+
+The vault keeps secrets (API keys, webhook signing secrets, passwords for other systems) encrypted in your database,
+and gives their values back in SQL to the roles you allow. It is shaped like Supabase Vault, so the same SQL works:
+
+```sql
+-- keep a secret: its id comes back
+select vault.create_secret('sk_live_...', 'stripe_secret_key', 'Stripe, live mode');
+
+-- read it, as the service role or a role granted the view
+select decrypted_secret from vault.decrypted_secrets where name = 'stripe_secret_key';
+
+-- change its value, name or description (what is null stays as it was)
+select vault.update_secret('<id>', 'sk_live_new...');
+select vault.update_secret('<id>', null, 'stripe_key', 'renamed');
+```
+
+Both database modes, Postgres 16 and the Chronos engine, store and read secrets the same way, with no extension.
+
+## In SQL
+
+| Object | What it is |
+|---|---|
+| `vault.secrets` | `id uuid`, `name text` (unique when set), `description text`, `secret text` (the ciphertext, base64), `key_id uuid`, `nonce bytea`, `created_at`, `updated_at` |
+| `vault.decrypted_secrets` | the same columns and `decrypted_secret text`, the value |
+| `vault.create_secret(new_secret text, new_name text = null, new_description text = '', new_key_id uuid = null)` | returns the new secret's `uuid` |
+| `vault.update_secret(secret_id uuid, new_secret text = null, new_name text = null, new_description text = null, new_key_id uuid = null)` | changes what is not null; a new value is sealed with a new nonce |
+
+To delete a secret, delete its row: `delete from vault.secrets where id = '<id>'`.
+
+### Who can read values
+
+By default only the database's own user and `service_role` (the service key) use the vault: `service_role` may read
+`vault.decrypted_secrets` and `vault.secrets`, delete secrets, and call `create_secret` and `update_secret`. `anon`
+and `authenticated` can't reach the `vault` schema at all, so nothing in it is served by `/rest/v1`, and no role but
+the database's own user ever reads `vault.keys`.
+
+Grant the view to another role as in Supabase:
+
+```sql
+grant usage on schema vault to reporting;
+grant select on vault.decrypted_secrets to reporting;
+```
+
+To use a secret from a request made with a user's token, read it in a `security definer` function owned by a role that
+may read the view, and give that function an empty search path:
+
+```sql
+create function public.charge(amount integer) returns text
+language plpgsql security definer set search_path = '' as $$
+declare key text;
+begin
+  select decrypted_secret into key from vault.decrypted_secrets where name = 'stripe_secret_key';
+  -- ... use key; never return it
+  return 'ok';
+end $$;
+```
+
+## Over HTTP and in the dashboard
+
+`/platform/v1/vault/secrets` (the service key, or a [team member](dashboard.md#team)):
+
+| Method | Path | Who | |
+|---|---|---|---|
+| GET | `/vault/secrets` | everyone on the team | id, name, description, key id, `created_at`, `updated_at` (Unix ms). Never a value. |
+| POST | `/vault/secrets` `{secret, name, description}` | admins | `201` and the secret without its value; a name already used is `409` |
+| GET | `/vault/secrets/{id}` | everyone on the team | one, without its value |
+| PATCH | `/vault/secrets/{id}` `{secret?, name?, description?}` | admins | what is sent changes |
+| DELETE | `/vault/secrets/{id}` | admins | `204` |
+| POST | `/vault/secrets/{id}/reveal` | admins | `{id, name, decrypted_secret}` |
+
+A value is at most 64 KB over HTTP; a name at most 256 bytes, a description 1 KB. Every change and every reveal goes in
+the [audit log](dashboard.md#team) with who made it (a reveal by a viewer or operator is refused, and logged too).
+Values are never written to Forkbase's log or put in an error message.
+
+The dashboard's **Database, Vault** page lists the secrets and lets admins add, edit, reveal and delete them.
+
+## How it is encrypted
+
+Postgres has no built-in encryption function without an extension, and Forkbase uses none, so the cipher is written in
+plain SQL from what both Postgres 16 and the Chronos engine have (`sha256`, `get_byte`, `#`):
+
+- **The key.** When Forkbase first starts on a database it makes a 32-byte key from the operating system's random
+  source, derives two subkeys from it with HMAC-SHA256 (one to encrypt, one to authenticate), and stores only those
+  subkeys' HMAC pads in `vault.keys`. The key itself is not kept anywhere.
+- **Encryption.** Each value is XORed with a key stream of HMAC-SHA256(encryption key, nonce ‖ block number) blocks:
+  SHA-256 used as a pseudorandom function in counter mode. Each secret gets a fresh 16-byte nonce on every write.
+- **Authentication.** HMAC-SHA256(authentication key, id ‖ nonce ‖ ciphertext) is stored after the ciphertext
+  (encrypt-then-MAC). A row whose ciphertext, nonce or id was changed, or moved from another row, does not open:
+  `decrypted_secret` is null and the dashboard and API say it can't be decrypted.
+
+This is a sound construction, but it is SQL, not a constant-time library: decrypting a 64 KB value takes about a
+second on the Chronos engine and a tenth of that on Postgres. Keep values to keys and passwords.
+
+### What it protects against
+
+- **Roles that may not read it.** `anon`, `authenticated`, agents' roles and any role you have not granted the view
+  read nothing, through the API or SQL: not the values, not the ciphertext, not the key.
+- **A copy of `vault.secrets` alone.** An export of that table, a replica or logical copy of it, a screenshot of the
+  table editor, a `select *` pasted in a ticket, or the table's data on a disk or backup without `vault.keys` holds only
+  ciphertext.
+- **Values in places they shouldn't be.** The API never lists values, never logs them, and a reveal is an audited,
+  admin-only action.
+- **Changed rows.** A ciphertext altered or swapped between rows fails its seal instead of decrypting to something
+  else.
+
+### What it does not protect against
+
+- **The database's own user and superusers.** The key is in the same database (it has to be, for SQL to decrypt), in
+  a table only the database's own user reads. Whoever is that user, or a superuser, can read every value. This is the
+  same as anyone with that access calling `vault.decrypted_secrets`.
+- **A full dump or backup.** `pg_dump` of the whole database, a Forkbase backup, or a copy of the Chronos data folder
+  contains `vault.keys` too, so it can decrypt the secrets. Keep backups as private as the database. (Supabase keeps
+  its root key outside the database; without an extension there is no place for SQL to reach a key outside it.)
+- **SQL text in logs.** `select vault.create_secret('the value')` puts the value in the statement. With
+  `log_statement = 'all'` it is in Postgres's log. The API and dashboard send values as bind parameters, not in the
+  statement text.
+- **Roles you grant.** A role granted `vault.decrypted_secrets` reads every value in it; there is no per-secret grant.
+  Read single secrets in a definer function, as above, when a role should get only one.
+
+## Notes
+
+- **Several Forkbase servers on one Postgres** share the database's vault key. If two start on a new database at the
+  same moment, each may make a key: both are kept, each secret records which one sealed it, and both decrypt.
+- **Agents' worlds** in chronos mode are copies of the database: the vault is in them too, readable by the same roles
+  (agents' roles are not granted it).
+- **Coming from Supabase.** A database restored from Supabase may already have a `vault` schema from the
+  `supabase_vault` extension; Forkbase's migration then stops at start with an error saying `vault.keys` or
+  `vault.secrets` exists. Read your secrets out first (`select name, decrypted_secret from vault.decrypted_secrets` on
+  Supabase), drop the schema, start Forkbase, and create them again.
+
+
+---
+<!-- docs/advisors.md -->
+
+# Advisors
+
+The advisors check your schema for security and performance problems, like Supabase's database linter (Security
+Advisor and Performance Advisor). Each problem found is a **lint**: what is wrong, where, and SQL that fixes it.
+
+```bash
+curl "$FORKBASE/platform/v1/advisors?type=security" -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY"
+```
+
+The dashboard's **Advisors** page shows both lists; each lint opens to its detail and the SQL. The number beside
+Advisors in the sidebar is the security advisor's errors and warnings.
+
+## The API
+
+`GET /platform/v1/advisors?type=security|performance` (no `type`, or `all`, gives both). Also
+`GET /platform/v1/advisors/security` and `/platform/v1/advisors/performance`. The service key, or any
+[team member](dashboard.md#team).
+
+```json
+{
+  "type": "security",
+  "mode": "postgres",
+  "counts": { "error": 1, "warn": 2, "info": 0 },
+  "lints": [
+    {
+      "name": "rls_disabled_in_public",
+      "title": "RLS disabled in a served schema",
+      "level": "ERROR",
+      "facing": "EXTERNAL",
+      "categories": ["SECURITY"],
+      "description": "A table the API serves is open to anon or authenticated, and row-level security is off, so every row is.",
+      "detail": "Table public.notes is served by the API and granted to anon (select, insert), with row-level security off: they reach every row.",
+      "remediation": "Enable row-level security on the table, then add a policy for each role and action.",
+      "remediation_sql": "alter table public.notes enable row level security;\n...",
+      "metadata": { "schema": "public", "name": "notes", "type": "table" },
+      "cache_key": "rls_disabled_in_public_public_notes"
+    }
+  ],
+  "skipped": []
+}
+```
+
+The lint fields are Supabase's; `remediation` is a sentence rather than a link, and `remediation_sql` is Forkbase's:
+SQL that fixes the problem, or a starting point with `<placeholders>` to fill in. Read it before you run it in the
+SQL editor. Lints come errors first.
+
+**`skipped`** lists the checks that couldn't run, each `{name, title, reason}`: a catalog view the database doesn't
+have. On Postgres 16 and on the Chronos engine 0.9.3 every check runs; an older engine may lack one, and the lints
+that need it are skipped and named there instead of failing the whole answer.
+
+## Security
+
+The security lints look at the served schemas (`rest.schemas`, `public` by default) unless said otherwise. A table only
+the service key reaches (no grant to `anon` or `authenticated`) is not open to the API, so the lints about the API's
+roles leave it alone: in Forkbase, unlike Supabase, tables are not granted to `anon` and `authenticated` until you
+grant them.
+
+| Name | Level | Found when |
+|---|---|---|
+| `forkbase_schema_exposed` | ERROR | one of Forkbase's own schemas (`vault`, `vectors`, `chat`, `evals`, ...) is in `rest.schemas` |
+| `rls_disabled_in_public` | ERROR | a table is granted to `anon` or `authenticated` and row-level security is off |
+| `policy_exists_rls_disabled` | ERROR | a table has policies but row-level security is off (any of your schemas) |
+| `security_definer_view` | ERROR | a view `anon` or `authenticated` can read runs as its owner (no `security_invoker = true`), skipping the row-level security of what it reads |
+| `secret_in_function_body` | ERROR | a function's source holds what looks like a key: Stripe, OpenAI, Anthropic, GitHub, Slack, Google, AWS, a private key, a `service_role` JWT, a Forkbase member key (any of your schemas). The key itself is never shown. |
+| `rls_policy_always_true` | WARN | a permissive policy for `anon` or `public` allows inserts, updates or deletes with `true` (any of your schemas) |
+| `anon_write_grants` | WARN, INFO | `anon` has insert, update or delete on a table or view; INFO when the table has row-level security on, so its policies decide |
+| `materialized_view_in_api` | WARN | `anon` or `authenticated` can read a materialized view (they have no row-level security) |
+| `security_definer_function` | WARN | `anon` or `authenticated` can call a security definer function (every role can, unless you revoke it from `public`) |
+| `function_search_path_mutable` | WARN | a function doesn't set its own `search_path` (any of your schemas) |
+| `rls_enabled_no_policy` | INFO | row-level security is on and there is no policy: the API's roles see no rows (fine for a table only the service key uses) |
+
+## Performance
+
+The performance lints look at all your schemas: every schema but the system's and Forkbase's own.
+
+| Name | Level | Found when |
+|---|---|---|
+| `duplicate_index` | WARN | two indexes on a table are the same but for their names; all but one are listed |
+| `auth_rls_initplan` | WARN | a policy calls `auth.uid()`, `auth.jwt()`, `auth.role()` or `current_setting()` directly, so once per row: wrap it, `(select auth.uid())`. The SQL rewrites the policy for the `auth.*` calls. |
+| `multiple_permissive_policies` | WARN | more than one permissive policy applies to one role and action on a table (`for all` counts for each action) |
+| `unindexed_foreign_keys` | INFO | no index starts with a foreign key's columns |
+| `unused_index` | INFO | an index that is not a primary key or unique has never been scanned, by `pg_stat_user_indexes`. Postgres counts since its statistics were last reset; the Chronos engine counts since it last started, so check after the app has run its usual load. |
+| `no_primary_key` | INFO | a table has no primary key |
+
+Forkbase's own schemas (`auth`, `storage`, `vault`, `agents`, `jobs`, ...) are never linted: they are Forkbase's to keep
+right, and are not served.
+
+
+---
 <!-- docs/realtime.md -->
 
 # Realtime
 
-`/realtime/v1/websocket?apikey=<key>&vsn=1.0.0` speaks the protocol supabase-js uses. Two things travel over it:
-**table changes** and **broadcast** messages.
+`/realtime/v1/websocket?apikey=<key>&vsn=1.0.0` speaks the protocol supabase-js uses. Three things travel over it:
+**table changes**, **broadcast** messages and **presence**, on public channels or on private ones that row-level
+security policies guard.
 
 ```ts
 const channel = supabase
@@ -806,13 +1490,98 @@ room.on("broadcast", { event: "cursor" }, ({ payload }) => draw(payload)).subscr
 room.send({ type: "broadcast", event: "cursor", payload: { x: 10, y: 20 } });
 ```
 
+A broadcast can also come from the database, or over HTTP (supabase-js does this when it sends on a channel it
+has not joined):
+
+```sql
+select realtime.send('{"text": "hi"}'::jsonb, 'message', 'room-1', false);   -- payload, event, topic, private
+```
+
+```bash
+curl -X POST $URL/realtime/v1/api/broadcast -H "apikey: $ANON" -H "content-type: application/json" \
+  -d '{"messages": [{"topic": "room-1", "event": "message", "payload": {"text": "hi"}, "private": false}]}'
+```
+
+`realtime.send` writes a row to `realtime.messages`, which every Forkbase on the database sends on. Its `private`
+defaults to `true`. It runs as its caller, so for anyone but the database owner the insert policies below apply; a
+refused send is a warning, not an error. The HTTP endpoint answers `202`; it takes up to 100 messages, and a private
+one needs the service key or a person (`Authorization: Bearer <access token>`) whose insert policies allow it.
+Forkbase removes rows from `realtime.messages` after three days.
+
+## Presence
+
+Who is on a channel, as supabase-js tracks it:
+
+```ts
+const room = supabase.channel("room-1", { config: { presence: { key: user.id } } });
+room
+  .on("presence", { event: "sync" }, () => console.log(room.presenceState()))
+  .on("presence", { event: "join" }, ({ key, newPresences }) => console.log(key, newPresences))
+  .on("presence", { event: "leave" }, ({ key, leftPresences }) => console.log(key, leftPresences))
+  .subscribe(async (status) => {
+    if (status === "SUBSCRIBED") await room.track({ online_at: new Date().toISOString() });
+  });
+```
+
+- After joining, a client gets the channel's state (`presence_state`), then every change (`presence_diff`).
+- Each client has one entry a channel, under its presence key (made up when empty). Tracking again replaces it.
+- An entry ends when its client calls `untrack()`, leaves the channel, or its socket closes or is silent for 60 s.
+- A channel holds at most `realtime.presence_limit` clients (default 1000); a state is at most 16 KB of JSON.
+
+## Private channels
+
+A channel joined with `private: true` is guarded by row-level security policies on `realtime.messages`, as in
+Supabase. Joining one takes a signed-in person's access token (supabase-js sends it) or the service key.
+
+```ts
+const room = supabase.channel("room:1", { config: { private: true } });
+```
+
+When someone joins, Forkbase asks the database as that person (their role and claims, with `realtime.topic()` set to
+the channel's name) and rolls everything back afterwards:
+
+- **select** on a row with `extension = 'broadcast'` or `'presence'`: they may join and receive that kind of
+  message. With neither, the join is refused.
+- **insert** of such a row: they may send broadcasts, or track presence.
+
+```sql
+create policy "members receive" on realtime.messages for select to authenticated
+  using (realtime.topic() = 'room:1' and extension in ('broadcast', 'presence'));
+
+create policy "members send" on realtime.messages for insert to authenticated
+  with check (realtime.topic() = 'room:1' and extension in ('broadcast', 'presence'));
+
+-- a channel per person: user:<their id>
+create policy "own channel" on realtime.messages for all to authenticated
+  using (realtime.topic() = 'user:' || auth.uid())
+  with check (realtime.topic() = 'user:' || auth.uid());
+```
+
+With no policy, a private channel admits only the service key. The policies are asked again when supabase-js sends a
+fresh access token. A public and a private channel with the same name are separate channels: messages to one never
+reach the other. The dashboard's Policies page edits these policies too (`realtime.messages`).
+
+### Only private channels
+
+Set `realtime.private_only = true` (or `FORKBASE_REALTIME_PRIVATE_ONLY=true`), or turn on **Only private channels**
+on the dashboard's Realtime page (Access). Then joining a public channel, or sending a public broadcast over HTTP, is
+refused for everyone but the service key. The dashboard's choice is kept in the database, reaches every server
+within seconds, and wins over the file's until you go back to it. With the service key:
+
+```bash
+curl $URL/realtime/v1/settings -H "authorization: Bearer $SERVICE"
+curl -X PATCH $URL/realtime/v1/settings -H "authorization: Bearer $SERVICE" -d '{"private_only": true}'   # null: the file's
+```
+
 ## Limits
 
 - Changes travel by Postgres `LISTEN`/`NOTIFY`, so every Forkbase server on the same database sends them.
 - A row over about 8 KB arrives without its values (`too_big`); read it over REST.
 - Changes made while Forkbase reconnects to the database are not sent. Read the table again when a channel reconnects.
 - In chronos mode, rows an agent's merge wrote are not sent (the engine merges without running triggers).
-- Not yet: presence, private channels.
+- Presence, and broadcasts between sockets, stay on the server the sockets are connected to. With several servers
+  on one database, put a channel's clients on one server (sticky sessions); broadcasts from the database and over
+  HTTP reach every server.
 
 
 ---
@@ -875,7 +1644,7 @@ create policy own_folder on storage.objects for all to authenticated
 |---|---|
 | `POST /object/{bucket}/{path}` | upload: a raw body with its `content-type`, or a form as supabase-js sends a Blob. `x-upsert: true` replaces a file already there |
 | `PUT /object/{bucket}/{path}` | replace only |
-| `GET /object/{bucket}/{path}` | download (`?download` to save it); `etag` and `If-None-Match` |
+| `GET /object/{bucket}/{path}` | download (`?download` to save it); byte ranges, `etag`, conditions (below) |
 | `GET /object/public/{bucket}/{path}` | download from a public bucket, no key |
 | `GET /object/info/{bucket}/{path}` | its size, type, owner, times |
 | `POST /object/list/{bucket}` | `{prefix, search, limit, offset, sortBy}`; folders come back with `id: null` |
@@ -890,11 +1659,114 @@ create policy own_folder on storage.objects for all to authenticated
 - `POST /object/upload/sign/{bucket}/{path}`, by someone who may upload there: a URL anyone can `PUT` that one file to
   for two hours. The file belongs to whoever made the URL.
 
+## Byte ranges and conditions
+
+Every download (as the caller, from a public bucket, by signed URL) answers `Range: bytes=a-b`, `bytes=a-` and
+`bytes=-n` with `206` and `Content-Range`; a range wholly past the end is `416` (`Content-Range: bytes */size`).
+Several ranges in one header get the whole file. Downloads say `Accept-Ranges: bytes`, `ETag` and `Last-Modified`,
+and answer `304` to `If-None-Match` (the ETag) or `If-Modified-Since`; `If-Range` keeps a range only while the file
+is unchanged. Video and audio players seek with this.
+
+## Resumable uploads (TUS)
+
+Large files go up in pieces with the TUS 1.0 protocol at `/upload/resumable`, as with Supabase:
+
+```ts
+import * as tus from "tus-js-client";
+
+new tus.Upload(file, {
+  endpoint: `${FORKBASE_URL}/storage/v1/upload/resumable`,
+  headers: { authorization: `Bearer ${session.access_token}`, apikey: ANON_KEY, "x-upsert": "true" },
+  uploadDataDuringCreation: true,
+  removeFingerprintOnSuccess: true,
+  metadata: { bucketName: "videos", objectName: "trip/day1.mp4", contentType: "video/mp4", cacheControl: "3600" },
+  chunkSize: 6 * 1024 * 1024,
+  onSuccess: () => console.log("done"),
+}).start();
+```
+
+- Metadata: `bucketName` and `objectName` (required), `contentType`, `cacheControl`, `metadata` (JSON).
+  `x-upsert: true` replaces a file already there; without it that is a `409`.
+- Extensions: creation, creation-with-upload, creation-defer-length (`Upload-Defer-Length: 1`, the length sent
+  with a later `PATCH`), termination (`DELETE`), expiration (`Upload-Expires`). `X-HTTP-Method-Override` works
+  for clients that can't send `PATCH`.
+- The bucket's size and type limits and the caller's policies are checked when the upload starts (the insert is
+  tried and rolled back) and again when the last byte arrives, when the file is written as the caller. Every later
+  request must come from the same caller.
+- With a signed upload URL's token instead of a key: `POST /upload/resumable/sign` with `x-signature: <token>`.
+- Each `PATCH` is kept in the backend (folder or S3) as a part, so an upload survives a restart. Uploads not
+  finished within `storage.upload_expiry_s` (a day) are removed with their parts.
+
+## Image transformations
+
+```ts
+supabase.storage.from("avatars").getPublicUrl("me.png", { transform: { width: 200, height: 200 } });
+supabase.storage.from("photos").createSignedUrl("a.jpg", 60, { transform: { width: 800, quality: 70 } });
+supabase.storage.from("photos").download("a.jpg", { transform: { width: 400, resize: "contain" } });
+```
+
+`/render/image/public|authenticated|sign/{bucket}/{path}` take `width`, `height` (1 to 2500), `resize` (`cover`,
+the default, crops to fill; `contain` fits inside; `fill` stretches), `quality` (20 to 100, default 80) and `format`:
+`origin` keeps the stored format, `webp`, `png` or `jpeg` choose one; with none, a PNG, GIF or WebP goes out as WebP
+to browsers that accept it, and a JPEG stays JPEG. One side given keeps the proportions. Who may read the transformed
+image is who may read the file; a signed URL carries its transformation in its token.
+
+- Reads JPEG, PNG, WebP and GIF (its first frame). WebP is written lossless. AVIF is not made or read: the only pure
+  Rust AVIF encoder is too heavy to build into the server.
+- Each variant is made once and kept beside its file in the backend, removed with the file's bytes.
+- Limits: `storage.image_max_input_bytes` (25 MiB) of stored image, 16384 pixels a side, `storage.image_max_dimension`
+  (2500) out. A file that isn't an image is `415`. A few transformations run at once (half the CPU cores); the rest wait.
+- `storage.image_transformation = false` turns it off (`404`).
+
+## S3-compatible endpoint
+
+`/storage/v1/s3` speaks S3, so the AWS CLI and SDKs, rclone and other S3 tools work with your buckets. Requests are
+path-style and signed with AWS Signature Version 4, in the header or as a presigned URL.
+
+With an **access key** (made in the dashboard's Storage page, or with the service key at `/storage/v1/s3-credentials`),
+requests act with the service role, so policies don't apply, as Supabase's keys:
+
+```sh
+curl -X POST "$FORKBASE_URL/storage/v1/s3-credentials" -H "apikey: $SERVICE_KEY" \
+  -H 'content-type: application/json' -d '{"description": "backups"}'
+# {"id": "s3k_...", "access_key": "...", "secret_key": "...", ...}: the secret is shown this once
+
+aws configure set aws_access_key_id <access_key>; aws configure set aws_secret_access_key <secret_key>
+aws s3 ls --endpoint-url "$FORKBASE_URL/storage/v1/s3" s3://avatars/
+```
+
+`GET /s3-credentials` lists keys (never their secrets); `DELETE /s3-credentials/{id}` revokes one. The secrets are kept
+sealed with a key made from the instance's secret.
+
+With a **session token**, a request acts as a signed-in person and their policies decide, as anywhere else:
+
+```ts
+new S3Client({
+  forcePathStyle: true,
+  region: "us-east-1",                       // any region
+  endpoint: `${FORKBASE_URL}/storage/v1/s3`,
+  credentials: { accessKeyId: "forkbase", secretAccessKey: ANON_KEY, sessionToken: session.access_token },
+});
+```
+
+Operations: ListBuckets, CreateBucket, DeleteBucket, HeadBucket, GetBucketLocation, ListObjects and ListObjectsV2
+(prefix, delimiter, pages), GetObject (with `Range`, `If-Match`, `If-None-Match`, `response-*` overrides),
+HeadObject, PutObject (`x-amz-meta-*` kept as the file's metadata; `If-None-Match: *`), CopyObject, DeleteObject,
+DeleteObjects, and multipart uploads: CreateMultipartUpload, UploadPart, CompleteMultipartUpload,
+AbortMultipartUpload, ListParts, ListMultipartUploads. Errors are S3's XML (`NoSuchKey`, `AccessDenied`, ...).
+
+- Bodies may be plain (their `x-amz-content-sha256` checked), `UNSIGNED-PAYLOAD`, or `aws-chunked` (signed chunks
+  checked one by one, or unsigned with trailing checksums, as current AWS SDKs send). CRC32, CRC32C and SHA-256
+  checksums are checked; SHA-1 and CRC64NVME are accepted as sent; `Content-MD5` is not checked.
+- ETags are the same as the storage API's (from the file's SHA-256), not MD5s.
+- Not served: virtual-hosted buckets, versioning, ACLs, bucket policies, tagging, UploadPartCopy.
+  `storage.s3_protocol = false` turns the endpoint off.
+
 ## Guarantees and limits
 
 - Every upload is a new version of the bytes, so a reader never gets half of one. Replaced or deleted bytes are
   removed once no row points at them.
-- Not yet: image transforms, resumable (TUS) uploads, byte ranges.
+- `storage.file_size_limit` caps every file however it comes (a form, TUS, S3, multipart); a bucket may set less.
 
 
 ---
@@ -3004,6 +3876,36 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io OTEL_EXPORTER_OTLP_HEADERS=
 With an endpoint set, the same go out over OTLP as `forkbase.ledger.entries`, `forkbase.ledger.dropped`,
 `forkbase.runs` and `forkbase.agent.tool.duration`. Counters start at zero when the server starts.
 
+## Log drains
+
+A log drain sends the server's logs, as they happen, to a tool of yours. Add them on **Settings, Log drains** or at
+`/platform/v1/log-drains` (the service key or an admin):
+
+```http
+POST /platform/v1/log-drains
+{"name": "datadog", "kind": "datadog", "site": "datadoghq.eu", "api_key": "...", "sources": ["api", "database"]}
+```
+
+| `kind` | Where | Settings |
+|---|---|---|
+| `http` | a JSON webhook: a `POST` of an array of events | `url`, `headers`, `gzip` |
+| `datadog` | Datadog's logs intake (`https://http-intake.logs.<site>/api/v2/logs`) | `site` (default `datadoghq.com`), `api_key` |
+| `loki` | Grafana Loki's push API (`<url>/loki/api/v1/push`) | `url`, `username` and `password`, or `headers` |
+| `syslog` | syslog over TCP, RFC 5424 frames | `url` as `host:port`, `tls` |
+
+Every kind takes `sources` (default all), `batch_size` (1 to 1000, default 100) and `paused`. An event is
+`{"at", "source", "level", "message", "fields"}`; the sources are `api` (every request: method, path, status, ms),
+`auth` (requests to `/auth/v1`), `functions` (each job or function run that ends), `database` (SQL errors from the REST
+API, the SQL editor and migrations, with their code) and `agents` (each run ledger entry).
+
+Events are batched (up to `batch_size`, at most a second), sent with retries (1, 2, 4 and 8 s apart for network errors,
+5xx, 408 and 429), and counted per drain: `GET /log-drains` shows `sent`, `failed`, `dropped` (a full queue of 5,000),
+`queued`, the last delivery and the last error. `POST /log-drains/<id>/test` sends one test event and answers how it
+went; `PATCH /log-drains/<id> {"paused": true}` pauses one; `DELETE` removes it.
+
+Headers, the API key and the password are sealed in the database with the server's secret and never shown again (the
+list names the headers only). A drain is never logged with its secrets.
+
 ## Configuration
 
 `[observe]` in `forkbase.toml`; see [Configuration](configuration.md#observe).
@@ -3025,18 +3927,38 @@ metrics_every_s = 60
 
 Two kinds of client work with Forkbase:
 
-- **supabase-js / supabase-py** for tables, auth, storage and realtime. Forkbase speaks their APIs; point them at
-  your Forkbase URL and anon key.
-- **`@chronosdb/forkbase`** (TypeScript) and **`forkbase`** (Python) for what Supabase's clients don't cover: agents' runs and jobs. No
-  dependencies.
+- **Supabase's clients** for tables, auth, storage and realtime: supabase-js, supabase-py, supabase_flutter,
+  supabase-swift, supabase-csharp. Forkbase speaks their APIs; point them at your Forkbase URL and anon key.
+- **Forkbase's SDKs** for what Supabase's clients don't cover: agents' runs, jobs, chat with declared agents, and
+  (Dart, Swift, .NET) evals, vectors and the gateway.
 
-```bash
-npm i @chronosdb/forkbase          # Node 18+, browsers, Deno, Bun
-pip install forkbase    # Python 3.9+, standard library only
-```
+| Language | Package | Install |
+|---|---|---|
+| TypeScript, JavaScript | `@chronosdb/forkbase` (npm) | `npm i @chronosdb/forkbase` (Node 18+, browsers, Deno, Bun) |
+| Python | `forkbase` (PyPI) | `pip install forkbase` (3.9+, standard library only) |
+| Dart, Flutter | `forkbase` ([sdk/dart](../sdk/dart)) | a git dependency, `path: sdk/dart` |
+| Swift | `Forkbase` ([sdk/swift](../sdk/swift)) | SwiftPM, the repository's URL |
+| C#, .NET 8 | `Forkbase` ([sdk/dotnet](../sdk/dotnet)) | a project reference, or `dotnet pack` |
 
 > The TypeScript SDK is on npm as `@chronosdb/forkbase` (npm refuses the bare name `forkbase`); the Python SDK is on
 > PyPI as `forkbase`.
+
+## Beside Supabase's client: one session
+
+In an app, the person signs in with Supabase's client; Forkbase's SDK reuses that session for chat. Make it with the
+anon key and a function that gives the session's access token: it is asked on every chat call, so a refreshed token
+is picked up.
+
+| Language | |
+|---|---|
+| Dart | `Forkbase(url, anonKey, accessToken: () => supabase.auth.currentSession?.accessToken)` |
+| Swift | `Forkbase(url: url, key: anonKey, accessToken: { try? await supabase.auth.session.accessToken })` |
+| .NET | `new ForkbaseClient(url, anonKey, new() { AccessToken = _ => ValueTask.FromResult(supabase.Auth.CurrentSession?.AccessToken) })` |
+| TypeScript | pass `{ token: session.access_token }` to each `fb.chat` call |
+| Python | pass `token=` to each `fb.chat` call |
+
+On a server, make the client with the service key (agents, jobs, evals, vectors, the gateway; chat for a person with
+their user id) or with an agent's `fba_` token (its own runs). Never ship the service key in an app.
 
 ## TypeScript
 
@@ -3157,6 +4079,96 @@ The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, met
 
 Inside a job: `from forkbase import step, sleep, sql, context`.
 
+## Dart and Flutter
+
+```dart
+import 'package:forkbase/forkbase.dart';
+
+final fb = Forkbase(url, anonKey, accessToken: () => supabase.auth.currentSession?.accessToken);
+final thread = await fb.chat.createThread('notes_helper');
+await for (final e in fb.chat.stream(thread.id, 'Archive my notes from last year')) {
+  if (e is ChatTextEvent) print(e.text);
+  if (e is ChatDoneEvent) print(e.reply.status); // done, held, failed, ...
+}
+
+// on a server
+final server = Forkbase(url, agentToken);
+final (:result, :outcome, :run) = await server.agents.withRun('close stale carts', (run) async {
+  return (await run.sql("update carts set closed = true where updated_at < now() - interval '30 days'")).rows.length;
+});
+```
+
+`fb.agents` (`run`, `withRun`, `get`, `listRuns`, `create`, `list`, `disable`, `approve`, `reject`, `undo`,
+`compare`, `events`, webhooks, policies, `spend`), `Run` (`sql`, `changes`, `ledger`, `snapshot`, `reportUsage`,
+`propose`, `discard`, `refresh`), `fb.jobs` (functions, `invoke`, jobs, `replay`, schedules, triggers), `fb.chat`
+(`createThread`, `threads`, `thread`, `deleteThread`, `send`, `stream`, `resume`), `fb.evals` (suites, `start`,
+`runs`, `run`, `stop`, `compare`, `waitFor`), `fb.vectors` (collections, `upsert`, `items`, `item`, `deleteItem`,
+`query`), `fb.gateway` (connections, actions), `fb.request`. A chat call takes `caller: ChatCaller.token(jwt)` or
+`ChatCaller.userId(id)` (service key) instead of the session. Errors throw `ForkbaseException` (`status`, `code`,
+`message`, `body`). See [sdk/dart/README.md](../sdk/dart/README.md).
+
+## Swift
+
+```swift
+import Forkbase
+
+let fb = Forkbase(url: url, key: anonKey, accessToken: { try? await supabase.auth.session.accessToken })
+let thread = try await fb.chat.createThread("notes_helper")
+for try await event in fb.chat.stream(thread.id, "Archive my notes from last year") {
+    if case .text(_, let text) = event { print(text) }
+}
+
+// on a server
+let server = Forkbase(url: url, key: agentToken)
+let (_, outcome) = try await server.agents.withRun("close stale carts") { run in
+    try await run.sql("update carts set closed = true where updated_at < now() - interval '30 days'")
+}
+```
+
+The same surface as Dart, in Swift's names: `fb.agents`, `Run`, `fb.jobs`, `fb.chat` (`stream` is an
+`AsyncThrowingStream<ChatEvent, Error>`; `as: .token(jwt)` or `.userId(id)`), `fb.evals`, `fb.vectors` (`query(name,
+.text("...") or .embedding([...]), k:, filter:)`), `fb.gateway`, `fb.request`. Open shapes are `JSONValue`. Errors
+throw `ForkbaseError` (`status`, `code`, `message`, `body`). Add it with SwiftPM:
+`.package(url: "https://github.com/2090-labs/forkbase", from: "0.7.0")`, product `Forkbase`. See
+[sdk/swift/README.md](../sdk/swift/README.md).
+
+## .NET
+
+```csharp
+using Forkbase;
+
+var fb = new ForkbaseClient(url, anonKey, new ForkbaseClientOptions
+{
+    AccessToken = _ => ValueTask.FromResult(supabase.Auth.CurrentSession?.AccessToken),
+});
+var thread = await fb.Chat.CreateThreadAsync("notes_helper");
+await foreach (var e in fb.Chat.StreamAsync(thread.Id, "Archive my notes from last year"))
+    if (e is ChatTextEvent t) Console.WriteLine(t.Text);
+
+// on a server
+using var server = new ForkbaseClient(url, agentToken);
+var (_, outcome) = await server.Agents.WithRunAsync("close stale carts", run =>
+    run.SqlAsync("update carts set closed = true where updated_at < now() - interval '30 days'"));
+```
+
+`fb.Agents`, `Run`, `fb.Jobs`, `fb.Chat` (`StreamAsync` is an `IAsyncEnumerable<ChatEvent>`; `ChatCaller.Token(jwt)` or
+`ChatCaller.User(id)`), `fb.Evals`, `fb.Vectors`, `fb.Gateway`, `fb.RequestAsync`; every method is `...Async` and
+takes a `CancellationToken`. Open shapes are `JsonNode`. Errors throw `ForkbaseException` (`Status`, `Code`,
+`Message`, `Body`). Targets net8.0. See [sdk/dotnet/README.md](../sdk/dotnet/README.md).
+
+## What every SDK does the same way
+
+- **Keys.** Calls send the key (or a run's `fbr_` token for that run's calls) as `Authorization: Bearer`, and as
+  `apikey` unless it is one of Forkbase's own `fb...` tokens. Chat sends the anon or service key as `apikey` and the
+  person's token (or the service key) as the bearer.
+- **Proposing.** `propose` answers `merged`, `held` (with the policy's reasons) or `conflict` (409, `code`
+  `conflict` or `stale_reads`) without throwing; anything else, such as 403 for an `act_as` run whose person may not
+  make the change, throws.
+- **Errors.** A non-2xx answer throws the SDK's error with the HTTP status and the server's `code` and `message`
+  (see [HTTP reference, errors](http-reference.md#errors)), and the whole body.
+- **Streams.** A streamed chat turn reads the server-sent events `message`, `text`, `tool` and `done`; an `error`
+  event throws. A stream follows a turn for up to 10 minutes; `resume` picks a reply's turn up again.
+
 ## supabase-js
 
 ```ts
@@ -3193,13 +4205,15 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Overview** | tables, users, buckets, runs waiting for review; requests, errors, latency and agent runs over the last hour, day or week; database and storage size; recent runs; connect a coding agent |
 | **Table editor** | browse rows with several filters; edit a cell in place (double-click) or a whole row; JSON values in a viewer; follow a foreign key to its row; drag a column's edge to size it; import and export CSV. **Structure**: make, change and delete tables and columns without SQL, open or close a table to the API |
 | **API docs** | each table's REST calls in JavaScript, Python and curl with the project's URL and keys; auth and storage; turn realtime on per table |
-| **SQL editor** | run SQL as the database owner; a result per statement; snippets kept in the browser; ⌘↵ runs |
+| **API docs, GraphQL** | a GraphiQL-style page for [`/graphql/v1`](graphql.md): a query editor, variables, the answer, and a schema explorer; as the anon key or (admins) the service key |
+| **SQL editor** | run SQL as the database owner; a result per statement; ⌘↵ runs; [snippets](#sql-snippets) saved on the server, in folders, shared with the team or not; an [assistant](#sql-assistant) that writes, explains and fixes SQL |
 | **Database** | a schema diagram (tables, their keys and the foreign keys between them); indexes, views, functions, triggers, enums and roles per schema, each with its definition |
 | **Database, Backups** | chronos mode: checkpoints, restore main to a checkpoint or a time, back up the engine's folder while it serves. postgres mode: download a `pg_dump` |
 | **Database, Connection** | the database URL (with where its password is, never the password), host, port, pooler; the HTTP URLs and keys |
 | **Auth, Users** | people: make, invite, confirm, disable, sign out, delete |
 | **Auth, Policies** | row level security per table: turn it on, write policies from templates, see the SQL |
-| **Auth, Sign-in methods / URLs / Google and GitHub / Email / Email templates** | the auth settings, saved in the database over `forkbase.toml`'s and applied without a restart |
+| **Auth, Sign-in methods / URLs / Third-party / Phone / Email / Email templates** | the auth settings (social providers, texting by Twilio, MessageBird or Vonage), saved in the database over `forkbase.toml`'s and applied without a restart |
+| **Auth, Single sign-on** | SAML and OIDC identity providers and their email domains, and the addresses to give them |
 | **Storage** | buckets and files: upload, download, signed links |
 | **Realtime** | connected clients and what each listens to, open channels, the last 200 messages (where they went, never what they said), which tables send changes |
 | **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts; approve or reject |
@@ -3213,6 +4227,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Agents, Guardrails** | each policy's guardrails as a form (personal data, keys, words, prompt injection, tool arguments, checks, limits), try them on text, and what they found in the last day; an agent's page shows its own |
 | **Agents, Connected apps** | MCP clients that were granted access; disconnect them |
 | **Jobs** | jobs with each attempt's output (live while it runs) and a timeline of its steps; functions (deploy, run); schedules; triggers |
+| **Reports** | [charts per area](#reports): API, auth, storage, realtime, database, jobs and agents, over the last hour, day or week |
 | **Logs** | API requests (time range, status and method facets, a histogram, each request's detail, live tail), sign-in events, agent events |
 | **Settings** | API keys, signing keys; **Team** (members and roles); **Audit log** |
 
@@ -3260,6 +4275,73 @@ its own with its own database, keys, auth users, storage, agents and jobs, run b
 Names are 2 to 32 lowercase letters, digits and dashes; at most 50 projects. Making, restarting and deleting are for
 admins. The CLI: [`forkbase project`](cli.md#forkbase-project-listcreatedelete).
 
+## SQL snippets
+
+The SQL editor saves snippets on the server, so they follow you to any browser. Each has a name, its SQL, an optional
+folder and an owner: the member who saved it, or the service key. **Share with team** lets every member read it;
+only its owner renames, changes, shares or deletes it, and anyone else saves a copy. Snippets an older dashboard kept
+in the browser are offered once: **Move to the server** uploads them, **Not now** asks again next session.
+
+Over HTTP (an admin's key or the service key, as for SQL):
+
+| Route | |
+|---|---|
+| `GET /platform/v1/snippets?folder=&q=` | your own snippets and those shared with the team, most recently changed first; `q` finds by name or SQL. `{snippets, folders}` |
+| `POST /platform/v1/snippets` | `{"name", "sql", "folder"?, "shared"?}` saves one (201, id `snp_...`). At most 2,000 per owner |
+| `GET /platform/v1/snippets/{id}` | one |
+| `PATCH /platform/v1/snippets/{id}` | `{"name"?, "sql"?, "folder"?, "shared"?}`; a null `folder` takes it out of its folder. Owner only (403 otherwise) |
+| `DELETE /platform/v1/snippets/{id}` | owner only (204) |
+
+A snippet is `{id, name, sql, folder, owner: {kind: member, id, email} | {kind: service}, shared, mine, created_at,
+updated_at}` (times in milliseconds). Unknown fields are refused.
+
+## SQL assistant
+
+The assistant button in the SQL editor opens a panel: describe a query and it writes the SQL (**Insert** at the
+cursor or **Replace** the editor), **Explain** the selected SQL, or **Fix** the last error. It never runs anything;
+you read the SQL and run it yourself.
+
+It uses a model connection of the [gateway](gateway.md) (kind `anthropic`, `openai` or `openai_compatible`; add one
+under **Settings, Connections**). With several, set `gateway.assistant_model` to `connection/model`; with one
+Anthropic connection the default model is `claude-sonnet-5-5`. The model is sent the served schemas: tables, columns
+and their types, primary and foreign keys and row level security policies, cut to about 24 KB. No rows are sent.
+Calls aren't counted against any agent run.
+
+| Route | |
+|---|---|
+| `GET /platform/v1/sql/assist` | whether a model is ready: `{ready, model, connection, kind}`, or `{ready: false, code, message}` |
+| `POST /platform/v1/sql/assist` | `{"prompt", "mode": "generate"\|"explain"\|"fix", "sql"?, "error"?, "model"?, "stream"?}`. `{sql, explanation, model, mode}`; with `"stream": true` or `Accept: text/event-stream`, server-sent events `model`, `delta` (text as it comes), `done` (`{sql, explanation}`) or `error` |
+
+With no model connection it answers 400 `no_model_connection`, saying where to add one; a provider's failure is 502
+`model_failed`. Admins and the service key only.
+
+## Reports
+
+**Reports** has a page per area, each over the last hour, day or week (`range=1h|24h|7d`), from what the server
+already records:
+
+| Kind | Shows |
+|---|---|
+| `api` | requests, 4xx and 5xx, p50, p95 and p99 latency over time; per route group (`rest`, `auth`, `storage`, `realtime`, `agents`, `jobs`, `functions`, `platform`, ...) with its status codes |
+| `auth` | sign-ups, sign-ins and failed sign-ins over time, by provider (`email`, `google`, `github`, ...), the reasons sign-ins failed, users and active users |
+| `storage` | uploads, downloads, bytes uploaded and egress over time; bytes and files stored, per bucket |
+| `realtime` | connections opened, messages sent and received, the most open at once; open connections and channels now |
+| `database` | database size, the 25 largest tables, connections by state, cache hit ratio, and the slowest queries when `pg_stat_statements` is installed (left out with a note otherwise) |
+| `jobs` (also `agents`) | job attempts, failures and durations (p50, p95) by function, queued and running now; agent runs by outcome and by agent |
+
+`GET /platform/v1/reports/{kind}?range=` answers `{kind, range, step_ms, ..., notes}`; `notes` says what couldn't be
+read and why. API, storage and realtime counts are kept in memory a minute at a time for a week, per server, and
+start again when it restarts; auth, database, jobs and agents come from the database. Failed social sign-ins that
+never reach Forkbase's callback aren't counted.
+
+## Version graph
+
+`/dashboard/graph/` draws the project's history on one time axis: main as the trunk, dev branches below it, agent
+runs above it as short forks (merged, held for review, open, rejected, undone or discarded), and app migrations and
+backups as marks on main. Zoom with the wheel or `+`/`-`, pan by dragging or with the arrow keys, step through events
+with `J`/`K`, and filter by kind, outcome or agent. Click a run to review its rows, approve, reject or undo it; click
+a branch to switch to it. The top bar's project / branch switcher and the agents chip link here.
+
 ## `/platform/v1`
 
 What the dashboard calls besides the public APIs. Service key or a member key.
@@ -3285,6 +4367,9 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `GET /platform/v1/projects` | the main project and every other: database, state, size, URL |
 | `POST /platform/v1/projects` | `{"name", "database"}` makes one and starts it (admin) |
 | `POST /platform/v1/projects/{name}/restart`, `DELETE /platform/v1/projects/{name}` | restart or delete one (admin) |
+| `/platform/v1/snippets`, `/platform/v1/sql/assist`, `/platform/v1/reports/{kind}` | [snippets](#sql-snippets), [the assistant](#sql-assistant), [reports](#reports) |
+| `GET /platform/v1/vault/secrets`; `POST`; `GET`, `PATCH`, `DELETE /vault/secrets/{id}`; `POST /vault/secrets/{id}/reveal` | the [vault](vault.md): secrets without their values; changes and reveals for admins, audited |
+| `GET /platform/v1/advisors?type=security\|performance` | the [advisors](advisors.md)' lints, each with SQL that fixes it |
 | `GET /realtime/v1/inspect` | connected clients, channels, recent messages (metadata only), tables sending changes |
 
 ## Safety
@@ -3374,6 +4459,7 @@ them in a terminal instead, and the installer asks during setup.
 | `access_ttl_s` | `FORKBASE_ACCESS_TTL_S` | `3600` | access token (JWT) lifetime in seconds, 60 to 604800 |
 | `session_ttl_s` | `FORKBASE_SESSION_TTL_S` | `0` | session lifetime from sign-in, in seconds; `0` or `"never"`: until sign-out (up to ten years) |
 | `inactivity_ttl_s` | `FORKBASE_INACTIVITY_TTL_S` | `0` | a session not refreshed for this long ends; `0` or `"never"`: no timeout |
+| `anonymous_sign_ins` | `FORKBASE_ANONYMOUS_SIGN_INS` | `false` | `POST /signup` with no email makes an anonymous user (supabase-js `signInAnonymously`) |
 
 ### `[auth.email]`
 
@@ -3398,6 +4484,71 @@ them in a terminal instead, and the installer asks during setup.
 
 A provider is on when it has both an id and a secret.
 
+### `[auth.<provider>]`: Apple, Azure, GitLab and the rest
+
+`apple`, `azure`, `gitlab`, `bitbucket`, `discord`, `facebook`, `twitter`, `slack`, `spotify`, `twitch`, `linkedin`,
+`notion`, `zoom`, `keycloak`, `workos`, `figma`, `kakao`.
+
+| Key | Variable | |
+|---|---|---|
+| `client_id` | `FORKBASE_<PROVIDER>_CLIENT_ID` | |
+| `client_secret` | `FORKBASE_<PROVIDER>_CLIENT_SECRET` | |
+| `url` | | the provider's own address: Azure's tenant, a self-hosted GitLab, a Keycloak realm |
+| `scopes` | | scopes asked for instead of the provider's default (space separated) |
+| `team_id`, `key_id` | | Apple: the team and the key the client secret is made from |
+| `private_key` | `FORKBASE_APPLE_PRIVATE_KEY` | Apple: the `.p8` file's text |
+| `auth_url`, `token_url`, `api_url`, `jwks_url` | | override the provider's endpoints (tests, compatible providers) |
+
+On when it has an id and a secret (Apple: or a team id, key id and private key).
+
+### `[auth.phone]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `enabled` | `FORKBASE_PHONE` | `false` | phone sign-in: texted codes, and phone + password |
+| `provider` | `FORKBASE_SMS_PROVIDER` | `log` | `twilio`, `twilio_verify`, `messagebird`, `vonage`, or `log` (the server's log: development only) |
+| `twilio_account_sid` | `FORKBASE_TWILIO_ACCOUNT_SID` | | |
+| `twilio_auth_token` | `FORKBASE_TWILIO_AUTH_TOKEN` | | |
+| `twilio_message_service_sid` | `FORKBASE_TWILIO_MESSAGE_SERVICE_SID` | | a Messaging Service SID (`MG...`) or the sending number |
+| `twilio_verify_service_sid` | `FORKBASE_TWILIO_VERIFY_SERVICE_SID` | | for `twilio_verify` |
+| `messagebird_access_key` | `FORKBASE_MESSAGEBIRD_ACCESS_KEY` | | |
+| `messagebird_originator` | `FORKBASE_MESSAGEBIRD_ORIGINATOR` | | |
+| `vonage_api_key` | `FORKBASE_VONAGE_API_KEY` | | |
+| `vonage_api_secret` | `FORKBASE_VONAGE_API_SECRET` | | |
+| `vonage_from` | `FORKBASE_VONAGE_FROM` | | |
+| `template` | | `Your code is {{ .Code }}` | the text |
+| `otp_ttl_s` | | `300` | how long a code lasts, 30 to 86400 |
+| `max_frequency_s` | | `60` | the least time between two codes to a number, up to 3600 |
+| `test_otp` | `FORKBASE_SMS_TEST_OTP` | | `number=code` pairs (commas): these numbers get that code, never texted |
+| `api_url` | | | the provider's API address, for a stand-in in tests |
+
+SSO providers are not configuration: add them in the dashboard (**Auth, SSO**) or at `/auth/v1/admin/sso/providers`.
+### `[auth.mfa]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `totp` | `FORKBASE_MFA_TOTP` | `true` | people may add an authenticator app (`/auth/v1/factors`) and verify its codes |
+| `max_factors` | | `10` | most factors one person may have, 1 to 50 |
+
+### `[auth.captcha]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `provider` | `FORKBASE_CAPTCHA_PROVIDER` | | `hcaptcha` or `turnstile`; empty: no captcha |
+| `secret` | `FORKBASE_CAPTCHA_SECRET` | | the provider's secret key; required with a provider |
+| `verify_url` | | the provider's | its verify endpoint (tests, proxies) |
+
+### `[auth.hooks.custom_access_token]`, `[auth.hooks.send_email]`, `[auth.hooks.send_sms]`, `[auth.hooks.before_user_created]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `url` | `FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_URL`, `FORKBASE_HOOK_SEND_EMAIL_URL`, `FORKBASE_HOOK_SEND_SMS_URL`, `FORKBASE_HOOK_BEFORE_USER_CREATED_URL` | | your endpoint; empty: the hook is off |
+| `secret` | `FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET`, `FORKBASE_HOOK_SEND_EMAIL_SECRET`, `FORKBASE_HOOK_SEND_SMS_SECRET`, `FORKBASE_HOOK_BEFORE_USER_CREATED_SECRET` | | `v1,whsec_<base64>`, signs each call; required with a URL |
+| `timeout_ms` | | `5000` | how long to wait for the answer, 100 to 30000 |
+
+Every setting in these sections can also be changed in the dashboard (**Authentication, Settings**); secrets are
+sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
+
 ## `[rest]`
 
 | Key | Variable | Default | |
@@ -3410,6 +4561,8 @@ A provider is on when it has both an id and a secret.
 | Key | Variable | Default | |
 |---|---|---|---|
 | `tables` | `FORKBASE_REALTIME_TABLES` (commas) | `[]` | tables whose changes are sent: `schema.table` or `table` |
+| `private_only` | `FORKBASE_REALTIME_PRIVATE_ONLY` | `false` | only private channels may be joined (the dashboard's choice, if set, wins) |
+| `presence_limit` | `FORKBASE_REALTIME_PRESENCE_LIMIT` | `1000` | most clients tracked in one channel's presence (1 to 100000) |
 
 ## `[storage]`
 
@@ -3423,6 +4576,11 @@ A provider is on when it has both an id and a secret.
 | `s3_endpoint` | `FORKBASE_S3_ENDPOINT` | | for S3-compatible services (path-style requests) |
 | `s3_access_key_id` | `FORKBASE_S3_ACCESS_KEY_ID` | `AWS_ACCESS_KEY_ID` or the machine's role | |
 | `s3_secret_access_key` | `FORKBASE_S3_SECRET_ACCESS_KEY` | `AWS_SECRET_ACCESS_KEY` | |
+| `image_transformation` | `FORKBASE_IMAGE_TRANSFORMATION` | `true` | `/storage/v1/render/image` |
+| `image_max_input_bytes` | `FORKBASE_IMAGE_MAX_INPUT_BYTES` | `26214400` (25 MiB) | the largest stored image a transformation reads |
+| `image_max_dimension` | `FORKBASE_IMAGE_MAX_DIMENSION` | `2500` | the largest width or height made (16 to 16384) |
+| `upload_expiry_s` | `FORKBASE_UPLOAD_EXPIRY_S` | `86400` | unfinished resumable and S3 multipart uploads are removed after this |
+| `s3_protocol` | `FORKBASE_S3_PROTOCOL` | `true` | the S3-compatible endpoint at `/storage/v1/s3` |
 
 ## `[agents]`
 
@@ -3466,7 +4624,20 @@ A provider is on when it has both an id and a secret.
 |---|---|---|---|
 | `actions` | `FORKBASE_GATEWAY_ACTIONS` | `auto` | Forkbase sends `slack.post`, `email.send` and `http.request` effects after a merge: `auto` (unless a webhook listens for them), `on`, `off` |
 | `allow_private_urls` | `FORKBASE_ALLOW_PRIVATE_URLS` | `false` | connections may reach private, loopback and link-local addresses (one connection can allow it alone: `allow_private`) |
+| `assistant_model` | `FORKBASE_ASSISTANT_MODEL` | | the [SQL assistant](dashboard.md#sql-assistant)'s model: `connection/model` (or a model name when one model connection exists). Unset: the only model connection, `claude-sonnet-5-5` on Anthropic |
 | `retry_waits_s` | | `[60, 300, 1800, 7200, 21600]` | seconds before each try again of an action that may go through later; one try more than the list is long |
+
+## `[backups]`
+
+[Backups](self-hosting.md#backups), in both modes. Log drains are set in the dashboard or the API, not here.
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `schedule` | `FORKBASE_BACKUP_SCHEDULE` | | cron (5 fields, UTC) for scheduled backups; unset: none |
+| `retain` | `FORKBASE_BACKUP_RETAIN` | `7` | scheduled backups kept (at least 1); manual and pre-restore ones are never deleted by it |
+| `destination` | `FORKBASE_BACKUP_DESTINATION` | `local` | `local` (`<data>/backups/`) or `s3` |
+| `s3_bucket` | `FORKBASE_BACKUP_S3_BUCKET` | `storage.s3_bucket` | the bucket, with `[storage]`'s S3 region, endpoint and credentials |
+| `s3_prefix` | `FORKBASE_BACKUP_S3_PREFIX` | `forkbase-backups/` | the folder in the bucket |
 
 ## `[observe]`
 
@@ -3490,7 +4661,7 @@ The [run ledger and OpenTelemetry export](observability.md).
 | `FORKBASE_PROJECTS` | `off` stops this server making or running other projects (default on; set off inside a project's own server) |
 | `FORKBASE_BIN` | the forkbase program projects run (default: the one running) |
 | `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
-| `FORKBASE_PG_DUMP` | the `pg_dump` the dashboard's dump download runs (postgres mode); default: the one on `PATH` |
+| `FORKBASE_PG_DUMP`, `FORKBASE_PG_RESTORE` | the `pg_dump` and `pg_restore` backups, restores and branch copies run (postgres mode); default: the newest of the server's major version or later on `PATH` or in the usual install folders |
 | `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |
 
 ## A production file
@@ -3601,6 +4772,19 @@ storage, and is reached at `<server>/p/<name>`. Against a running server (`--url
 
 A project's own keys are in `<data>/projects/<name>/api-keys.json`, and `forkbase --config <data>/projects/<name>/forkbase.toml keys`
 prints them.
+
+## `forkbase branch list|create|delete|reset|merge`
+
+Dev branches of this project (see [Branches](branches.md)): each its own database, keys and URL `<server>/b/<name>`.
+Against a running server (`--url`, `--service-key`).
+
+| | |
+|---|---|
+| `forkbase branch list` | every branch, how it started, its state and URL |
+| `forkbase branch create <name> [--from copy\|migrations]` | make one from a copy of main's data (default) or from main's migrations on an empty database, and wait until it runs |
+| `forkbase branch delete <name> [--yes]` | stop it and delete its database, folder and keys |
+| `forkbase branch reset <name> [--yes]` | make its database again from main, the way it was made; its data, users and keys are replaced |
+| `forkbase branch merge <name> [--dry-run]` | apply the branch's migrations main doesn't have to main, in order; `--dry-run` runs each and rolls it back |
 
 ## `forkbase status`
 
@@ -4382,16 +5566,30 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/callback/{provider}` | — (from the provider) |
 | POST | `/recover`, `/reset`, `/resend` | A |
 | GET, PUT | `/user` | U |
+| POST | `/factors` | U |
+| DELETE | `/factors/{id}` | U (a verified factor: from an `aal2` session) |
+| POST | `/factors/{id}/challenge`, `/factors/{id}/verify` | U |
 | POST | `/logout?scope=` | U |
 | GET | `/.well-known/jwks.json` | — |
 | GET, POST | `/admin/users` | S |
 | GET, PUT, DELETE | `/admin/users/{id}` | S |
 | GET | `/admin/users/{id}/sessions` | S |
 | POST | `/admin/users/{id}/logout` | S |
+| GET | `/admin/users/{id}/factors` | S |
+| DELETE | `/admin/users/{id}/factors/{factor}` | S |
 | POST | `/admin/invite` | S |
 | GET | `/admin/events` | S |
 | GET | `/admin/keys` | S |
 | POST | `/admin/keys/rotate`, `/admin/keys/{kid}/retire` | S |
+| POST | `/verify` (JSON `{type: "sms"\|"phone_change"\|"email", phone\|email, token}`) | A |
+| POST | `/callback/{provider}` | — (Apple's form post) |
+| POST | `/sso` | A |
+| GET | `/sso/saml/metadata` | — |
+| POST | `/sso/saml/acs` | — (from the identity provider) |
+| GET | `/sso/saml/post?state=` | — (a page that posts the request) |
+| GET | `/sso/oidc/callback` | — (from the identity provider) |
+| GET, POST | `/admin/sso/providers` | S |
+| GET, PUT, DELETE | `/admin/sso/providers/{id}` | S |
 
 ## `/rest/v1`
 
@@ -4401,6 +5599,15 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, POST, PATCH, DELETE | `/{table}` | A, U, S (as RLS allows) |
 | GET (stable functions), POST | `/rpc/{function}` | A, U, S (as grants and RLS allow) |
 
+## `/graphql/v1`
+
+| Method | Path | Key |
+|---|---|---|
+| POST | `/` (`{"query", "variables"?, "operationName"?}`, or `application/graphql`) | A, U, S (as grants and RLS allow) |
+| GET | `/?query=&variables=&operationName=` (queries only) | A, U, S |
+
+See [GraphQL](graphql.md).
+
 ## `/realtime/v1`
 
 | Method | Path | Key |
@@ -4409,6 +5616,8 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET, POST | `/tables` | S |
 | DELETE | `/tables/{schema.table}` | S |
 | GET | `/inspect` | S |
+| POST | `/api/broadcast` | A, U, S (private messages: S, or U as `realtime.messages` insert policies allow) |
+| GET, PATCH | `/settings` (`private_only`) | S |
 
 ## `/storage/v1`
 
@@ -4428,6 +5637,15 @@ Send the API key as `apikey: <key>`; send tokens (and the service key, outside `
 | GET | `/object/sign/{bucket}/{path}?token=` | — (a signed URL) |
 | POST | `/object/upload/sign/{bucket}/{path}` | A, U, S |
 | PUT | `/object/upload/sign/{bucket}/{path}?token=` | — (a signed upload URL) |
+| POST, OPTIONS | `/upload/resumable` | A, U, S (TUS 1.0) |
+| HEAD, PATCH, DELETE | `/upload/resumable/{id}` | the same caller that started it |
+| POST | `/upload/resumable/sign`, then HEAD, PATCH, DELETE `/upload/resumable/sign/{id}` | — (`x-signature`: a signed upload URL's token) |
+| GET | `/render/image/public/{bucket}/{path}` | — (public buckets) |
+| GET | `/render/image/authenticated/{bucket}/{path}` | A, U, S |
+| GET | `/render/image/sign/{bucket}/{path}?token=` | — (a signed URL with `transform`) |
+| GET, POST | `/s3-credentials` | S (dashboard: admins) |
+| DELETE | `/s3-credentials/{id}` | S (dashboard: admins) |
+| any | `/s3`, `/s3/{bucket}`, `/s3/{bucket}/{key}` | AWS Signature V4: an S3 access key, or the anon key with a session token |
 
 ## `/vectors/v1`
 
@@ -4554,14 +5772,32 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | GET | `/project`, `/tables`, `/logs`, `/stats?range=1h\|24h\|7d`, `/me` | S, T |
 | POST | `/sql` | S, T admin |
 | GET | `/database?schema=`, `/connection`, `/backups` | S, T |
-| POST | `/backups`, `/backups/checkpoints`, `/backups/restore` (chronos mode) | S, T admin |
-| GET | `/backups/dump` (postgres mode) | S, T admin |
+| POST | `/backups` (both modes), `/backups/checkpoints` (chronos), `/backups/restore` (`{backup, confirm}` postgres; `{checkpoint \| at, confirm}` chronos) | S, T admin |
+| DELETE | `/backups/{name}` | S, T admin |
+| GET | `/backups/{name}/download`, `/backups/dump` (postgres mode) | S, T admin |
+| GET, POST | `/log-drains` ([observability](observability.md#log-drains)) | S, T (POST admin) |
+| PATCH, DELETE | `/log-drains/{id}` | S, T admin |
+| POST | `/log-drains/{id}/test` | S, T admin |
+| GET, POST | `/branches` ([branches](branches.md)) | S, T (POST admin) |
+| GET, DELETE | `/branches/{name}` | S, T (DELETE admin) |
+| POST | `/branches/{name}/reset` (`{confirm: true}`), `/branches/{name}/merge` (`{dry_run}`) | S, T admin |
+| GET | `/branches/{name}/keys` | S, T admin |
+| any | `/b/{name}/...`: the branch's own API (its keys; this server's service key or a member is passed as the branch's) | the branch's |
 | GET, POST | `/members` | S, T admin |
 | PATCH, DELETE | `/members/{id}` | S, T admin |
 | POST | `/members/{id}/key` | S, T admin |
 | GET | `/audit?limit=&before=&actor=` | S, T |
 | GET | `/migrations`, `/types?lang=typescript&schemas=` ([migrations](migrations.md)) | S, T |
 | POST | `/migrations` | S, T admin |
+| GET, POST | `/snippets?folder=&q=` ([snippets](dashboard.md#sql-snippets)) | S, T admin |
+| GET, PATCH, DELETE | `/snippets/{id}` (owner changes and deletes) | S, T admin |
+| GET, POST | `/sql/assist` ([assistant](dashboard.md#sql-assistant); SSE with `"stream": true`) | S, T admin |
+| GET | `/reports/{kind}?range=1h\|24h\|7d`: `api`, `auth`, `storage`, `realtime`, `database`, `jobs`, `agents` ([reports](dashboard.md#reports)) | S, T |
+| GET | `/vault/secrets`, `/vault/secrets/{id}` ([vault](vault.md); never a value) | S, T |
+| POST | `/vault/secrets` | S, T admin |
+| PATCH, DELETE | `/vault/secrets/{id}` | S, T admin |
+| POST | `/vault/secrets/{id}/reveal` (audited) | S, T admin |
+| GET | `/advisors?type=security\|performance`, `/advisors/security`, `/advisors/performance` ([advisors](advisors.md)) | S, T |
 
 T is a [team member's key](dashboard.md#team) (`fbtm_`): viewers read, operators also decide runs and jobs, admins do
 everything S does.
@@ -4571,8 +5807,9 @@ everything S does.
 | Where | Shape |
 |---|---|
 | `/rest/v1` | `{"code", "message", "details", "hint"}` (PostgREST's; Postgres SQLSTATE or `PGRST...`) |
+| `/graphql/v1` | `{"data": null, "errors": [{"message", "locations"?}]}` with status 200 (GraphQL's); 401 without a valid key |
 | `/auth/v1` | `{"error", "message"}` |
-| `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's) |
+| `/storage/v1` | `{"statusCode", "error", "message"}` (Supabase Storage's); `/storage/v1/s3`: S3's `<Error><Code>` XML |
 | `/agents/v1`, `/jobs/v1`, `/functions/v1`, `/platform/v1` | `{"code", "message", ...}`; a conflict adds `conflicts` |
 | `/mcp` | JSON-RPC errors; a tool's failure is a result with `isError: true` |
 
@@ -4677,14 +5914,33 @@ are signed with.
 
 ## Backups
 
-- **postgres mode**: back up your Postgres as you do now (it holds your data and Forkbase's state), plus the data
-  folder.
-- **chronos mode**: the dashboard's **Database, Backups** (or `POST /platform/v1/backups`) copies the engine's folder
-  into `<data>/backups/<time>` while it serves; copy that off the server. main also keeps its history: restore it to
-  a checkpoint or a time from the same page, which also deletes a backup (`DELETE /platform/v1/backups/<name>`). To start from a backup, stop Forkbase, put the backup in place of
-  `<data>/chronos/db`, and start it.
-- **a dump**: in postgres mode, **Database, Backups** downloads a `pg_dump` (custom format, for `pg_restore`); it needs
-  the Postgres client tools on the server (`FORKBASE_PG_DUMP` names the binary).
+The dashboard's **Database, Backups** (or `/platform/v1/backups`) makes, lists, downloads and deletes backups in both
+modes, by hand or on a schedule:
+
+```toml
+[backups]
+schedule = "0 3 * * *"      # cron, UTC; unset: no scheduled backups
+retain = 7                  # scheduled backups kept; older ones are deleted (manual ones never)
+destination = "local"       # or "s3": the bucket below, with storage's S3 credentials and endpoint
+s3_bucket = "my-backups"    # default: storage.s3_bucket
+s3_prefix = "forkbase-backups/"
+```
+
+- **postgres mode**: a backup is `pg_dump --format=custom --no-owner` of the whole database (your tables and
+  Forkbase's), a `<data>/backups/<time>-<kind>.dump` file (or the same name in the bucket). It needs the Postgres
+  client tools of the server's major version or newer: Forkbase looks on `PATH`, in the usual install folders
+  (`/usr/lib/postgresql/*/bin`, Homebrew, Postgres.app), or `FORKBASE_PG_DUMP` / `FORKBASE_PG_RESTORE`; without them
+  the page and the API say what to install. **Restore** (`POST /platform/v1/backups/restore {"backup": "<name>",
+  "confirm": true}`) first makes a `pre-restore` backup of the database as it is, then runs `pg_restore --clean
+  --if-exists --single-transaction` into the same database: all of it goes back, or nothing does. Apps may see errors
+  while it runs. Point-in-time recovery stays your Postgres host's job (WAL archiving, your provider's PITR).
+- **chronos mode**: a backup copies the engine's folder while it serves into `<data>/backups/<time>-<kind>` (on S3, and
+  when downloaded, a `.tar.gz` of it). main also keeps its history: restore it to a checkpoint or a time from the same
+  page. To start from a backup folder, stop Forkbase, put it in place of `<data>/chronos/db` (extract the `.tar.gz`
+  there), and start it.
+- A backup's name says its kind: `manual`, `scheduled` or `pre-restore`. One backup or restore runs at a time.
+- Copy the data folder off the server too: `secrets.json` holds the key the signing keys are sealed with.
+- `GET /platform/v1/backups/dump` still streams a `pg_dump` straight to you, without keeping it.
 - **storage**: the local folder or your S3 bucket.
 
 ## Upgrades
@@ -4701,6 +5957,87 @@ Read the release's notes first: [releases](https://github.com/2090-labs/forkbase
 - Each agent run's steps: `GET /agents/v1/runs/{id}/ledger`, and as OpenTelemetry traces with
   `FORKBASE_OTLP_ENDPOINT`. See [Observability](observability.md).
 - Logs on stderr; `FORKBASE_LOG=debug` for more.
+
+
+---
+<!-- docs/branches.md -->
+
+# Branches
+
+A branch is a copy of your project to try a change on: a migration, a feature, a data fix. It has its own database,
+its own API keys and its own URL, `<server>/b/<name>`. When the change works, merge the branch's migrations into main.
+Data never moves between them.
+
+```sh
+forkbase branch create dev                  # a copy of main's data
+forkbase migration push --url http://127.0.0.1:8000/b/dev --service-key "$DEV_SERVICE_KEY"
+forkbase branch merge dev --dry-run         # what would run on main
+forkbase branch merge dev
+forkbase branch delete dev --yes
+```
+
+Or on the dashboard: the branch switcher in the top bar, and **Settings, Branches**.
+
+## How a branch starts
+
+| `from` | The branch's database |
+|---|---|
+| `copy` (default) | main's data as it is now: tables, rows, users, buckets, functions, policies |
+| `migrations` | an empty database, then main's app migrations applied in order |
+
+- **postgres mode**: the copy is `pg_dump` of main restored into a new database `fb_br_<name>` on the same Postgres
+  server, so the Postgres client tools are needed (see [Backups](self-hosting.md#backups)); `migrations` needs only
+  the database. The user in `database.url` must be allowed to create databases.
+- **chronos mode**: the copy is the engine's backup of main, opened by an engine of the branch's own.
+- Main's migrations are the ones in `forkbase.app_migrations`. Those pushed before 0.7 kept no SQL, so a
+  `migrations` branch skips them and says so.
+
+A copy is made safe before the branch first serves: main's signing keys, sessions, refresh tokens and MCP tokens are
+removed (the branch signs its own keys, so main's tokens are refused there and the branch's are refused on main), log
+drains and agents' webhooks are removed, job schedules are paused, and the branch gets an instance id of its own.
+Connections sealed with main's secret can't be opened on the branch: add the ones you need there again.
+
+A branch keeps its stored files in its own data folder: a copy has main's buckets and file records, not the files.
+
+## Keys and access
+
+Each branch writes its keys to `<data>/branches/<name>/api-keys.json`; admins read them at
+`GET /platform/v1/branches/<name>/keys` or in the branch's **API keys** menu. Apps use the branch URL and its anon
+key exactly as they use main's.
+
+Through `/b/<name>/...`, this server's service key and a dashboard member's key are passed on as the branch's service
+key, after the member's role is checked against the path. Any other key goes through as it is, for the branch to
+check. Realtime (WebSockets) isn't passed through: connect to the branch's own port.
+
+## Merge
+
+`POST /platform/v1/branches/<name>/merge` (`forkbase branch merge`) reads the branch's migrations and applies, in
+version order, each one main doesn't have, through main's own migrations API: each in a transaction, recorded on main.
+
+- A version on both with the same SQL is skipped (`already_on_main`).
+- A version on both with other SQL stops the merge with a `409`: nothing after it runs.
+- `{"dry_run": true}` runs each on main and rolls it back.
+- `main_only` lists main's migrations the branch doesn't have: reset the branch to take them.
+
+## Reset and delete
+
+`POST /platform/v1/branches/<name>/reset {"confirm": true}` stops the branch, makes its database again the way it
+was first made (a new copy, or main's migrations), and starts it. Its data and users are replaced, and its API keys
+change. `DELETE /platform/v1/branches/<name>` stops it and deletes its database, folder and keys.
+
+## API
+
+| Method | Path | |
+|---|---|---|
+| GET | `/platform/v1/branches` | main and every branch: `name`, `from`, `status`, `url`, `created_at` |
+| POST | `/platform/v1/branches` | `{"name": "dev", "from": "copy"}` (`branch_name` works too) |
+| GET | `/platform/v1/branches/<name>` | one branch |
+| DELETE | `/platform/v1/branches/<name>` | |
+| POST | `/platform/v1/branches/<name>/reset` | `{"confirm": true}` |
+| POST | `/platform/v1/branches/<name>/merge` | `{"dry_run": false}` |
+| GET | `/platform/v1/branches/<name>/keys` | admins: `url`, `anon`, `service_role` |
+
+Branches are made on the main server only, not inside a project or another branch. At most 50.
 
 
 ---

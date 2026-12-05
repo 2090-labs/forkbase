@@ -1,0 +1,17 @@
+/* Advisors: each lint a row that opens to its detail and the SQL that fixes it. */
+.adv-list{list-style:none;margin:0;padding:0}
+.adv-list li+li{border-top:1px solid var(--border)}
+.adv-list summary{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-3) var(--space-5);cursor:pointer;list-style:none}
+.adv-list summary::-webkit-details-marker{display:none}
+.adv-list summary:hover{background:var(--bg-hover)}
+.adv-list summary .sp{flex:1}
+.adv-t{display:flex;flex-direction:column;gap:2px;min-width:0}
+.adv-t .mono{font-size:var(--text-2xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.adv-type{font-size:var(--text-2xs)}
+.adv-body{display:flex;flex-direction:column;gap:var(--space-2);padding:0 var(--space-5) var(--space-4)}
+.adv-body p{margin:0}
+.adv-sql{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2)}
+.adv-sql pre{width:100%;margin:0}
+.adv-name{font-size:var(--text-2xs)}
+.adv-skip{display:block}
+.adv-loading{height:120px}

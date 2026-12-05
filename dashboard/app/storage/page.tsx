@@ -9,7 +9,7 @@ import { Btn, Callout, Check, Cli, Empty, Failed, Icon, LoadingRows, Num, Pill, 
 import { BarList, Card, ConsoleHead, Fact, Kpi, Kpis, SegBar } from "@/components/console";
 import { int, useAggregates } from "@/components/platform-a";
 import { enc, FileSheet, isImage, linkTo, publicUrl, signMany, Thumb, Upload, uploadWithProgress, UploadTray } from "@/components/storage-rt-files";
-import { api, Bucket, call, StorageItem } from "@/lib/api";
+import { api, apiBase, Bucket, call, StorageItem } from "@/lib/api";
 import { useApi, useKey, useQuery, useStored } from "@/lib/hooks";
 import { ago, bytes, num, when } from "@/lib/format";
 
@@ -229,6 +229,7 @@ function Buckets({ list, loading, loaded, error, use, totals, open, make, refres
               <div className="ov-skel" style={{ height: 100 }} />
             )}
           </Card>
+          <S3Keys />
           {use && (
             <Card title="Files by bucket" flush>
               {list.length ? (
@@ -721,5 +722,110 @@ function BucketSettings({ open, bucket, onClose, onDone }: { open: boolean; buck
         <button type="submit" hidden />
       </form>
     </Sheet>
+  );
+}
+
+type S3Key = { id: string; access_key: string; description: string; created_at: string; created_by: string | null };
+
+/** S3 access keys (admins): requests signed with one act with the service role, so they bypass policies. */
+function S3Keys() {
+  const { admin } = useCan();
+  const keys = useApi<{ data: S3Key[] }>(admin ? "/storage/v1/s3-credentials" : null);
+  const [making, setMaking] = useState(false);
+  const [desc, setDesc] = useState("");
+  const [made, setMade] = useState<(S3Key & { secret_key: string }) | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const toast = useToast();
+  const confirm = useConfirm();
+  if (!admin) return null;
+  const endpoint = `${apiBase()}/storage/v1/s3`;
+  const list = keys.data?.data ?? [];
+  const copy = (text: string, what: string) => {
+    void navigator.clipboard?.writeText(text);
+    toast.ok(`Copied ${what}`);
+  };
+  const make = async () => {
+    setErr(null);
+    try {
+      const k = await api<S3Key & { secret_key: string }>("/storage/v1/s3-credentials", { method: "POST", body: { description: desc.trim() } });
+      setMade(k);
+      setDesc("");
+      void keys.reload();
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+  const revoke = async (k: S3Key) => {
+    if (!(await confirm({ title: `Revoke ${k.access_key.slice(0, 8)}…?`, body: `Requests signed with “${k.description}” stop working now.`, ok: "Revoke", danger: true }))) return;
+    try {
+      await api(`/storage/v1/s3-credentials/${k.id}`, { method: "DELETE" });
+      toast.ok("Key revoked");
+      void keys.reload();
+    } catch (e: any) {
+      toast.bad(e.message);
+    }
+  };
+  const close = () => {
+    setMaking(false);
+    setMade(null);
+    setErr(null);
+  };
+  return (
+    <Card title="S3 access keys" count={keys.data ? num(list.length) : undefined} actions={<Btn small icon="plus" onClick={() => setMaking(true)}>New key</Btn>}>
+      <Failed error={keys.error} what="S3 access keys" />
+      <div className="sub mono ellipsis" title={endpoint}>{endpoint}</div>
+      {keys.data && !list.length && <p className="pa-empty">No keys. A key signs S3 requests with the service role.</p>}
+      {list.map((k) => (
+        <div key={k.id} className="sr-bar" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="t ellipsis">{k.description}</div>
+            <div className="sub mono">{k.access_key.slice(0, 12)}… · {ago(k.created_at)}{k.created_by ? ` · ${k.created_by}` : ""}</div>
+          </div>
+          <Btn kind="ghost" iconOnly small icon="copy" aria-label="Copy the access key id" onClick={() => copy(k.access_key, "the access key id")} />
+          <Btn kind="ghost" iconOnly small icon="trash" aria-label={`Revoke ${k.description}`} onClick={() => void revoke(k)} />
+        </div>
+      ))}
+      <Sheet
+        open={making}
+        onClose={close}
+        title={made ? "Key made" : "New S3 access key"}
+        foot={
+          made ? (
+            <><span className="sp" /><Btn kind="primary" onClick={close}>Done</Btn></>
+          ) : (
+            <><span className="sp" /><Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!desc.trim()} onClick={make}>Make key</Btn></>
+          )
+        }
+      >
+        {err && <Callout tone="bad" title="Couldn't make the key">{err}</Callout>}
+        {made ? (
+          <div className="form">
+            <Callout tone="warn" title="Copy the secret now">It is shown once. Requests signed with this key bypass row level security.</Callout>
+            <label className="fl">
+              <span>Endpoint</span>
+              <input className="in mono" readOnly value={endpoint} onFocus={(e) => e.target.select()} />
+            </label>
+            <label className="fl">
+              <span>Access key id</span>
+              <input className="in mono" readOnly value={made.access_key} onFocus={(e) => e.target.select()} />
+            </label>
+            <label className="fl">
+              <span>Secret access key</span>
+              <input className="in mono" readOnly value={made.secret_key} onFocus={(e) => e.target.select()} />
+            </label>
+            <Btn icon="copy" onClick={() => copy(made.secret_key, "the secret")}>Copy the secret</Btn>
+            <small>Use any region, and path-style requests (forcePathStyle: true).</small>
+          </div>
+        ) : (
+          <form className="form" onSubmit={(e) => { e.preventDefault(); void make(); }}>
+            <label className="fl">
+              <span>What it&apos;s for</span>
+              <input className="in" value={desc} maxLength={200} onChange={(e) => setDesc(e.target.value)} placeholder="nightly backups" required data-autofocus />
+            </label>
+            <button type="submit" hidden />
+          </form>
+        )}
+      </Sheet>
+    </Card>
   );
 }

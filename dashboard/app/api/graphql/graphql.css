@@ -1,0 +1,32 @@
+/* GraphQL page: query, answer and schema side by side; stacked on narrow screens */
+.gq{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(240px,.8fr);gap:var(--space-4);height:calc(100vh - 220px);min-height:520px}
+.gq-pane{display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0}
+.gq-code{flex:none;height:150px;border-bottom:0}
+.gq-code.gq-grow{flex:1;height:auto;min-height:200px;border-bottom:1px solid var(--border)}
+.gq-sub{border-top:0}
+.gq kbd{font:500 var(--text-2xs) var(--font-mono);opacity:.75;margin-left:var(--space-1)}
+.gq-ex{padding:var(--space-3) var(--space-4) var(--space-6);font-size:var(--text-sm)}
+.gq-ex-msg{padding:var(--space-6);color:var(--fg-lighter);font-size:var(--text-sm)}
+.gq-ex-msg.bad{color:var(--destructive)}
+.gq-ex-sec{margin:var(--space-4) 0 var(--space-2);font-size:var(--text-xs);color:var(--fg-lighter)}
+.gq-ex-top{margin-bottom:var(--space-2)}
+.gq-ex-title{display:flex;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);font:500 var(--text-base) var(--font-mono)}
+.gq-find{margin-bottom:var(--space-2)}
+.gq-list,.gq-fields,.gq-args{list-style:none;margin:0;padding:0}
+.gq-list li{padding:3px 0}
+.gq-f{padding:var(--space-2) 0;border-bottom:1px solid var(--border)}
+.gq-f:last-child{border-bottom:0}
+.gq-f-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1);font-family:var(--font-mono);font-size:var(--text-xs)}
+.gq-name{color:var(--fg);font:500 var(--text-xs) var(--font-mono)}
+button.gq-name:hover{color:var(--brand)}
+.gq-colon{color:var(--fg-muted)}
+.gq-type{font:400 var(--text-xs) var(--font-mono);color:var(--brand)}
+button.gq-type:hover{text-decoration:underline}
+.gq-type.gq-scalar{color:var(--fg-light)}
+.gq-arg{font:400 var(--text-xs) var(--font-mono);color:var(--fg-lighter)}
+.gq-args{margin:var(--space-1) 0 0 var(--space-4)}
+.gq-args li{display:flex;flex-wrap:wrap;gap:var(--space-1);padding:1px 0}
+.gq-desc{margin:var(--space-1) 0 0;color:var(--fg-lighter);font-size:var(--text-xs);line-height:1.5}
+.gq .muted{color:var(--fg-muted);font-size:var(--text-xs)}
+@media (max-width:1100px){.gq{grid-template-columns:minmax(0,1fr) minmax(0,1fr);height:auto}.gq-ex-pane{grid-column:1/-1;max-height:480px}.gq-pane{min-height:420px}}
+@media (max-width:720px){.gq{grid-template-columns:minmax(0,1fr)}}

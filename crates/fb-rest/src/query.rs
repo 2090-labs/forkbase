@@ -1,18 +1,46 @@
 //! The query string, read the way PostgREST reads it (so supabase-js and plain curl work):
 //!
-//! - `select=id,title,writer:author,tags(name)`: columns, `alias:column`, `*`, and one level of embedded tables
-//!   (`rel(...)`, `alias:rel(...)`, `rel!fk_column(...)` when two keys join the same tables);
+//! - `select=id,title,writer:author,tags(name)`: columns, `alias:column`, `*`, and embedded tables to any depth
+//!   (`rel(...)`, `alias:rel(...)`, `author(name,org(name,country(name)))`), through a many-to-many junction table,
+//!   told apart with `rel!fk_name(...)` or `rel!column(...)` (or the junction's name), joined with `rel!inner(...)`
+//!   (only parents that have a match) or `rel!left(...)`, and spread into the parent with `...rel(cols)`;
 //! - `column=op.value` filters, `not.` before the operator to negate: `eq neq gt gte lt lte like ilike` (`*` is
 //!   the wildcard), `is` (`null`, `true`, `false`, `unknown`), `in.(a,b,"c,d")`, `cs` and `cd` (contains, contained);
 //! - `or=(a.eq.1,b.gt.2)` and `and=(...)`, which nest: `or=(a.eq.1,and(b.gt.2,c.is.null))`;
-//! - `order=col.desc.nullslast,col2`, `limit`, `offset`, `on_conflict=cols`, `columns=cols`.
+//! - `order=col.desc.nullslast,col2,author(name).desc`, `limit`, `offset`, `on_conflict=cols`, `columns=cols`;
+//! - the same for an embedded table, named by its path: `author.name=eq.x`, `author.org.country=eq.NL`,
+//!   `author.or=(...)`, `author.order=name.desc`, `author.limit=2`, `author.offset=2`; and `author=is.null` /
+//!   `author=not.is.null` for parents without / with one.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Star,
     Col { name: String, alias: Option<String> },
-    Embed { rel: String, hint: Option<String>, alias: Option<String>, items: Vec<Item> },
+    Embed {
+        rel: String,
+        /// The foreign key (its name or column), or the junction table, that picks one relationship of several.
+        hint: Option<String>,
+        alias: Option<String>,
+        items: Vec<Item>,
+        /// `!inner`: only parents with a matching row.
+        inner: bool,
+        /// `...rel(cols)`: its columns go into the parent's object.
+        spread: bool,
+    },
 }
+
+impl Item {
+    /// The name an embed is reached by in the query string: its alias, else its table.
+    pub fn embed_name(&self) -> Option<&str> {
+        match self {
+            Item::Embed { rel, alias, .. } => Some(alias.as_deref().unwrap_or(rel)),
+            _ => None,
+        }
+    }
+}
+
+/// The deepest embeds go: deep enough for any schema, shallow enough that a query can't be made huge.
+pub const MAX_DEPTH: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Op {
@@ -46,15 +74,28 @@ pub enum Cond {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Order {
+    /// The to-one embeds the column is in (`author(name)`: `["author"]`); empty for the table's own column.
+    pub path: Vec<String>,
     pub col: String,
     pub desc: bool,
     /// Some(true): nulls first; Some(false): nulls last; None: the database's default.
     pub nulls_first: Option<bool>,
 }
 
+/// Filters, order and paging of an embedded table's rows (`author.name=eq.x`, `author.order=...`, `author.limit=2`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Sub {
+    pub filters: Vec<Cond>,
+    pub order: Vec<Order>,
+    pub limit: Option<u64>,
+    pub offset: Option<u64>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Query {
     pub select: Vec<Item>,
+    /// By embed path (`author`, `author.org`).
+    pub embeds: std::collections::BTreeMap<String, Sub>,
     /// Every filter, joined by `and`.
     pub filters: Vec<Cond>,
     pub order: Vec<Order>,
@@ -120,24 +161,42 @@ pub fn parse_select(s: &str, depth: u8) -> R<Vec<Item>> {
         if part.is_empty() {
             continue;
         }
+        let (spread, part) = match part.strip_prefix("...") {
+            Some(r) => (true, r.trim().to_string()),
+            None => (false, part),
+        };
         let (alias, rest) = match part.split_once(':') {
-            Some((a, r)) if !a.contains('(') => (Some(name(a)?), r.trim()),
+            Some((a, r)) if !a.contains('(') && !r.starts_with(':') => (Some(name(a)?), r.trim()),
             _ => (None, part.as_str()),
         };
+        // `...a:x(y)` and `a:...x(y)` alike: PostgREST refuses an alias on a spread
+        if (spread || rest.starts_with("...")) && alias.is_some() {
+            return Err(format!("{part:?}: a spread embed takes no alias (its columns take the parent's names)"));
+        }
         if let Some(open) = rest.find('(') {
             if !rest.ends_with(')') {
                 return Err(format!("{part:?}: an embedded table is rel(columns)"));
             }
-            if depth > 0 {
-                return Err(format!("{part:?}: tables embed one level deep"));
+            if depth + 1 >= MAX_DEPTH {
+                return Err(format!("{part:?}: tables embed at most {} levels deep", MAX_DEPTH - 1));
             }
             let head = &rest[..open];
-            let (rel, hint) = match head.split_once('!') {
-                Some((r, h)) => (name(r)?, Some(name(h)?)),
-                None => (name(head)?, None),
-            };
-            let inner = parse_select(&rest[open + 1..rest.len() - 1], depth + 1)?;
-            items.push(Item::Embed { rel, hint, alias, items: if inner.is_empty() { vec![Item::Star] } else { inner } });
+            let mut bits = head.split('!');
+            let rel = name(bits.next().unwrap_or(""))?;
+            let (mut hint, mut inner) = (None, false);
+            for b in bits {
+                match b.trim() {
+                    "inner" => inner = true,
+                    "left" => inner = false,
+                    h if hint.is_none() => hint = Some(name(h)?),
+                    h => return Err(format!("{part:?}: one hint per embed ({h:?} is a second)")),
+                }
+            }
+            let inner_items = parse_select(&rest[open + 1..rest.len() - 1], depth + 1)?;
+            let items_in = if inner_items.is_empty() { vec![Item::Star] } else { inner_items };
+            items.push(Item::Embed { rel, hint, alias, items: items_in, inner, spread });
+        } else if spread {
+            return Err(format!("...{part}: only an embedded table spreads, as ...rel(columns)"));
         } else if rest == "*" {
             if alias.is_some() {
                 return Err("* takes no alias".into());
@@ -232,10 +291,23 @@ fn order(s: &str) -> R<Vec<Order>> {
         if part.is_empty() {
             continue;
         }
-        let mut bits = part.split('.');
-        let col = name(bits.next().unwrap_or(""))?;
-        let mut o = Order { col, desc: false, nulls_first: None };
-        for b in bits {
+        // `author(org(name)).desc`: the column inside to-one embeds, then the direction
+        let (target, dirs) = match part.rfind(')') {
+            Some(i) => (&part[..=i], &part[i + 1..]),
+            None => match part.find('.') {
+                Some(i) => (&part[..i], &part[i..]),
+                None => (part.as_str(), ""),
+            },
+        };
+        let mut path = vec![];
+        let mut col = target;
+        while let Some(open) = col.find('(') {
+            let close = col.strip_suffix(')').ok_or_else(|| format!("order {part:?}: write rel(column).desc"))?;
+            path.push(name(&col[..open])?);
+            col = &close[open + 1..];
+        }
+        let mut o = Order { path, col: name(col)?, desc: false, nulls_first: None };
+        for b in dirs.split('.').filter(|b| !b.is_empty()) {
             match b {
                 "asc" => o.desc = false,
                 "desc" => o.desc = true,
@@ -276,7 +348,25 @@ impl Query {
                 "not.or" => q.filters.push(Cond::Not(Box::new(Cond::Or(logic(group(&v)?)?)))),
                 "not.and" => q.filters.push(Cond::Not(Box::new(Cond::And(logic(group(&v)?)?)))),
                 k if k.contains('.') => {
-                    return Err(format!("{k}: filters on embedded tables are not supported yet"));
+                    // `author.not.or`, `author.order`, ..., or a filter on an embedded column: `author.org.name`
+                    let (path, what) = match k.strip_suffix(".not.or").or(k.strip_suffix(".not.and")) {
+                        Some(p) => (p, &k[p.len() + 1..]),
+                        None => k.rsplit_once('.').unwrap_or(("", k)),
+                    };
+                    if path.split('.').any(|p| name(p).is_err()) {
+                        return Err(format!("{k}: write path.column, e.g. author.name=eq.x"));
+                    }
+                    let sub = q.embeds.entry(path.to_string()).or_default();
+                    match what {
+                        "order" => sub.order = order(&v)?,
+                        "limit" => sub.limit = Some(number(k, &v)?),
+                        "offset" => sub.offset = Some(number(k, &v)?),
+                        "or" => sub.filters.push(Cond::Or(logic(group(&v)?)?)),
+                        "and" => sub.filters.push(Cond::And(logic(group(&v)?)?)),
+                        "not.or" => sub.filters.push(Cond::Not(Box::new(Cond::Or(logic(group(&v)?)?)))),
+                        "not.and" => sub.filters.push(Cond::Not(Box::new(Cond::And(logic(group(&v)?)?)))),
+                        col => sub.filters.push(leaf(col, &v)?),
+                    }
                 }
                 k => q.filters.push(leaf(k, &v)?),
             }
@@ -300,6 +390,10 @@ mod tests {
         Item::Col { name: n.into(), alias: None }
     }
 
+    fn embed(rel: &str, hint: Option<&str>, alias: Option<&str>, items: Vec<Item>) -> Item {
+        Item::Embed { rel: rel.into(), hint: hint.map(Into::into), alias: alias.map(Into::into), items, inner: false, spread: false }
+    }
+
     #[test]
     fn select_lists() {
         assert_eq!(
@@ -307,13 +401,50 @@ mod tests {
             vec![
                 col("id"),
                 Item::Col { name: "title".into(), alias: Some("w".into()) },
-                Item::Embed { rel: "tags".into(), hint: None, alias: None, items: vec![col("name")] },
-                Item::Embed { rel: "users".into(), hint: Some("writer".into()), alias: Some("author".into()), items: vec![Item::Star] },
+                embed("tags", None, None, vec![col("name")]),
+                embed("users", Some("writer"), Some("author"), vec![Item::Star]),
             ]
         );
-        assert!(parse_select("a(b(c))", 0).is_err(), "one level");
         assert!(parse_select("a(b", 0).is_err());
         assert!(parse_select("data->x", 0).is_err());
+        assert!(parse_select("...x", 0).is_err(), "only an embed spreads");
+        assert!(parse_select("a:...x(y)", 0).is_err());
+        assert!(parse_select("a!b!c(x)", 0).is_err(), "one hint");
+        assert!(parse_select("a(b(c(d(e(f(g(h(i)))))))", 0).is_err(), "too deep");
+    }
+
+    #[test]
+    fn embeds_nest_join_and_spread() {
+        let items = parse_select("id,author!inner(name,org(name,country(name))),...editor!editor_id(name),tags!left(*)", 0).unwrap();
+        assert_eq!(items.len(), 4);
+        let Item::Embed { rel, inner, items: a, .. } = &items[1] else { panic!() };
+        assert_eq!((rel.as_str(), *inner), ("author", true));
+        let Item::Embed { items: org, .. } = &a[1] else { panic!() };
+        assert_eq!(org[1], embed("country", None, None, vec![col("name")]));
+        let Item::Embed { spread, hint, .. } = &items[2] else { panic!() };
+        assert!(*spread && hint.as_deref() == Some("editor_id"));
+        assert_eq!(items[3].embed_name(), Some("tags"));
+    }
+
+    #[test]
+    fn embedded_filters_order_and_paging() {
+        let q = Query::parse(Some(
+            "select=id,author(name,org(name))&author.name=eq.x&author.org.country=eq.NL&author.or=(a.eq.1,b.eq.2)\
+             &author.order=name.desc&author.limit=2&author.offset=1&order=author(name).desc.nullslast,id&author.not.and=(a.eq.1)",
+        ))
+        .unwrap();
+        let a = &q.embeds["author"];
+        assert_eq!(a.filters[0], Cond::Leaf { col: "name".into(), op: Op::Eq, val: Val::One("x".into()) });
+        assert!(matches!(a.filters[1], Cond::Or(_)));
+        assert!(matches!(&a.filters[2], Cond::Not(c) if matches!(**c, Cond::And(_))));
+        assert_eq!((a.limit, a.offset), (Some(2), Some(1)));
+        assert_eq!(a.order[0], Order { path: vec![], col: "name".into(), desc: true, nulls_first: None });
+        assert_eq!(q.embeds["author.org"].filters.len(), 1);
+        assert_eq!(q.order[0], Order { path: vec!["author".into()], col: "name".into(), desc: true, nulls_first: Some(false) });
+        assert_eq!(q.order[1].col, "id");
+        let q = Query::parse(Some("order=a(b(c)).asc")).unwrap();
+        assert_eq!(q.order[0].path, vec!["a".to_string(), "b".to_string()]);
+        assert!(Query::parse(Some("order=a(b.desc")).is_err());
     }
 
     #[test]
@@ -332,14 +463,14 @@ mod tests {
         assert_eq!(q.select, vec![Item::Star]);
         assert!(Query::parse(Some("id=equals.5")).is_err());
         assert!(Query::parse(Some("id=5")).is_err());
-        assert!(Query::parse(Some("tags.name=eq.x")).is_err());
+        assert!(Query::parse(Some("tags.name=eq.x")).unwrap().embeds.contains_key("tags"));
     }
 
     #[test]
     fn order_limit_offset() {
         let q = Query::parse(Some("order=created.desc.nullslast,id&limit=10&offset=20&on_conflict=email")).unwrap();
-        assert_eq!(q.order[0], Order { col: "created".into(), desc: true, nulls_first: Some(false) });
-        assert_eq!(q.order[1], Order { col: "id".into(), desc: false, nulls_first: None });
+        assert_eq!(q.order[0], Order { path: vec![], col: "created".into(), desc: true, nulls_first: Some(false) });
+        assert_eq!(q.order[1], Order { path: vec![], col: "id".into(), desc: false, nulls_first: None });
         assert_eq!((q.limit, q.offset), (Some(10), Some(20)));
         assert_eq!(q.on_conflict, Some(vec!["email".to_string()]));
         assert!(Query::parse(Some("limit=-1")).is_err());
