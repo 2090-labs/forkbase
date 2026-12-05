@@ -19,6 +19,7 @@
 
 pub mod actions;
 mod declared;
+pub mod guardrails;
 mod ledger;
 mod notify;
 mod policies;
@@ -175,6 +176,8 @@ struct Inner {
     /// Effects queued before this time (Unix ms, kept in `gateway.settings`) are never performed: an upgrade doesn't
     /// send what a webhook consumer may already have handled.
     actions_since: std::sync::atomic::AtomicI64,
+    /// Tool calls each open run made on this server, for `max_tool_calls`.
+    tool_calls: std::sync::Mutex<std::collections::HashMap<String, i64>>,
 }
 
 /// What `Agents::new` needs beside the database and auth.
@@ -232,10 +235,18 @@ impl Agents {
                 observe: s.observe,
                 actions: s.actions,
                 actions_since: std::sync::atomic::AtomicI64::new(i64::MAX),
+                tool_calls: Default::default(),
             }),
         })
     }
 
+    /// The policy a run or agent without one keeps to (`agents.default_policy`).
+    pub fn default_policy(&self) -> &str {
+        &self.inner.cfg.default_policy
+    }
+    pub(crate) fn tool_calls(&self) -> &std::sync::Mutex<std::collections::HashMap<String, i64>> {
+        &self.inner.tool_calls
+    }
     pub(crate) fn db(&self) -> &Db {
         &self.inner.db
     }

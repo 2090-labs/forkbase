@@ -1,5 +1,6 @@
 "use client";
 
+import "../../guardrails.css";
 import "../../agents-core.css";
 import "../../agents-platform.css";
 import "../../agents-adv.css";
@@ -8,6 +9,7 @@ import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Frame, useProject } from "@/components/shell";
 import { AgentsMenu } from "@/components/menus";
+import { AgentGuardrails } from "@/components/guardrails";
 import { agentColor, AgentName, AgentsOff, usd } from "@/components/run";
 import { Btn, Callout, Cli, Copy, Empty, Failed, Icon, Kv, Menu, Num, Pill, SearchField, Secret, Select, Sheet, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
 import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
@@ -347,6 +349,7 @@ export default function Agents() {
               <div className="ag-pad"><DayStack runs={per.get(a.id) ?? []} height={96} /></div>
             </Card>
             {spendOf.get(a.id) && <SpendCard s={spendOf.get(a.id)!} />}
+            <AgentGuardrails agent={a.name} policy={a.policy ?? policies.data?.default ?? "default"} />
             <Kv
               rows={[
                 ["Policy", <span key="p" className="mono">{a.policy ?? `${policies.data?.default ?? "default"} (the default)`}</span>],

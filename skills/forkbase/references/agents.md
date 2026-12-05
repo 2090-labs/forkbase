@@ -286,6 +286,72 @@ name says otherwise. `GET /agents/v1/policies` (service key) lists every policy 
 In chronos mode every policy also lists Forkbase's own tables in `review_tables`, and Forkbase never approves those
 holds: agents cannot change sign-ins, files or other agents behind your back.
 
+## Guardrails
+
+The full guide, with every detector, recipes and the API: [Guardrails](guardrails.md).
+
+Policy rules judge what a run merges. Guardrails judge what it says and does on the way: what it sends models and
+what comes back, the arguments of the tools it calls, and checks run in its world before the merge. They live in the
+same policy file, under `[forkbase.guardrails]`, and apply to every agent on that policy. Nothing is sent to the
+engine.
+
+```toml
+# policies/support.toml
+max_rows = 50
+
+[forkbase.guardrails]
+pii = { input = "redact", output = "hold" }       # or one action for both: pii = "redact"
+secrets = "block"                                 # API keys, private keys, tokens
+terms = { words = ["project falcon"], output = "block" }
+injection = "hold"                                # instructions hidden in tool results
+streams = "refuse"                                # see below
+checks = [{ name = "no_big_refunds", sql = "select id from refunds where amount > 500" }]
+on_check_fail = "hold"                            # or "reject"
+max_model_calls = 40                              # per run
+max_tool_calls = 20                               # per run
+max_runs_per_hour = 30                            # per agent, live runs only
+
+[forkbase.guardrails.tools.stripe__create_refund]
+amount = "<= 500"                                 # <, <=, >, >=, ==, !=
+currency = ["usd", "eur"]                         # one of
+reason = { max_length = 200, match = "^[a-z ]+$" }
+```
+
+Each content check takes an action:
+
+| Action | What happens |
+|---|---|
+| `flag` | recorded, nothing else |
+| `redact` | the match is replaced by `[REDACTED:<what>]` before the model sees it (input) or the agent does (output) |
+| `hold` | the call goes through; the run is held for a person when it is proposed, with the finding as a reason |
+| `block` | the call is refused: `403 guardrail_blocked`, and the provider never sees it (input) or the agent never gets the answer (output) |
+
+| Check | Finds |
+|---|---|
+| `pii` | email addresses, phone numbers, card numbers (Luhn-checked), US SSNs, Aadhaar numbers (Verhoeff-checked); `kinds = ["email", ...]` picks some |
+| `secrets` | private keys, AWS, Anthropic, OpenAI, Stripe, GitHub, Slack and Google keys, Forkbase tokens, JWTs |
+| `terms` | your words and phrases, whole words, any case; a list blocks both ways |
+| `injection` | "ignore previous instructions", "reveal your system prompt", jailbreak phrases, chat-template tokens and the like, in tool results only (not in what your own code writes); `redact` is not allowed |
+
+Model calls (`/llm/v1`) are checked both ways, Anthropic and OpenAI shapes alike. A streamed answer goes out as it
+comes, so it can't be redacted or blocked: findings in it hold the run instead. With `streams = "refuse"`, a policy
+that checks or rewrites answers refuses streamed calls (`400 guardrail_stream`).
+
+Tool calls through the tool gateway are checked against `tools`; a breaking call is refused (`403 guardrail_blocked`),
+and a write tool staged for after the merge is checked again when it is sent. `max_model_calls` and `max_tool_calls`
+refuse calls past the limit (`429 guardrail_limit`); `max_runs_per_hour` refuses `POST /runs` the same way.
+
+`checks` are `select` queries run in the run's world when it is proposed: any row found holds the run (or rejects it,
+`422 guardrail_rejected`, with `on_check_fail = "reject"`). A dry run or eval reports what they would do without
+merging.
+
+Every finding is kept in `agents.guardrail_hits` and the run's ledger (`kind = "guardrail"`), without the value
+found: a sample keeps two characters and the length. `GET /agents/v1/guardrails/hits?run=&agent=&kind=&action=`
+lists them; `GET /agents/v1/guardrails` lists each policy's guardrails; `PUT /agents/v1/guardrails/{policy}`
+`{"guardrails": {...}}` rewrites the section in the file, keeping the rest of it and its comments (admins);
+`POST /agents/v1/guardrails/test` `{"policy" | "guardrails", "text", "dir"?, "from_tool"?, "tool"?, "arguments"?}`
+tries them on text or a tool call without saving. The dashboard's **Agents, Guardrails** page does all of this.
+
 ## Approvals
 
 A held run reaches people three ways:

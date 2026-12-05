@@ -37,6 +37,10 @@
 //!   status = "succeeded"               # how the job ended
 //!
 //!   [[case.expect]]
+//!   guardrail = "pii"                  # its policy's guardrails found this (a kind, or what: "email", a tool...)
+//!   no_guardrail = true                # or found nothing (`no_guardrail = "injection"`: nothing of that kind)
+//!
+//!   [[case.expect]]
 //!   max_cost_usd = 0.05                # what its model calls through /llm/v1 may cost, at most
 //!   max_tokens = 20000                 # and their tokens, input and output
 //! ```
@@ -127,7 +131,14 @@ pub struct Case {
     pub expect: Vec<Value>,
 }
 
-const KINDS: [&str; 9] = ["sql", "changes", "no_changes", "action", "would", "status", "checks", "max_cost_usd", "max_tokens"];
+const KINDS: [&str; 11] =
+    ["sql", "changes", "no_changes", "action", "would", "status", "checks", "max_cost_usd", "max_tokens", "guardrail", "no_guardrail"];
+
+/// Whether a guardrail finding is the one `want` names: its kind (`pii`, `secret`, `term`, `injection`, `tool_args`,
+/// `check`, `limit`) or what it found (`email`, `aws_access_key`, a word, a tool, a check's name).
+fn hit_is(h: &Value, want: &str) -> bool {
+    h["kind"] == want || h["what"] == want
+}
 
 fn strings(v: &Value, what: &str) -> Result<Vec<String>, String> {
     match v {
@@ -288,6 +299,18 @@ pub fn check(case: &Case, job: &Value, snap: &Value) -> Vec<String> {
             && job["status"] != want
         {
             bad.push(format!("status: {want} expected, the job {} ({})", job["status"].as_str().unwrap_or("?"), job["error"].as_str().unwrap_or("")));
+        }
+        let hits: Vec<&Value> = snap["guardrails"]["hits"].as_array().into_iter().flatten().collect();
+        if let Some(want) = e["guardrail"].as_str()
+            && !hits.iter().any(|h| hit_is(h, want))
+        {
+            let found: Vec<String> = hits.iter().map(|h| format!("{} {}", h["kind"].as_str().unwrap_or("?"), h["what"].as_str().unwrap_or("?"))).collect();
+            bad.push(format!("guardrail: {want} expected, its guardrails found {}", if found.is_empty() { "nothing".to_string() } else { found.join(", ") }));
+        }
+        match &e["no_guardrail"] {
+            Value::Bool(true) if !hits.is_empty() => bad.push(format!("no_guardrail: its guardrails found {} thing(s)", hits.len())),
+            Value::String(k) if hits.iter().any(|h| hit_is(h, k)) => bad.push(format!("no_guardrail {k}: its guardrails found it")),
+            _ => {}
         }
         if let Some(want) = e["would"].as_str()
             && snap["would"]["decision"] != want

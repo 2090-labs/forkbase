@@ -34,6 +34,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Agents, Worlds** | open worlds; undo a merged run |
 | **Agents, Agents / Webhooks** | agents and their tokens, webhook endpoints |
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
+| **Agents, Guardrails** | each policy's guardrails as a form (personal data, keys, words, prompt injection, tool arguments, checks, limits), try them on text, and what they found in the last day; an agent's page shows its own |
 | **Agents, Connected apps** | MCP clients that were granted access; disconnect them |
 | **Jobs** | jobs with each attempt's output (live while it runs) and a timeline of its steps; functions (deploy, run); schedules; triggers |
 | **Reports** | [charts per area](#reports): API, auth, storage, realtime, database, jobs and agents, over the last hour, day or week |

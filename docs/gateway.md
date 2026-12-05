@@ -231,6 +231,8 @@ arguments. Tokens never leave Forkbase: not in definitions, results or the ledge
 | `GET /gateway/v1/agents/{name}/tools` | an agent's tools |
 | `PUT /gateway/v1/agents/{name}/tools` | sets them: `{"tools": [...]}` |
 
+Tool arguments can be limited per tool by guardrails: see [Agents, Guardrails](agents.md#guardrails).
+
 ## Models
 
 Agents call models through Forkbase (`/llm/v1`) with their **run's token** instead of a provider's key. Forkbase
@@ -271,6 +273,8 @@ llm.chat.completions.create(model="openrouter/meta-llama/llama-4-scout", message
 - **Errors** are in the route's format (`{type: "error", error: {type, message}}` or `{error: {message, type}}`)
   with a `code`: `model_not_allowed` 403, `budget_exhausted` 402, `run_required` 403, `run_not_open` 409,
   `format_mismatch` 400, `provider_unreachable` 502, `provider_timeout` 504.
+
+Guardrails in the run's policy also apply here: see [Agents, Guardrails](agents.md#guardrails).
 
 ### Budgets in policies
 

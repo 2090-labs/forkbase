@@ -136,7 +136,7 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return Ok(());
     }
-    if *method == Method::POST && path == "/agents/v1/policies/check" {
+    if *method == Method::POST && matches!(path, "/agents/v1/policies/check" | "/agents/v1/guardrails/test") {
         return Ok(());
     }
     // any member may connect an app as themself; `oauth::consent` keeps agent grants for admins
@@ -188,6 +188,7 @@ fn audited(path: &str) -> bool {
         || path.starts_with(&format!("{PREFIX}/vault/"))
         || path.starts_with("/vectors/v1/collections") && path.matches('/').count() <= 4
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
+        || path.starts_with("/agents/v1/guardrails/") && path != "/agents/v1/guardrails/test"
         || path.starts_with("/agents/v1/approvals/")
         || path.starts_with("/auth/v1/admin/settings")
         || path.starts_with("/storage/v1/s3-credentials")
@@ -203,6 +204,7 @@ fn target_of(path: &str) -> Option<String> {
         "/agents/v1/runs/",
         "/jobs/v1/jobs/",
         "/agents/v1/policies/",
+        "/agents/v1/guardrails/",
         &format!("{PREFIX}/members/"),
         &format!("{PREFIX}/vault/secrets/"),
         "/rest/v1/",
@@ -711,6 +713,8 @@ mod tests {
         assert!(allowed(Role::Viewer, &g, "/agents/v1/runs").is_ok());
         assert!(allowed(Role::Viewer, &g, "/rest/v1/orders").is_ok());
         assert!(allowed(Role::Viewer, &p, "/agents/v1/policies/check").is_ok());
+        assert!(allowed(Role::Viewer, &p, "/agents/v1/guardrails/test").is_ok());
+        assert!(allowed(Role::Operator, &Method::PUT, "/agents/v1/guardrails/careful").is_err());
         assert!(allowed(Role::Viewer, &p, "/agents/v1/runs/run_1/approve").is_err());
         assert!(allowed(Role::Operator, &p, "/evals/v1/suites/triage/runs").is_ok());
         assert!(allowed(Role::Operator, &p, "/evals/v1/runs/ev_1/stop").is_ok());

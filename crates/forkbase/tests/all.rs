@@ -18,6 +18,7 @@ mod evalruns;
 mod functions;
 mod gateway;
 mod graphql;
+mod guardrails;
 mod jobs;
 mod llm;
 mod mcp;

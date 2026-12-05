@@ -111,11 +111,23 @@ pub struct Spender {
     pub agent: Option<String>,
     /// The policy's `[forkbase]` rules (the run's policy, or the agent's, or the default).
     pub rules: crate::actions::Rules,
+    /// The policy those rules are from.
+    pub policy: String,
     /// As the ledger names it: `run:<id>` or `agent:<name>`.
     pub actor: String,
 }
 
 impl Spender {
+    /// Who a guardrail's finding is about.
+    pub fn hit_ctx(&self) -> crate::guardrails::HitCtx {
+        crate::guardrails::HitCtx {
+            run: self.run.clone(),
+            agent_id: self.agent_id.clone(),
+            agent: self.agent.clone(),
+            policy: Some(self.policy.clone()),
+            actor: self.actor.clone(),
+        }
+    }
     /// The ledger the call's entry goes to: the run's, or `agent:<name>` for an agent's own token.
     pub fn ledger(&self) -> String {
         match (&self.run, &self.agent) {
@@ -150,7 +162,8 @@ impl Agents {
                 Some(a) => c.query("select name from agents.agents where id = $1", &[a]).await?.first().map(|r| r.get::<_, String>(0)),
                 None => None,
             };
-            return Ok(Spender { rules: self.forkbase_rules_for(policy.as_deref()), actor: format!("run:{id}"), run: Some(id), agent_id, agent });
+            let policy = policy.unwrap_or_else(|| self.cfg().default_policy.clone());
+            return Ok(Spender { rules: self.forkbase_rules_for(Some(&policy)), policy, actor: format!("run:{id}"), run: Some(id), agent_id, agent });
         }
         if token.starts_with("fba_") {
             let rows = c
@@ -166,7 +179,8 @@ impl Agents {
                     format!("agent {name}'s policy has require_run: call models with a run's token"),
                 ));
             }
-            return Ok(Spender { run: None, agent_id: Some(id), actor: format!("agent:{name}"), agent: Some(name), rules });
+            let policy = policy.unwrap_or_else(|| self.cfg().default_policy.clone());
+            return Ok(Spender { run: None, agent_id: Some(id), actor: format!("agent:{name}"), agent: Some(name), rules, policy });
         }
         Err(crate::Fail::forbidden("the model gateway takes a run's token (fbr_) or an agent's token (fba_)"))
     }

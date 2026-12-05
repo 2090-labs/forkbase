@@ -95,14 +95,35 @@ impl Gateway {
         Ok(n)
     }
 
+    /// A staged tool call's arguments, checked again against its run's policy when it is sent: a world can queue a
+    /// `tool.<id>` effect with any arguments by `NOTIFY ON MERGE`, without passing through the tool gateway.
+    async fn tool_guardrails(&self, run: Option<&str>, id: &str, arguments: &Value) -> Option<Sent> {
+        let (Some(agents), Some(run)) = (self.agents(), run) else { return None };
+        let rules = match agents.run_rules(run).await {
+            Ok(r) => r,
+            Err(e) => return Some(Sent::Again { error: e.message, after: None }),
+        };
+        let broken = rules.guardrails.tool_args(id, arguments);
+        if broken.is_empty() {
+            return None;
+        }
+        let ctx = fb_agents::guardrails::HitCtx { run: Some(run.to_string()), actor: "forkbase".into(), ..Default::default() };
+        let hit = fb_agents::guardrails::Hit::new("tool_args", id, "tool", fb_agents::guardrails::Act::Block, broken.join("; "));
+        agents.record_hits(&ctx, std::slice::from_ref(&hit)).await;
+        Some(Sent::Failed(format!("the policy's guardrails refuse {id}: {}", broken.join("; "))))
+    }
+
     async fn try_one(&self, id: &str, run: Option<&str>, channel: &str, payload: &str, attempts: i32) -> Res<()> {
         let started = std::time::Instant::now();
         let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
         let sent = match Action::parse(channel, &payload) {
             Err(why) => Sent::Failed(format!("its payload isn't valid: {why}")),
-            Ok(Action::Tool { id, arguments }) => match tokio::time::timeout(Duration::from_secs(70), self.tools().send(run, &id, &arguments)).await {
-                Ok(s) => s,
-                Err(_) => Sent::Again { error: "it took too long".into(), after: None },
+            Ok(Action::Tool { id, arguments }) => match self.tool_guardrails(run, &id, &arguments).await {
+                Some(refused) => refused,
+                None => match tokio::time::timeout(Duration::from_secs(70), self.tools().send(run, &id, &arguments)).await {
+                    Ok(s) => s,
+                    Err(_) => Sent::Again { error: "it took too long".into(), after: None },
+                },
             },
             Ok(a) => match tokio::time::timeout(crate::send::TIMEOUT + Duration::from_secs(5), send(self.connections(), id, &a)).await {
                 Ok(s) => s,

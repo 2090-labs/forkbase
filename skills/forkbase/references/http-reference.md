@@ -152,6 +152,10 @@ Dashboard members too: any member reads and queries; changes take an admin.
 | GET | `/policies` | S |
 | PUT, DELETE | `/policies/{name}` | S |
 | POST | `/policies/check` | S |
+| GET | `/guardrails` | S |
+| GET | `/guardrails/hits?run=&agent=&kind=&action=&limit=&before=` | S |
+| PUT | `/guardrails/{policy}` | S |
+| POST | `/guardrails/test` | S |
 
 ## `/gateway/v1`
 
