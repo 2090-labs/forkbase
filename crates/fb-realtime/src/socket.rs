@@ -182,7 +182,10 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                 let Some(Ok(m)) = m else { break };
                 heard = Instant::now();
                 let text = match m {
-                    Message::Text(t) => t.to_string(),
+                    Message::Text(t) => {
+                        rt.count_received();
+                        t.to_string()
+                    }
                     Message::Close(_) => break,
                     _ => continue,
                 };
@@ -254,6 +257,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                         t.bindings.iter().filter(|b| b.covers(&c) && b.passes(row.as_ref())).map(|b| b.id).collect();
                     if !ids.is_empty() && out.try_send(msg(name, "postgres_changes", json!({"ids": ids, "data": data}), &Value::Null, &t.join_ref)).is_ok() {
                         sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        rt.count_sent();
                     }
                 }
             }
@@ -263,6 +267,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     && out.try_send(msg(&s.topic, "broadcast", s.payload.clone(), &Value::Null, &t.join_ref)).is_ok()
                 {
                     sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        rt.count_sent();
                 }
             }
             _ = tick.tick() => {

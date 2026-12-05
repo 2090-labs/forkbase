@@ -258,7 +258,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
 }
 
 // ---- frame ----
-type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "api" | "settings";
+type Section = "home" | "tables" | "sql" | "database" | "auth" | "storage" | "realtime" | "agents" | "jobs" | "logs" | "reports" | "api" | "settings";
 type NavItem = { s: Section; href: string; icon: string; label: string };
 const NAV: { label?: string; items: NavItem[] }[] = [
   { items: [{ s: "home", href: "/", icon: "home", label: "Overview" }] },
@@ -283,6 +283,7 @@ const NAV: { label?: string; items: NavItem[] }[] = [
     label: "Platform",
     items: [
       { s: "auth", href: "/auth/users/", icon: "lock", label: "Authentication" },
+      { s: "reports", href: "/reports/", icon: "chart", label: "Reports" },
       { s: "logs", href: "/logs/", icon: "logs", label: "Logs" },
       { s: "api", href: "/api/", icon: "code", label: "API docs" },
     ],
@@ -618,6 +619,12 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Schedules", href: "/jobs/schedules/", g: "Jobs" },
   { label: "Triggers", href: "/jobs/triggers/", g: "Jobs" },
   { label: "API logs", href: "/logs/", g: "Logs" },
+  { label: "API report", href: "/reports/", g: "Reports" },
+  { label: "Auth report", href: "/reports/auth/", g: "Reports" },
+  { label: "Storage report", href: "/reports/storage/", g: "Reports" },
+  { label: "Realtime report", href: "/reports/realtime/", g: "Reports" },
+  { label: "Database report", href: "/reports/database/", g: "Reports" },
+  { label: "Jobs and agents report", href: "/reports/jobs/", g: "Reports" },
   { label: "Agent events", href: "/logs/?src=agents", g: "Logs" },
   { label: "Visualiser", href: "/database/?tab=diagram", g: "Database" },
   { label: "Indexes", href: "/database/?tab=indexes", g: "Database" },

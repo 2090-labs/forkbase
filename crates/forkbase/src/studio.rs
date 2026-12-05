@@ -12,7 +12,10 @@
 //! - `GET /settings`: every setting the server runs with (`forkbase.toml`, `FORKBASE_*` variables, defaults), each
 //!   with its source; secrets only say whether they are set;
 //! - `GET /stats?range=1h|24h|7d`: requests, errors and latency by time (kept a minute at a time for a week, in
-//!   memory), the database's and storage's size, and agent runs by outcome, for the overview's charts.
+//!   memory), the database's and storage's size, and agent runs by outcome, for the overview's charts;
+//! - `GET /reports/{kind}?range=1h|24h|7d`: fuller reports (API, auth, storage, realtime, database, jobs and agents:
+//!   see `reports`);
+//! - `/snippets`: the SQL editor's saved snippets (see `snippets`), and `POST /sql/assist`, its assistant (`assist`).
 
 use crate::App;
 use axum::extract::{Query, State};
@@ -54,6 +57,13 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/logs"), get(logs))
         .route(&format!("{PREFIX}/stats"), get(stats))
         .route(&format!("{PREFIX}/settings"), get(settings))
+        .route(&format!("{PREFIX}/reports/{{kind}}"), get(crate::reports::report))
+        .route(&format!("{PREFIX}/snippets"), get(crate::snippets::list).post(crate::snippets::create))
+        .route(
+            &format!("{PREFIX}/snippets/{{id}}"),
+            get(crate::snippets::one).patch(crate::snippets::change).delete(crate::snippets::remove),
+        )
+        .route(&format!("{PREFIX}/sql/assist"), get(crate::assist::ready).post(crate::assist::assist))
         .route(PAGES, get(|| async { Redirect::permanent("/dashboard/") }))
         .route(&format!("{PAGES}/"), get(page))
         .route(&format!("{PAGES}/{{*path}}"), get(page))
@@ -73,13 +83,13 @@ pub(crate) async fn service(app: &App, h: &HeaderMap) -> Res<()> {
     }
 }
 
-fn words(e: &fb_db::DbError) -> Fail {
+pub(crate) fn words(e: &fb_db::DbError) -> Fail {
     tracing::error!("dashboard: {e}");
     Fail::new(StatusCode::SERVICE_UNAVAILABLE, "database", e.to_string())
 }
 
 /// One number from the database, or null when the query fails (a schema not there).
-async fn count(app: &App, sql: &str) -> Value {
+pub(crate) async fn count(app: &App, sql: &str) -> Value {
     let Ok(c) = app.db.conn().await else {
         return Value::Null;
     };
@@ -453,50 +463,174 @@ pub struct Requests {
     seq: AtomicU64,
     list: Mutex<VecDeque<Value>>,
     minutes: Mutex<VecDeque<Minute>>,
+    /// Realtime's counts when they were last sampled (see `sample_realtime`).
+    realtime: Mutex<fb_realtime::Counts>,
 }
 
 /// One minute's requests.
 #[derive(Clone, Default)]
-struct Minute {
+pub(crate) struct Minute {
     /// Minutes since 1970.
-    at: u64,
-    requests: u64,
+    pub(crate) at: u64,
+    pub(crate) requests: u64,
     /// Answered 5xx.
-    errors: u64,
+    pub(crate) errors: u64,
     /// Answered 4xx.
-    refused: u64,
+    pub(crate) refused: u64,
     /// Counts per `LATENCY` bucket, the last for slower ones.
     latency: [u64; LATENCY.len() + 1],
+    /// The same, by route group (`rest`, `auth`, `storage`, ...: see `group_of`).
+    pub(crate) groups: HashMap<&'static str, Group>,
+    /// Storage and realtime counts.
+    pub(crate) n: Counters,
 }
 
-impl Minute {
-    fn add(&mut self, o: &Minute) {
+/// One route group's requests in a minute (or a range).
+#[derive(Clone, Default)]
+pub(crate) struct Group {
+    pub(crate) requests: u64,
+    pub(crate) errors: u64,
+    pub(crate) refused: u64,
+    latency: [u64; LATENCY.len() + 1],
+    /// Requests by the status they were answered.
+    pub(crate) statuses: HashMap<u16, u64>,
+}
+
+/// What storage and realtime did in a minute.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) struct Counters {
+    /// Files uploaded (answered 2xx), and their bytes as the requests said them.
+    pub(crate) uploads: u64,
+    pub(crate) upload_bytes: u64,
+    /// Files downloaded (answered 2xx), and the bytes sent when the answer said its length.
+    pub(crate) downloads: u64,
+    pub(crate) egress_bytes: u64,
+    /// Realtime sockets opened, messages sent to clients, messages clients sent.
+    pub(crate) rt_opened: u64,
+    pub(crate) rt_sent: u64,
+    pub(crate) rt_received: u64,
+    /// The most realtime sockets seen open at once (when sampled).
+    pub(crate) rt_peak: u64,
+}
+
+impl Counters {
+    pub(crate) fn add(&mut self, o: &Counters) {
+        self.uploads += o.uploads;
+        self.upload_bytes += o.upload_bytes;
+        self.downloads += o.downloads;
+        self.egress_bytes += o.egress_bytes;
+        self.rt_opened += o.rt_opened;
+        self.rt_sent += o.rt_sent;
+        self.rt_received += o.rt_received;
+        self.rt_peak = self.rt_peak.max(o.rt_peak);
+    }
+}
+
+/// The latency under which `q` (0..1) of `n` requests answered: a bucket's upper bound.
+fn quantile_of(latency: &[u64], n: u64, q: f64) -> Option<u64> {
+    if n == 0 {
+        return None;
+    }
+    let want = ((n as f64 * q).ceil() as u64).max(1);
+    let mut seen = 0;
+    for (i, c) in latency.iter().enumerate() {
+        seen += c;
+        if seen >= want {
+            return Some(*LATENCY.get(i).unwrap_or(&(LATENCY[LATENCY.len() - 1] * 2)));
+        }
+    }
+    None
+}
+
+fn add_latency(a: &mut [u64], b: &[u64]) {
+    for (x, y) in a.iter_mut().zip(b.iter()) {
+        *x += y;
+    }
+}
+
+impl Group {
+    pub(crate) fn add(&mut self, o: &Group) {
         self.requests += o.requests;
         self.errors += o.errors;
         self.refused += o.refused;
-        for (a, b) in self.latency.iter_mut().zip(o.latency.iter()) {
-            *a += b;
+        add_latency(&mut self.latency, &o.latency);
+        for (k, v) in &o.statuses {
+            *self.statuses.entry(*k).or_default() += v;
         }
     }
 
-    /// The latency under which `q` (0..1) of the requests answered: a bucket's upper bound.
-    fn quantile(&self, q: f64) -> Option<u64> {
-        if self.requests == 0 {
-            return None;
-        }
-        let want = (self.requests as f64 * q).ceil() as u64;
-        let mut seen = 0;
-        for (i, n) in self.latency.iter().enumerate() {
-            seen += n;
-            if seen >= want {
-                return Some(*LATENCY.get(i).unwrap_or(&(LATENCY[LATENCY.len() - 1] * 2)));
-            }
-        }
-        None
+    pub(crate) fn quantile(&self, q: f64) -> Option<u64> {
+        quantile_of(&self.latency, self.requests, q)
     }
 }
 
-fn now_ms() -> u64 {
+impl Minute {
+    pub(crate) fn add(&mut self, o: &Minute) {
+        self.requests += o.requests;
+        self.errors += o.errors;
+        self.refused += o.refused;
+        add_latency(&mut self.latency, &o.latency);
+        for (k, g) in &o.groups {
+            self.groups.entry(*k).or_default().add(g);
+        }
+        self.n.add(&o.n);
+    }
+
+    /// The latency under which `q` (0..1) of the requests answered: a bucket's upper bound.
+    pub(crate) fn quantile(&self, q: f64) -> Option<u64> {
+        quantile_of(&self.latency, self.requests, q)
+    }
+}
+
+/// The route group a path is counted under: its service's prefix (`/rest/v1/...` is `rest`), `projects` for another
+/// project's requests (`/p/<name>/...`), `other` for the rest.
+pub(crate) fn group_of(path: &str) -> &'static str {
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    match first {
+        "rest" => "rest",
+        "auth" => "auth",
+        "storage" => "storage",
+        "realtime" => "realtime",
+        "functions" => "functions",
+        "jobs" => "jobs",
+        "agents" => "agents",
+        "gateway" => "gateway",
+        "llm" => "llm",
+        "platform" => "platform",
+        "mcp" => "mcp",
+        "vectors" => "vectors",
+        "graphql" => "graphql",
+        "chat" => "chat",
+        "evals" => "evals",
+        "oauth" | ".well-known" => "oauth",
+        "p" => "projects",
+        _ => "other",
+    }
+}
+
+/// What a storage request moved: `Some(true)` an upload, `Some(false)` a download, None neither (a list, a move, a
+/// signed URL made, a delete).
+pub(crate) fn storage_move(method: &str, path: &str) -> Option<bool> {
+    let rest = path.strip_prefix("/storage/v1/object/")?;
+    let mut parts = rest.split('/');
+    let first = parts.next().unwrap_or("");
+    let has_file = |n: usize| rest.split('/').filter(|x| !x.is_empty()).count() > n;
+    match (method, first) {
+        (_, "list" | "move" | "copy" | "info") => None,
+        // a signed URL: GET reads the file; POST makes the URL
+        ("GET", "sign") if has_file(2) => Some(false),
+        (_, "sign") => None,
+        // a signed upload URL: PUT sends the file; POST makes the URL
+        ("PUT", "upload") => Some(true),
+        (_, "upload") => None,
+        ("GET", "public" | "authenticated") if has_file(2) => Some(false),
+        ("GET", _) if has_file(1) => Some(false),
+        ("POST" | "PUT", _) if has_file(1) => Some(true),
+        _ => None,
+    }
+}
+
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -517,10 +651,42 @@ impl Requests {
             let ua: Option<String> = ua.map(|u| u.chars().take(200).collect());
             l.push_back(json!({ "seq": seq, "at": at, "method": method, "path": path, "status": status, "ms": ms, "ua": ua, "bytes": bytes }));
         }
-        self.count(at, status, ms);
+        self.count_path(at, path, status, ms);
     }
 
-    fn count(&self, at_ms: u64, status: u16, ms: u64) {
+    /// A storage upload (`up`) or download that answered 2xx, of `bytes` when known.
+    pub(crate) fn storage(&self, up: bool, bytes: Option<u64>) {
+        self.with_minute(now_ms(), |m| {
+            if up {
+                m.n.uploads += 1;
+                m.n.upload_bytes += bytes.unwrap_or(0);
+            } else {
+                m.n.downloads += 1;
+                m.n.egress_bytes += bytes.unwrap_or(0);
+            }
+        });
+    }
+
+    /// Takes realtime's counts now: what was opened, sent and received since the last sample goes in this minute,
+    /// and the sockets open now in its peak.
+    pub(crate) fn sample_realtime(&self, at_ms: u64, c: fb_realtime::Counts) {
+        let d = {
+            let mut last = self.realtime.lock().unwrap();
+            let d = Counters {
+                rt_opened: c.opened.saturating_sub(last.opened),
+                rt_sent: c.sent.saturating_sub(last.sent),
+                rt_received: c.received.saturating_sub(last.received),
+                rt_peak: c.open,
+                ..Counters::default()
+            };
+            *last = c;
+            d
+        };
+        self.with_minute(at_ms, |m| m.n.add(&d));
+    }
+
+    /// Runs `f` on the minute of `at_ms`, made if it is new (a week's minutes are kept).
+    fn with_minute(&self, at_ms: u64, f: impl FnOnce(&mut Minute)) {
         let at = at_ms / 60_000;
         let mut m = self.minutes.lock().unwrap();
         if m.back().is_none_or(|x| x.at < at) {
@@ -530,19 +696,36 @@ impl Requests {
             }
         }
         // a clock that stepped back counts in the newest minute
-        let cur = m.back_mut().unwrap();
-        cur.requests += 1;
-        if status >= 500 {
-            cur.errors += 1;
-        } else if status >= 400 {
-            cur.refused += 1;
-        }
+        f(m.back_mut().unwrap());
+    }
+
+    #[cfg(test)]
+    fn count(&self, at_ms: u64, status: u16, ms: u64) {
+        self.count_path(at_ms, "", status, ms);
+    }
+
+    fn count_path(&self, at_ms: u64, path: &str, status: u16, ms: u64) {
         let i = LATENCY.iter().position(|b| ms <= *b).unwrap_or(LATENCY.len());
-        cur.latency[i] += 1;
+        let group = group_of(path);
+        self.with_minute(at_ms, |cur| {
+            cur.requests += 1;
+            let g = cur.groups.entry(group).or_default();
+            g.requests += 1;
+            *g.statuses.entry(status).or_default() += 1;
+            g.latency[i] += 1;
+            if status >= 500 {
+                cur.errors += 1;
+                g.errors += 1;
+            } else if status >= 400 {
+                cur.refused += 1;
+                g.refused += 1;
+            }
+            cur.latency[i] += 1;
+        });
     }
 
     /// `n` buckets of `step` minutes each, the last ending with the minute `now` (minutes since 1970), oldest first.
-    fn buckets(&self, now: u64, step: u64, n: u64) -> Vec<Minute> {
+    pub(crate) fn buckets(&self, now: u64, step: u64, n: u64) -> Vec<Minute> {
         let start = (now / step + 1) * step - step * n;
         let mut out: Vec<Minute> = (0..n).map(|i| Minute { at: start + i * step, ..Default::default() }).collect();
         for x in self.minutes.lock().unwrap().iter().filter(|x| x.at >= start) {
@@ -565,6 +748,18 @@ impl Requests {
     }
 }
 
+/// Samples realtime's counts into the minutes every 10 seconds, for the realtime report.
+pub fn start(app: &App) -> tokio::task::JoinHandle<()> {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            t.tick().await;
+            app.requests.sample_realtime(now_ms(), app.realtime.counts());
+        }
+    })
+}
+
 /// Logs a request, unless it is the dashboard's own pages or the log itself (which it polls).
 pub async fn record(
     State(app): State<App>,
@@ -576,6 +771,8 @@ pub async fn record(
     let path = req.uri().path().to_string();
     let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(String::from);
     let quiet = path.starts_with(PAGES) || path == format!("{PREFIX}/logs") || method == "OPTIONS";
+    let moved = storage_move(&method, &path);
+    let sent: Option<u64> = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
     let started = Instant::now();
     let res = next.run(req).await;
     if !quiet {
@@ -584,6 +781,11 @@ pub async fn record(
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok());
+        if let Some(up) = moved
+            && res.status().is_success()
+        {
+            app.requests.storage(up, if up { sent } else { bytes });
+        }
         app.requests.add_full(
             &method,
             &path,
@@ -745,6 +947,56 @@ mod tests {
         // a minute older than a week is dropped
         r.count(t + (MINUTES as u64 + 5) * 60_000, 200, 1);
         assert!(r.minutes.lock().unwrap().front().unwrap().at > 1_000_001);
+    }
+
+    #[test]
+    fn requests_count_by_route_group() {
+        let r = Requests::default();
+        r.add("GET", "/rest/v1/claims", 200, 3);
+        r.add("GET", "/rest/v1/claims", 404, 30);
+        r.add("POST", "/auth/v1/token", 500, 300);
+        r.add("GET", "/p/other/rest/v1/x", 200, 1);
+        let now = now_ms() / 60_000;
+        let mut t = Minute::default();
+        for b in r.buckets(now, 1, 2) {
+            t.add(&b);
+        }
+        let rest = &t.groups["rest"];
+        assert_eq!((rest.requests, rest.refused, rest.errors), (2, 1, 0));
+        assert_eq!(rest.statuses[&404], 1);
+        assert_eq!(rest.quantile(0.99), Some(50));
+        assert_eq!(t.groups["auth"].errors, 1);
+        assert_eq!(t.groups["projects"].requests, 1);
+        assert_eq!(group_of("/"), "other");
+        assert_eq!(group_of("/.well-known/oauth-authorization-server"), "oauth");
+    }
+
+    #[test]
+    fn storage_moves_are_told_apart() {
+        assert_eq!(storage_move("POST", "/storage/v1/object/avatars/a/b.png"), Some(true));
+        assert_eq!(storage_move("PUT", "/storage/v1/object/avatars/b.png"), Some(true));
+        assert_eq!(storage_move("GET", "/storage/v1/object/avatars/b.png"), Some(false));
+        assert_eq!(storage_move("GET", "/storage/v1/object/public/avatars/b.png"), Some(false));
+        assert_eq!(storage_move("GET", "/storage/v1/object/authenticated/avatars/b.png"), Some(false));
+        assert_eq!(storage_move("GET", "/storage/v1/object/sign/avatars/b.png"), Some(false));
+        assert_eq!(storage_move("POST", "/storage/v1/object/sign/avatars/b.png"), None);
+        assert_eq!(storage_move("PUT", "/storage/v1/object/upload/sign/avatars/b.png"), Some(true));
+        assert_eq!(storage_move("POST", "/storage/v1/object/upload/sign/avatars/b.png"), None);
+        assert_eq!(storage_move("POST", "/storage/v1/object/list/avatars"), None);
+        assert_eq!(storage_move("POST", "/storage/v1/object/move"), None);
+        assert_eq!(storage_move("DELETE", "/storage/v1/object/avatars/b.png"), None);
+        assert_eq!(storage_move("DELETE", "/storage/v1/object/avatars"), None);
+        assert_eq!(storage_move("GET", "/storage/v1/bucket/avatars"), None);
+    }
+
+    #[test]
+    fn realtime_samples_are_deltas() {
+        let r = Requests::default();
+        let t = 2_000_000 * 60_000;
+        r.sample_realtime(t, fb_realtime::Counts { open: 2, opened: 3, sent: 10, received: 4 });
+        r.sample_realtime(t + 10_000, fb_realtime::Counts { open: 1, opened: 3, sent: 15, received: 4 });
+        let b = r.buckets(2_000_000, 1, 1);
+        assert_eq!((b[0].n.rt_opened, b[0].n.rt_sent, b[0].n.rt_received, b[0].n.rt_peak), (3, 15, 4, 2));
     }
 
     #[test]

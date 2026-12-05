@@ -408,11 +408,19 @@ pub struct Gateway {
     /// again, in seconds; it gets one try more than this list is long. A 429's `Retry-After` is used instead (at most
     /// an hour).
     pub retry_waits_s: Vec<u64>,
+    /// The model the dashboard's SQL assistant uses, as `<connection>/<model>` (`anthropic/claude-sonnet-5-5`). Unset:
+    /// the only model connection, with Anthropic's default model, or the model each request names.
+    pub assistant_model: Option<String>,
 }
 
 impl Default for Gateway {
     fn default() -> Self {
-        Gateway { actions: "auto".into(), allow_private_urls: false, retry_waits_s: vec![60, 300, 1800, 7200, 21600] }
+        Gateway {
+            actions: "auto".into(),
+            allow_private_urls: false,
+            retry_waits_s: vec![60, 300, 1800, 7200, 21600],
+            assistant_model: None,
+        }
     }
 }
 
@@ -703,6 +711,7 @@ const VARS: &[(&str, &[&str])] = &[
     ("jobs.python_bin", &["FORKBASE_PYTHON_BIN"]),
     ("gateway.actions", &["FORKBASE_GATEWAY_ACTIONS"]),
     ("gateway.allow_private_urls", &["FORKBASE_ALLOW_PRIVATE_URLS"]),
+    ("gateway.assistant_model", &["FORKBASE_ASSISTANT_MODEL"]),
     ("observe.retention_days", &["FORKBASE_LEDGER_DAYS"]),
     ("observe.otlp_endpoint", &["FORKBASE_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"]),
     ("observe.otlp_headers", &["OTEL_EXPORTER_OTLP_HEADERS"]),
@@ -887,6 +896,9 @@ impl Config {
                 }
                 "FORKBASE_GATEWAY_ACTIONS" => f.gateway.actions = v.trim().to_string(),
                 "FORKBASE_ALLOW_PRIVATE_URLS" => f.gateway.allow_private_urls = flag(&k, &v)?,
+                "FORKBASE_ASSISTANT_MODEL" => {
+                    f.gateway.assistant_model = Some(v.trim().to_string()).filter(|m| !m.is_empty())
+                }
                 "FORKBASE_TRIAL_WORKERS" => {
                     f.jobs.trial_workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
                 }
@@ -1164,7 +1176,8 @@ impl Config {
              # python_bin = \"/usr/bin/python3\"   # default: python3 on PATH\n\
              timeout_s = 300\nmemory_mb = 512\nmax_attempts = 3\nkeep_days = 30\n\n\
              [gateway]\nactions = \"auto\"   # Forkbase sends slack.post, email.send and http.request effects after a merge\n\
-             allow_private_urls = false\n\n\
+             allow_private_urls = false\n\
+             # assistant_model = \"anthropic/claude-sonnet-5-5\"   # the SQL editor's assistant; default: the only model connection\n\n\
              [observe]\nretention_days = 30   # the run ledger\nsql_text_bytes = 4000\n\
              # otlp_endpoint = \"http://127.0.0.1:4318\"   # or OTEL_EXPORTER_OTLP_ENDPOINT; headers: OTEL_EXPORTER_OTLP_HEADERS\n\
              service_name = \"forkbase\"\nmetrics_every_s = 60\n"
