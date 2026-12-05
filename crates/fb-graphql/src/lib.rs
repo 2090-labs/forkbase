@@ -147,6 +147,12 @@ impl Graphql {
                     continue;
                 }
                 Err(e) => return Err(vec![e]),
+                // `__type(name:)` of a type not (yet) known: read the schema again once, as for an unknown root field
+                Ok(Planned::Query(p)) if p.unknown_type && !fresh => {
+                    self.force_turn().await;
+                    fresh = true;
+                    continue;
+                }
                 Ok(Planned::Query(p)) => {
                     let row = match &p.stmt {
                         None => None,

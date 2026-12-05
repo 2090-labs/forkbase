@@ -344,6 +344,9 @@ pub struct Extras {
     pub tables: HashMap<(String, String, String), Grants>,
     /// (role, schema, function) to whether it may be executed (every overload).
     pub functions: HashMap<(String, String, String), bool>,
+    /// (schema, function) to whether it returns a set, from its declared result (`SETOF ...`, `TABLE(...)`):
+    /// the Chronos engine's `proretset` is true for every function returning a table's row type, `setof` or not.
+    pub function_sets: HashMap<(String, String), bool>,
 }
 
 /// The roles a model is made for.
@@ -413,7 +416,7 @@ impl Extras {
                 }
             }
             let q = format!(
-                "select p.proname::text, obj_description(p.oid, 'pg_proc'), {} from pg_proc p \
+                "select p.proname::text, obj_description(p.oid, 'pg_proc'), pg_get_function_result(p.oid), {} from pg_proc p \
                  join pg_namespace n on n.oid = p.pronamespace where n.nspname = $1 and p.prokind = 'f'",
                 privs("p.oid", &["EXECUTE"])
             );
@@ -422,8 +425,13 @@ impl Extras {
                 if let Some(d) = r.get::<_, Option<String>>(1) {
                     x.function_comments.insert((s.clone(), f.clone()), d);
                 }
+                let result = r.get::<_, Option<String>>(2).unwrap_or_default();
+                let result = result.trim();
+                let set = result.starts_with("SETOF ") || result.starts_with("TABLE(");
+                let e = x.function_sets.entry((s.clone(), f.clone())).or_insert(set);
+                *e = *e || set;
                 for (i, role) in ROLES.iter().enumerate() {
-                    let ok = r.get::<_, Option<bool>>(2 + i).unwrap_or(false);
+                    let ok = r.get::<_, Option<bool>>(3 + i).unwrap_or(false);
                     let e = x.functions.entry((role.to_string(), s.clone(), f.clone())).or_insert(true);
                     *e = *e && ok;
                 }
@@ -690,6 +698,8 @@ impl Builder {
                 continue;
             }
             let f = &fs[0];
+            // the declared result says whether it is a set, where the catalog read it (the engine's proretset is wrong)
+            let set = f.set && x.function_sets.get(&(schema.clone(), name.clone())).copied().unwrap_or(true);
             let inflect = opts(schema)["inflect_names"] == true;
             let (dir, _) = directive(x.function_comments.get(&(schema.clone(), name.clone())));
             let field = dir["name"].as_str().map(String::from).unwrap_or_else(|| if inflect { camel(name) } else { name.clone() });
@@ -719,10 +729,10 @@ impl Builder {
                 Returns::Void => FnRet::Void,
                 Returns::Scalar(t) => {
                     let (scalar, list) = scalar_of(t, &enum_names);
-                    FnRet::Scalar { scalar, list, set: f.set }
+                    FnRet::Scalar { scalar, list, set }
                 }
                 Returns::Table(ts, tn) => match table_ix(ts, tn) {
-                    Some(i) if f.set => FnRet::Rows(i),
+                    Some(i) if set => FnRet::Rows(i),
                     Some(i) => FnRet::Row(i),
                     None => continue,
                 },
@@ -1145,9 +1155,11 @@ pub(crate) mod tests {
         x.schema_comments.insert("public".into(), "@graphql({\"inflect_names\": true})".into());
         x.table_comments.insert(("public".into(), "blog".into()), "Blogs. @graphql({\"name\": \"Blog\"})".into());
         let all = Grants { select: true, insert: true, update: true, delete: true };
+        // anon may only read: no Mutation for it, as pg_graphql leaves the type out when nothing is writable
+        let read = Grants { select: true, ..Grants::default() };
         for r in ROLES {
-            x.tables.insert((r.into(), "public".into(), "blog".into()), all);
-            x.tables.insert((r.into(), "public".into(), "blog_post".into()), if r == "anon" { Grants { select: true, ..Grants::default() } } else { all });
+            x.tables.insert((r.into(), "public".into(), "blog".into()), if r == "anon" { read } else { all });
+            x.tables.insert((r.into(), "public".into(), "blog_post".into()), if r == "anon" { read } else { all });
             x.tables.insert((r.into(), "public".into(), "secrets".into()), if r == "service_role" { all } else { Grants::default() });
             x.functions.insert((r.into(), "public".into(), "add".into()), true);
             x.functions.insert((r.into(), "public".into(), "bump".into()), r != "anon");
@@ -1189,6 +1201,12 @@ pub(crate) mod tests {
         let anon = Model::build(&s, &x, "anon", 1000);
         assert!(anon.ty("Mutation").is_none(), "anon may only select");
         assert!(anon.ty("BlogPostInsertInput").is_none());
+        // a function whose declared result is one row (no SETOF) answers one row, whatever proretset said
+        let mut one = x.clone();
+        one.function_sets.insert(("public".into(), "bump".into()), false);
+        let m1 = Model::build(&s, &one, "authenticated", 1000);
+        assert_eq!(m1.ty("Mutation").unwrap().field("bump").unwrap().ty.to_string(), "Blog");
+        assert_eq!(m.ty("Mutation").unwrap().field("bump").unwrap().ty.to_string(), "BlogConnection");
         let svc = Model::build(&s, &x, "service_role", 1000);
         assert!(svc.ty("Query").unwrap().field("secretsCollection").is_some(), "no inflection beyond the name: {:?}", svc.ty("Query").unwrap().fields.iter().map(|f| &f.name).collect::<Vec<_>>());
     }

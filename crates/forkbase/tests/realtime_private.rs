@@ -231,7 +231,12 @@ async fn flow(r: &forkbase::Running) {
     let st = wait(&mut y, "presence_state", is("presence_state")).await;
     assert_eq!(st["payload"]["x"]["metas"][0]["name"], "X", "{st}");
     assert_eq!(presence(&mut y, "realtime:lobby", "track", json!({"name": "Y"}), "t2").await["payload"]["status"], "ok");
-    let d = wait(&mut x, "y's join", is("presence_diff")).await;
+    // x first gets its own join diff (Phoenix sends a tracker its own diffs too): wait for y's
+    let d = wait(&mut x, "y's join", |v| {
+        is("presence_diff")(v)
+            && v["payload"]["joins"].as_object().is_some_and(|j| j.values().any(|e| e["metas"][0]["name"] == "Y"))
+    })
+    .await;
     let ykey = d["payload"]["joins"].as_object().unwrap().keys().next().unwrap().clone();
     assert!(!ykey.is_empty(), "an empty key is given one");
     assert_eq!(presence(&mut y, "realtime:lobby", "untrack", json!({}), "t3").await["payload"]["status"], "ok");

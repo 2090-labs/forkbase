@@ -219,6 +219,10 @@ async fn log_drains(r: &forkbase::Running) {
     // a request and a database error, delivered within a few seconds
     let before = got.lock().unwrap().len();
     let _ = t.call(M::GET, "/rest/v1/no_such_table", &t.service, None).await;
+    // (REST refuses an unknown table from its schema cache with PostgREST's own PGRST205, as PostgREST does: that is
+    // an api event, not a database one. A statement the database itself refuses is.)
+    let (s, e) = t.svc(M::POST, "/platform/v1/sql", Some(json!({ "query": "select * from public.no_such_table" }))).await;
+    assert_eq!(s, 400, "{e}");
     let until = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         let all: String = got.lock().unwrap()[before..].iter().map(|(_, b)| String::from_utf8_lossy(b).to_string()).collect();

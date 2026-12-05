@@ -520,16 +520,18 @@ mod tests {
         Sp { entity_id: "https://sp.test".into(), acs: acs.into() }
     }
 
-    /// A real ADFS answer (2048-bit key, RSA-SHA256), from python3-saml's tests (MIT): its signature checks out, and
-    /// any change to the signed assertion breaks it.
+    /// An ADFS answer (RSA-SHA256, exclusive c14n), from ruby-saml's tests (MIT, `adfs_response_sha256.xml`, signed
+    /// there with a 1024-bit test key, so checked with the legacy allowance only): its signature checks out, and any
+    /// change to the signed assertion breaks it.
     #[test]
     fn real_adfs_signature() {
-        let xml = super::tests_data::ADFS_RESPONSE;
+        let xml = super::tests_data::ADFS_RESPONSE_SHA256;
         let doc = Doc::parse(xml).unwrap();
         let a = doc.child(doc.root, ASSERTION, "Assertion").unwrap();
         let s = doc.child(a, xmldsig::DSIG, "Signature").unwrap();
-        let key = xmldsig::cert_key_b64(super::tests_data::ADFS_CERT).unwrap();
-        assert_eq!(xmldsig::verify(&doc, s, std::slice::from_ref(&key), false).unwrap(), a);
+        let key = xmldsig::cert_key_b64(super::tests_data::ADFS_SHA256_CERT).unwrap();
+        assert_eq!(xmldsig::verify(&doc, s, std::slice::from_ref(&key), true).unwrap(), a);
+        assert!(xmldsig::verify(&doc, s, std::slice::from_ref(&key), false).is_err(), "a 1024-bit key is refused for real");
         // the whole flow, at the time it was made
         let sp = sp("https://someone.example.com/endpoint");
         let ex = Expect {
@@ -538,7 +540,7 @@ mod tests {
             request_id: "_fc4a34b0-7efb-012e-caae-782bcb13bb38",
             keys: std::slice::from_ref(&key),
             now: parse_time("2011-06-22T12:49:31Z").unwrap(),
-            legacy_keys: false,
+            legacy_keys: true,
         };
         // (its audience is not ours, so it stops there: everything before it passed)
         let e = read(&doc, &ex).unwrap_err();
@@ -548,10 +550,24 @@ mod tests {
         let d2 = Doc::parse(&changed).unwrap();
         let a2 = d2.child(d2.root, ASSERTION, "Assertion").unwrap();
         let s2 = d2.child(a2, xmldsig::DSIG, "Signature").unwrap();
-        assert!(xmldsig::verify(&d2, s2, std::slice::from_ref(&key), false).unwrap_err().contains("digest"));
+        assert!(xmldsig::verify(&d2, s2, std::slice::from_ref(&key), true).unwrap_err().contains("digest"));
         // another key
         let other = xmldsig::cert_key_b64(super::tests_data::ONELOGIN_CERT).unwrap();
         assert!(xmldsig::verify(&doc, s, &[other], true).is_err());
+    }
+
+    /// python3-saml's `adfs_response.xml` (MIT; used there only to read issuers, never to check a signature) is a real
+    /// ADFS answer (2048-bit key) that was edited and pretty-printed after it was signed: its SignedInfo signature is
+    /// genuine over the unindented SignedInfo, but its DigestValue matches no form of the assertion it carries. It must
+    /// be refused.
+    #[test]
+    fn edited_adfs_answer_is_refused() {
+        let doc = Doc::parse(super::tests_data::ADFS_RESPONSE).unwrap();
+        let a = doc.child(doc.root, ASSERTION, "Assertion").unwrap();
+        let s = doc.child(a, xmldsig::DSIG, "Signature").unwrap();
+        let key = xmldsig::cert_key_b64(super::tests_data::ADFS_CERT).unwrap();
+        let e = xmldsig::verify(&doc, s, std::slice::from_ref(&key), false).unwrap_err();
+        assert!(e.contains("digest"), "{e}");
     }
 
     /// Real OneLogin answers (1024-bit test keys, RSA-SHA1; checked with the legacy allowance only): escaped
@@ -595,6 +611,8 @@ mod tests {
 #[cfg(test)]
 mod tests_data {
     pub const ADFS_RESPONSE: &str = include_str!("testdata/adfs_response.xml");
+    pub const ADFS_RESPONSE_SHA256: &str = include_str!("testdata/adfs_response_sha256.xml");
+    pub const ADFS_SHA256_CERT: &str = include_str!("testdata/adfs_sha256_cert.txt");
     pub const AMPERSANDS: &str = include_str!("testdata/response_with_ampersands.xml");
     pub const SIGNED_MESSAGE: &str = include_str!("testdata/signed_message_response.xml");
     pub const SIGNED_ASSERTION: &str = include_str!("testdata/signed_assertion_response.xml");

@@ -36,7 +36,8 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route(&format!("{PREFIX}/migrations"), get(list).post(apply))
         .route(&format!("{PREFIX}/types"), get(types))
-        .with_state(app)
+        .with_state(app.clone())
+        .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
 
 /// A version: 1 to 32 digits (`20261205120000`, the CLI's timestamp, or `0001`).

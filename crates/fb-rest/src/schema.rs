@@ -294,6 +294,10 @@ fn function(
     for a in args.iter_mut().skip(k.saturating_sub(defaults)) {
         a.has_default = true;
     }
+    // "returns a set" from the declared result, not `proretset`: the Chronos engine (0.9.3) reports `proretset` true
+    // for any function returning a table's row type, `SETOF` or not
+    let declared = result.trim();
+    let set = if declared.starts_with("SETOF ") || declared.starts_with("TABLE(") { true } else { set && declared.is_empty() };
     let shape = result.trim().strip_prefix("SETOF ").unwrap_or(result.trim()).trim().to_string();
     let returns = if shape == "void" {
         Returns::Void

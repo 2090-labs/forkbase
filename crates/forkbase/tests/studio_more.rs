@@ -94,7 +94,7 @@ async fn flow(mode: DbMode) {
     let anon = r.keys.anon.clone();
     let (s, q) = t
         .svc(M::POST, "/platform/v1/sql", Some(json!({ "query": "create table public.claims (id text primary key, amount numeric not null); \
-              insert into public.claims values ('c1', 10), ('c2', 20)" })))
+              insert into public.claims values ('c1', 10), ('c2', 20); grant select on public.claims to anon" })))
         .await;
     assert_eq!(s, 200, "{q}");
 

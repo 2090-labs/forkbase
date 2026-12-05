@@ -169,7 +169,8 @@ pub fn parse_select(s: &str, depth: u8) -> R<Vec<Item>> {
             Some((a, r)) if !a.contains('(') && !r.starts_with(':') => (Some(name(a)?), r.trim()),
             _ => (None, part.as_str()),
         };
-        if spread && alias.is_some() {
+        // `...a:x(y)` and `a:...x(y)` alike: PostgREST refuses an alias on a spread
+        if (spread || rest.starts_with("...")) && alias.is_some() {
             return Err(format!("{part:?}: a spread embed takes no alias (its columns take the parent's names)"));
         }
         if let Some(open) = rest.find('(') {

@@ -783,7 +783,9 @@ pub async fn record(
             .headers()
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse().ok());
+            .and_then(|v| v.parse().ok())
+            // a handler's JSON gets its content-length only when hyper writes it: take the body's exact size
+            .or_else(|| axum::body::HttpBody::size_hint(res.body()).exact());
         if let Some(up) = moved
             && res.status().is_success()
         {
@@ -814,8 +816,15 @@ async fn drain(app: &App, method: &str, path: &str, ms: u64, ua: Option<&str>, r
         serde_json::json!({ "method": method, "path": path, "status": status, "ms": ms, "user_agent": ua }),
     );
     let sql_path = path.starts_with(fb_rest::PREFIX) || path == format!("{PREFIX}/sql") || path == format!("{PREFIX}/migrations");
-    // (only a small body of known length is read: an error's JSON)
-    let small = res.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n <= 256 * 1024);
+    // (only a small body of known length is read: an error's JSON. A handler's JSON has no content-length header
+    // yet here, hyper adds it when writing, so the body's own exact size counts too.)
+    let len = res
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .or_else(|| axum::body::HttpBody::size_hint(res.body()).exact());
+    let small = len.is_some_and(|n| n <= 256 * 1024);
     if status < 400 || !sql_path || !small || !app.observe.drains().wants("database") {
         return res;
     }

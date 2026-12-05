@@ -98,7 +98,8 @@ async fn flow(r: &forkbase::Running) {
     // ---- one to many, the other way, with the embed's own filter, order and limit ----
     let v = t.ok("authors?select=name,books!author_id(title)&books.order=year.desc&books.limit=1&order=id").await;
     assert_eq!(v[0]["books"], json!([{ "title": "Beta" }]), "{v}");
-    let v = t.ok("authors?select=name,books!author_id(title,year)&books.year=gte.2002&order=id").await;
+    // Cy's one book (Delta, 2004) is past the range, so Cy keeps an empty list
+    let v = t.ok("authors?select=name,books!author_id(title,year)&books.year=gte.2002&books.year=lte.2003&order=id").await;
     assert_eq!(names(&v[0]["books"], "title"), ["Beta"], "{v}");
     assert_eq!(v[2]["books"], json!([]), "an author without matching books keeps an empty list: {v}");
     let v = t.ok("authors?select=name,books!author_id(title)&books.or=(year.eq.2001,year.eq.2003)&order=id").await;

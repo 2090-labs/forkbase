@@ -37,7 +37,8 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/advisors"), get(advisors))
         .route(&format!("{PREFIX}/advisors/security"), get(|s: State<App>, h: HeaderMap| by_kind(s, h, Kind::Security)))
         .route(&format!("{PREFIX}/advisors/performance"), get(|s: State<App>, h: HeaderMap| by_kind(s, h, Kind::Performance)))
-        .with_state(app)
+        .with_state(app.clone())
+        .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -616,6 +616,8 @@ pub struct Planner<'c, 'a> {
     write: Option<String>,
     /// A mutation's call of a function returning rows, as the CTE `fr`.
     cte: Option<String>,
+    /// `__type(name:)` named a type the model lacks: the schema may be new, worth reading again.
+    missed_type: bool,
 }
 
 impl<'c, 'a> Planner<'c, 'a> {
@@ -1019,11 +1021,36 @@ impl<'c, 'a> Planner<'c, 'a> {
             }
             let order_by = if ord.is_empty() { String::new() } else { format!(" order by {}", ord.join(", ")) };
             let edge_sql = edge.exprs.join(", ");
-            format!(
-                "(select coalesce(json_agg(r.v), '[]') from (select json_build_array({edge_sql}) as v from {from} as {a} where {}{order_by} limit {} offset {start}) r)",
-                w.join(" and "),
-                n + 1
-            )
+            if corr.is_some() && keyset && matches!(src, Src::Table(_)) {
+                // a relationship's page: its rows picked by key in a subquery (a `where`, not a derived table, which
+                // the Chronos engine can't correlate below the first level), then aggregated in the same order
+                let b = self.alias();
+                let mut wb = vec![base(self, &b)?];
+                if let Some(v) = &after_vals {
+                    wb.push(self.after(b.as_str(), &order, v));
+                }
+                if let Some(v) = &before_vals {
+                    let flipped: Vec<OrderCol> = order.iter().map(OrderCol::flipped).collect();
+                    wb.push(self.after(b.as_str(), &flipped, v));
+                }
+                let ord_b: Vec<String> = order.iter().map(|o| if backward { o.flipped().sql(&b) } else { o.sql(&b) }).collect();
+                let key = |al: &str| t.pk.iter().map(|i| format!("{al}.{}", ident(&t.cols[*i].name))).collect::<Vec<_>>().join(", ");
+                let (ours, theirs) = if t.pk.len() == 1 { (key(&a), key(&b)) } else { (format!("({})", key(&a)), key(&b)) };
+                format!(
+                    "(select coalesce(json_agg(json_build_array({edge_sql}){order_by}), '[]') from {from} as {a} where {} and {ours} in \
+                     (select {theirs} from {from} as {b} where {} order by {} limit {} offset {start}))",
+                    w.join(" and "),
+                    wb.join(" and "),
+                    ord_b.join(", "),
+                    n + 1
+                )
+            } else {
+                format!(
+                    "(select coalesce(json_agg(r.v), '[]') from (select json_build_array({edge_sql}) as v from {from} as {a} where {}{order_by} limit {} offset {start}) r)",
+                    w.join(" and "),
+                    n + 1
+                )
+            }
         } else {
             "null".into()
         };
@@ -1081,6 +1108,7 @@ impl<'c, 'a> Planner<'c, 'a> {
                     .and_then(|(_, v)| self.cx.ast(v))
                     .and_then(|v| v.as_str().map(String::from))
                     .ok_or_else(|| GqlError::at("__type needs name: a String", m.first().pos))?;
+                self.missed_type |= self.model().ty(&name).is_none();
                 return Ok(Plan::Const(introspect::type_named(self.cx, &name, &m.sub())?));
             }
             _ => {}
@@ -1325,6 +1353,8 @@ fn shape_conn(c: &ConnPlan, v: &Value) -> Out {
 pub struct QueryPlan {
     pub stmt: Option<Stmt>,
     fields: Vec<(String, Plan)>,
+    /// `__type(name:)` named a type the model lacks (answered null): a table made a moment ago may be it.
+    pub unknown_type: bool,
 }
 
 impl QueryPlan {
@@ -1336,7 +1366,7 @@ impl QueryPlan {
 }
 
 pub fn plan_query<'a>(cx: &Ctx<'a>, op: &'a Operation) -> R<QueryPlan> {
-    let mut p = Planner { cx, st: Stmt::default(), aliases: 0, depth: 0, write: None, cte: None };
+    let mut p = Planner { cx, st: Stmt::default(), aliases: 0, depth: 0, write: None, cte: None, missed_type: false };
     let sel: Vec<&Selection> = op.selection.iter().collect();
     let mut row = RowSql::default();
     let mut fields = vec![];
@@ -1351,7 +1381,7 @@ pub fn plan_query<'a>(cx: &Ctx<'a>, op: &'a Operation) -> R<QueryPlan> {
         st.sql = format!("select cast({} as text)", row.sql());
         Some(st)
     };
-    Ok(QueryPlan { stmt, fields })
+    Ok(QueryPlan { stmt, fields, unknown_type: p.missed_type })
 }
 
 /// One root field of a mutation: its statement, the most rows it may change, and how to shape its row.
@@ -1397,7 +1427,7 @@ pub fn plan_mutation<'a>(cx: &Ctx<'a>, op: &'a Operation) -> R<Vec<Step>> {
         let fd = mt.field(m.name()).ok_or_else(|| GqlError { unknown_root: true, ..cx.unknown("Mutation", &m.key, &m) })?;
         shape_ok(cx.model, fd, &m)?;
         let args = cx.args(fd, m.first())?;
-        let mut p = Planner { cx, st: Stmt::default(), aliases: 0, depth: 0, write: None, cte: None };
+        let mut p = Planner { cx, st: Stmt::default(), aliases: 0, depth: 0, write: None, cte: None, missed_type: false };
         let mut row = RowSql::default();
         let (plan, at_most) = match &fd.res {
             Res::Insert(ti) => (p.insert(&mut row, *ti, &args, &m)?, None),
@@ -1543,6 +1573,8 @@ mod tests {
         assert!(st.sql.contains("order by t1.\"name\" desc nulls last, t1.\"id\" asc nulls last limit 6 offset 0"), "{}", st.sql);
         assert!(st.sql.contains("where t2.\"blog_id\" = t1.\"id\""), "{}", st.sql);
         assert!(st.sql.contains("from \"public\".\"blog\" as t3 where t3.\"id\" = t2.\"blog_id\" limit 1"), "{}", st.sql);
+        // a relationship's page is picked by key, not from a derived table
+        assert!(st.sql.contains("and t2.\"id\" in (select t4.\"id\" from \"public\".\"blog_post\" as t4 where t4.\"blog_id\" = t1.\"id\" order by t4.\"id\" asc nulls last limit 3 offset 0))"), "{}", st.sql);
         assert!(st.sql.contains("(select count(*) from \"public\".\"blog\" as"), "{}", st.sql);
         assert_eq!(st.params[0], "a\\_%");
         assert_eq!(st.params[1], "5");
@@ -1586,7 +1618,11 @@ mod tests {
     fn introspection_needs_no_statement() {
         let m = model("anon");
         let p = query(&m, "{ __schema { queryType { name } mutationType { name } types { name kind } } __type(name: \"Blog\") { fields { name type { kind ofType { name } } } } }", json!({})).unwrap();
-        assert!(p.stmt.is_none());
+        assert!(p.stmt.is_none() && !p.unknown_type);
+        // a type not in the model answers null, and asks for the schema to be read again (it may be new)
+        let miss = query(&m, "{ __type(name: \"Nope\") { name } }", json!({})).unwrap();
+        assert!(miss.unknown_type);
+        assert_eq!(miss.shape(None).value()["__type"], Value::Null);
         let out = p.shape(None).value();
         assert_eq!(out["__schema"]["queryType"]["name"], "Query");
         assert_eq!(out["__schema"]["mutationType"], Value::Null);

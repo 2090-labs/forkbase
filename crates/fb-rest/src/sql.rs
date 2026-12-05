@@ -206,6 +206,22 @@ impl Sel {
     }
 }
 
+/// Postgres takes at most 100 arguments to a function: 50 key/value pairs to `json_build_object`.
+const MAX_PAIRS: usize = 50;
+
+/// An embedded row of table alias `b` as JSON: `row_to_json(b)` for `*` alone, else `json_build_object` of each
+/// entry of `cols` (its select list, `*` expanded). None: too many entries for one call.
+fn embed_object(b: &str, items: &[Item], cols: &[Sel]) -> Option<String> {
+    if matches!(items, [Item::Star]) {
+        return Some(format!("row_to_json({b})"));
+    }
+    if cols.len() > MAX_PAIRS {
+        return None;
+    }
+    let pairs = cols.iter().map(|c| format!("'{}', {}", c.name.replace('\'', "''"), c.expr)).collect::<Vec<_>>();
+    Some(format!("json_build_object({})", pairs.join(", ")))
+}
+
 /// The embed among `items` reached by `name` (its alias, else its table).
 fn embed_named<'i>(items: &'i [Item], name: &str) -> Option<&'i Item> {
     items.iter().find(|i| i.embed_name() == Some(name))
@@ -283,26 +299,60 @@ impl<'a> Build<'a> {
                         }
                         continue;
                     }
-                    let cols = self.list(st, o, &b, inner, &p, depth + 1, false)?;
-                    let list = cols.iter().map(Sel::sql).collect::<Vec<_>>().join(", ");
-                    let from = format!("select {list} from {} as {b} where {wh}", o.sql());
-                    let expr = if join.one() {
-                        format!("(select row_to_json(e) from ({from} limit 1) e)")
-                    } else {
-                        let sub = self.q.embeds.get(&path_key(&p)).cloned().unwrap_or_default();
-                        let paged = sub.limit.is_some() || sub.offset.is_some();
-                        let mut o_sql = if sub.order.is_empty() && !paged {
-                            String::new()
-                        } else {
-                            self.order(o, &b, &sub.order, inner, depth + 1)?
-                        };
-                        if let Some(l) = sub.limit {
-                            o_sql.push_str(&format!(" limit {l}"));
+                    // Each embed is a scalar subquery over its table that builds the object itself: no derived table
+                    // (`from (select ...) e`), since the Chronos engine resolves a derived table's outer references
+                    // only against the top-level query, and an embed below the first level refers to its parent.
+                    let cols = self.list(st, o, &b, inner, &p, depth + 1, true)?;
+                    let object = embed_object(&b, inner, &cols);
+                    let paging = if join.one() { None } else { self.q.embeds.get(&path_key(&p)).cloned() };
+                    let paged = paging.as_ref().is_some_and(|s| s.limit.is_some() || s.offset.is_some());
+                    let expr = match object {
+                        Some(obj) if join.one() => format!("(select {obj} from {} as {b} where {wh} limit 1)", o.sql()),
+                        Some(obj) if !paged || !o.pk.is_empty() => {
+                            let sub = paging.unwrap_or_default();
+                            let o_sql = if sub.order.is_empty() && !paged {
+                                String::new()
+                            } else {
+                                self.order(o, &b, &sub.order, inner, depth + 1)?
+                            };
+                            let mut wh = wh;
+                            if paged {
+                                // the page's rows, picked by their key in a subquery (a `where`, not a derived
+                                // table), then aggregated in the same order
+                                let pb = format!("p{}", depth + 1);
+                                let pwh = self.embed_where(st, o, &join, a, &pb, depth + 1, inner, &p)?;
+                                let mut p_sql = self.order(o, &pb, &sub.order, inner, depth + 1)?;
+                                if let Some(l) = sub.limit {
+                                    p_sql.push_str(&format!(" limit {l}"));
+                                }
+                                if let Some(f) = sub.offset {
+                                    p_sql.push_str(&format!(" offset {f}"));
+                                }
+                                let key = |al: &str| o.pk.iter().map(|c| qcol(Some(al), c)).collect::<Vec<_>>().join(", ");
+                                let (ours, theirs) = if o.pk.len() == 1 { (key(&b), key(&pb)) } else { (format!("({})", key(&b)), key(&pb)) };
+                                wh = format!("{wh} and {ours} in (select {theirs} from {} as {pb} where {pwh}{p_sql})", o.sql());
+                            }
+                            format!("(select coalesce(json_agg({obj}{o_sql}), '[]') from {} as {b} where {wh})", o.sql())
                         }
-                        if let Some(f) = sub.offset {
-                            o_sql.push_str(&format!(" offset {f}"));
+                        // too many columns for one json_build_object, or a page of a table without a key: a derived
+                        // table (works on Postgres at any depth, on the engine at the first level)
+                        _ => {
+                            let list = cols.iter().map(Sel::sql).collect::<Vec<_>>().join(", ");
+                            let from = format!("select {list} from {} as {b} where {wh}", o.sql());
+                            if join.one() {
+                                format!("(select row_to_json(e) from ({from} limit 1) e)")
+                            } else {
+                                let sub = paging.unwrap_or_default();
+                                let mut o_sql = self.order(o, &b, &sub.order, inner, depth + 1)?;
+                                if let Some(l) = sub.limit {
+                                    o_sql.push_str(&format!(" limit {l}"));
+                                }
+                                if let Some(f) = sub.offset {
+                                    o_sql.push_str(&format!(" offset {f}"));
+                                }
+                                format!("(select coalesce(json_agg(e), '[]') from ({from}{o_sql}) e)")
+                            }
                         }
-                        format!("(select coalesce(json_agg(e), '[]') from ({from}{o_sql}) e)")
                     };
                     out.push(Sel { expr, name, bare: false });
                 }
@@ -751,7 +801,7 @@ mod tests {
         assert!(st.sql.contains("t0.\"n\" > cast($1::text as integer)"), "{}", st.sql);
         assert!(st.sql.contains("t0.\"id\" in (cast($2::text as text), cast($3::text as text))"), "{}", st.sql);
         assert!(st.sql.contains("cast(t0.\"owner\" as text) like cast($4::text as text)"), "{}", st.sql);
-        assert!(st.sql.contains("coalesce(json_agg(e), '[]') from (select t1.\"name\" from \"public\".\"tags\" as t1 where t1.\"note_id\" = t0.\"id\")"), "{}", st.sql);
+        assert!(st.sql.contains("(select coalesce(json_agg(json_build_object('name', t1.\"name\")), '[]') from \"public\".\"tags\" as t1 where t1.\"note_id\" = t0.\"id\")"), "{}", st.sql);
         assert!(st.sql.ends_with("order by t0.\"n\" desc limit 10 offset 0) r"), "{}", st.sql);
         assert_eq!(st.params, vec!["3", "a", "b", "%x%"]);
         assert_eq!(count.unwrap().params.len(), 4);
@@ -759,7 +809,7 @@ mod tests {
         let tags = s.table("public", "tags").unwrap();
         let q = Query::parse(Some("select=name,note:notes(n)")).unwrap();
         let (st, _) = read(&s, tags, &q, 10, 0, false).unwrap();
-        assert!(st.sql.contains("(select row_to_json(e) from (select t1.\"n\" from \"public\".\"notes\" as t1 where t1.\"id\" = t0.\"note_id\" limit 1) e) as \"note\""), "{}", st.sql);
+        assert!(st.sql.contains("(select json_build_object('n', t1.\"n\") from \"public\".\"notes\" as t1 where t1.\"id\" = t0.\"note_id\" limit 1) as \"note\""), "{}", st.sql);
     }
 
     /// orgs <- authors <- books <-> tags (through book_tags), countries <- orgs; books.editor_id -> authors too.
@@ -823,7 +873,8 @@ mod tests {
         let s = library();
         let a = s.table("public", "authors").unwrap();
         let (st, _) = read(&s, a, &Query::parse(Some("select=name,books!author_id(title)")).unwrap(), 10, 0, false).unwrap();
-        assert!(st.sql.contains("coalesce(json_agg(e), '[]') from (select t1.\"title\" from \"public\".\"books\" as t1 where t1.\"author_id\" = t0.\"id\")"), "{}", st.sql);
+        assert!(st.sql.contains("(select coalesce(json_agg(json_build_object('title', t1.\"title\")), '[]') from \"public\".\"books\" as t1 where t1.\"author_id\" = t0.\"id\")"), "{}", st.sql);
+        assert!(!st.sql.contains(") e)"), "no derived tables in embeds: {}", st.sql);
     }
 
     #[test]
@@ -848,7 +899,9 @@ mod tests {
         // the filter narrows the embed, and !inner the books
         assert!(st.sql.contains("where t1.\"id\" = t0.\"author_id\" and t1.\"name\" = cast($1::text as text) limit 1"), "{}", st.sql);
         assert!(st.sql.contains("where exists (select 1 from \"public\".\"authors\" as t1 where t1.\"id\" = t0.\"author_id\" and t1.\"name\" = cast($2::text as text))"), "{}", st.sql);
-        assert!(st.sql.contains("order by t1.\"name\" desc limit 2)"), "{}", st.sql);
+        assert!(st.sql.contains("json_agg(json_build_object('name', t1.\"name\") order by t1.\"name\" desc)"), "{}", st.sql);
+        assert!(st.sql.contains("and t1.\"id\" in (select p1.\"id\" from \"public\".\"tags\" as p1 where exists"), "{}", st.sql);
+        assert!(st.sql.contains("order by p1.\"name\" desc limit 2)"), "{}", st.sql);
         assert!(count.unwrap().sql.contains("where exists"), "the count counts the same rows");
         // an embedded filter that names no embed is refused
         assert!(sql_of("select=title&author.name=eq.x").is_err());

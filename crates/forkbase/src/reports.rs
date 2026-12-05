@@ -6,7 +6,7 @@
 //! - `storage`: bytes and files stored, by bucket; uploads, downloads and egress over time;
 //! - `realtime`: sockets opened, messages sent and received, and the most sockets open at once, over time; what is
 //!   open now;
-//! - `database`: its size, the largest tables, connections, the cache hit ratio, and the slowest statements when
+//! - `database`: its size, the largest tables (the served schemas' first), connections, the cache hit ratio, and the slowest statements when
 //!   `pg_stat_statements` is installed (else left out, with a note);
 //! - `jobs`: job attempts by outcome over time and by function with their durations; agent runs by outcome, by agent,
 //!   with how long they took.
@@ -319,12 +319,19 @@ async fn database(app: &App, notes: &mut Vec<String>) -> Value {
         Ok(r) => out["size_bytes"] = json!(r.get::<_, i64>(0)),
         Err(e) => gap(notes, "the database's size", &e),
     }
+    // the app's own tables (the served schemas) first, largest first, then Forkbase's: its many small system tables
+    // would otherwise fill the list before a young app's tables
+    let served = app.rest.schemas().iter().map(|s| format!("'{}'", s.replace('\'', "''"))).collect::<Vec<_>>().join(", ");
+    let served = if served.is_empty() { "''".to_string() } else { served };
     match c
         .query(
-            "select n.nspname::text, c.relname::text, pg_total_relation_size(c.oid)::bigint, greatest(c.reltuples, 0)::bigint \
-             from pg_class c join pg_namespace n on n.oid = c.relnamespace \
-             where c.relkind in ('r', 'p', 'm') and n.nspname::text not in ('pg_catalog', 'information_schema') \
-             and n.nspname::text not like 'pg_toast%' order by 3 desc, 1, 2 limit 25",
+            &format!(
+                "select n.nspname::text, c.relname::text, pg_total_relation_size(c.oid)::bigint, greatest(c.reltuples, 0)::bigint \
+                 from pg_class c join pg_namespace n on n.oid = c.relnamespace \
+                 where c.relkind in ('r', 'p', 'm') and n.nspname::text not in ('pg_catalog', 'information_schema') \
+                 and n.nspname::text not like 'pg_toast%' \
+                 order by case when n.nspname::text in ({served}) then 0 else 1 end, 3 desc, 1, 2 limit 25"
+            ),
             &[],
         )
         .await

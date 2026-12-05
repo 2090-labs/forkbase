@@ -44,7 +44,8 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/vault/secrets"), get(list).post(create))
         .route(&format!("{PREFIX}/vault/secrets/{{id}}"), get(one).patch(change).delete(remove))
         .route(&format!("{PREFIX}/vault/secrets/{{id}}/reveal"), post(reveal))
-        .with_state(app)
+        .with_state(app.clone())
+        .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
 
 // ---- the key ------------------------------------------------------------------------------------------------------

@@ -502,11 +502,58 @@ pub enum Key {
     Ec(Vec<u8>),
 }
 
+/// One DER element at the start of `b`: its tag, its content, and its whole encoding.
+fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *b.first()?;
+    let first = *b.get(1)?;
+    let (len, head) = if first < 0x80 {
+        (first as usize, 2)
+    } else {
+        let k = (first & 0x7f) as usize;
+        if k == 0 || k > 4 {
+            return None;
+        }
+        let mut n = 0usize;
+        for j in 0..k {
+            n = (n << 8) | *b.get(2 + j)? as usize;
+        }
+        (n, 2 + k)
+    };
+    let end = head.checked_add(len)?;
+    Some((tag, b.get(head..end)?, &b[..end]))
+}
+
+/// The `SubjectPublicKeyInfo` encoding inside a certificate. The certificate's own signature is never checked (the
+/// key is trusted because it was configured, not because of who issued it), so only the path to the key is read:
+/// identity providers' self-signed certificates carry odd signature algorithms (python3-saml's OneLogin test
+/// certificate signs with OID `0.0`, which a full X.509 parser refuses).
+fn cert_spki(der: &[u8]) -> Option<&[u8]> {
+    let (0x30, cert, whole) = tlv(der)? else { return None };
+    if whole.len() != der.len() {
+        return None;
+    }
+    let (0x30, mut tbs, _) = tlv(cert)? else { return None };
+    // [0] version (optional)
+    if tbs.first() == Some(&0xa0) {
+        tbs = &tbs[tlv(tbs)?.2.len()..];
+    }
+    // serialNumber, signature, issuer, validity, subject
+    for want in [0x02, 0x30, 0x30, 0x30, 0x30] {
+        let (tag, _, all) = tlv(tbs)?;
+        if tag != want {
+            return None;
+        }
+        tbs = &tbs[all.len()..];
+    }
+    let (0x30, _, spki) = tlv(tbs)? else { return None };
+    Some(spki)
+}
+
 /// The public key in an X.509 certificate (DER).
 pub fn cert_key(der: &[u8]) -> Result<Key, String> {
     use x509_cert::der::Decode;
-    let c = x509_cert::Certificate::from_der(der).map_err(|e| format!("the certificate can't be read: {e}"))?;
-    let spki = &c.tbs_certificate.subject_public_key_info;
+    let spki = cert_spki(der).ok_or("the certificate can't be read (it is not an X.509 certificate)")?;
+    let spki = x509_cert::spki::SubjectPublicKeyInfoOwned::from_der(spki).map_err(|e| format!("the certificate's key can't be read: {e}"))?;
     let bits = spki.subject_public_key.raw_bytes().to_vec();
     match spki.algorithm.oid.to_string().as_str() {
         "1.2.840.113549.1.1.1" => {
