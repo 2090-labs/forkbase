@@ -18,7 +18,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Table editor** | browse rows with several filters; edit a cell in place (double-click) or a whole row; JSON values in a viewer; follow a foreign key to its row; drag a column's edge to size it; import and export CSV. **Structure**: make, change and delete tables and columns without SQL, open or close a table to the API |
 | **API docs** | each table's REST calls in JavaScript, Python and curl with the project's URL and keys; auth and storage; turn realtime on per table |
 | **API docs, GraphQL** | a GraphiQL-style page for [`/graphql/v1`](graphql.md): a query editor, variables, the answer, and a schema explorer; as the anon key or (admins) the service key |
-| **SQL editor** | run SQL as the database owner; a result per statement; snippets kept in the browser; ⌘↵ runs |
+| **SQL editor** | run SQL as the database owner; a result per statement; ⌘↵ runs; [snippets](#sql-snippets) saved on the server, in folders, shared with the team or not; an [assistant](#sql-assistant) that writes, explains and fixes SQL |
 | **Database** | a schema diagram (tables, their keys and the foreign keys between them); indexes, views, functions, triggers, enums and roles per schema, each with its definition |
 | **Database, Backups** | chronos mode: checkpoints, restore main to a checkpoint or a time, back up the engine's folder while it serves. postgres mode: download a `pg_dump` |
 | **Database, Connection** | the database URL (with where its password is, never the password), host, port, pooler; the HTTP URLs and keys |
@@ -38,6 +38,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
 | **Agents, Connected apps** | MCP clients that were granted access; disconnect them |
 | **Jobs** | jobs with each attempt's output (live while it runs) and a timeline of its steps; functions (deploy, run); schedules; triggers |
+| **Reports** | [charts per area](#reports): API, auth, storage, realtime, database, jobs and agents, over the last hour, day or week |
 | **Logs** | API requests (time range, status and method facets, a histogram, each request's detail, live tail), sign-in events, agent events |
 | **Settings** | API keys, signing keys; **Team** (members and roles); **Audit log** |
 
@@ -85,6 +86,65 @@ its own with its own database, keys, auth users, storage, agents and jobs, run b
 Names are 2 to 32 lowercase letters, digits and dashes; at most 50 projects. Making, restarting and deleting are for
 admins. The CLI: [`forkbase project`](cli.md#forkbase-project-listcreatedelete).
 
+## SQL snippets
+
+The SQL editor saves snippets on the server, so they follow you to any browser. Each has a name, its SQL, an optional
+folder and an owner: the member who saved it, or the service key. **Share with team** lets every member read it;
+only its owner renames, changes, shares or deletes it, and anyone else saves a copy. Snippets an older dashboard kept
+in the browser are offered once: **Move to the server** uploads them, **Not now** asks again next session.
+
+Over HTTP (an admin's key or the service key, as for SQL):
+
+| Route | |
+|---|---|
+| `GET /platform/v1/snippets?folder=&q=` | your own snippets and those shared with the team, most recently changed first; `q` finds by name or SQL. `{snippets, folders}` |
+| `POST /platform/v1/snippets` | `{"name", "sql", "folder"?, "shared"?}` saves one (201, id `snp_...`). At most 2,000 per owner |
+| `GET /platform/v1/snippets/{id}` | one |
+| `PATCH /platform/v1/snippets/{id}` | `{"name"?, "sql"?, "folder"?, "shared"?}`; a null `folder` takes it out of its folder. Owner only (403 otherwise) |
+| `DELETE /platform/v1/snippets/{id}` | owner only (204) |
+
+A snippet is `{id, name, sql, folder, owner: {kind: member, id, email} | {kind: service}, shared, mine, created_at,
+updated_at}` (times in milliseconds). Unknown fields are refused.
+
+## SQL assistant
+
+The assistant button in the SQL editor opens a panel: describe a query and it writes the SQL (**Insert** at the
+cursor or **Replace** the editor), **Explain** the selected SQL, or **Fix** the last error. It never runs anything;
+you read the SQL and run it yourself.
+
+It uses a model connection of the [gateway](gateway.md) (kind `anthropic`, `openai` or `openai_compatible`; add one
+under **Settings, Connections**). With several, set `gateway.assistant_model` to `connection/model`; with one
+Anthropic connection the default model is `claude-sonnet-5-5`. The model is sent the served schemas: tables, columns
+and their types, primary and foreign keys and row level security policies, cut to about 24 KB. No rows are sent.
+Calls aren't counted against any agent run.
+
+| Route | |
+|---|---|
+| `GET /platform/v1/sql/assist` | whether a model is ready: `{ready, model, connection, kind}`, or `{ready: false, code, message}` |
+| `POST /platform/v1/sql/assist` | `{"prompt", "mode": "generate"\|"explain"\|"fix", "sql"?, "error"?, "model"?, "stream"?}`. `{sql, explanation, model, mode}`; with `"stream": true` or `Accept: text/event-stream`, server-sent events `model`, `delta` (text as it comes), `done` (`{sql, explanation}`) or `error` |
+
+With no model connection it answers 400 `no_model_connection`, saying where to add one; a provider's failure is 502
+`model_failed`. Admins and the service key only.
+
+## Reports
+
+**Reports** has a page per area, each over the last hour, day or week (`range=1h|24h|7d`), from what the server
+already records:
+
+| Kind | Shows |
+|---|---|
+| `api` | requests, 4xx and 5xx, p50, p95 and p99 latency over time; per route group (`rest`, `auth`, `storage`, `realtime`, `agents`, `jobs`, `functions`, `platform`, ...) with its status codes |
+| `auth` | sign-ups, sign-ins and failed sign-ins over time, by provider (`email`, `google`, `github`, ...), the reasons sign-ins failed, users and active users |
+| `storage` | uploads, downloads, bytes uploaded and egress over time; bytes and files stored, per bucket |
+| `realtime` | connections opened, messages sent and received, the most open at once; open connections and channels now |
+| `database` | database size, the 25 largest tables, connections by state, cache hit ratio, and the slowest queries when `pg_stat_statements` is installed (left out with a note otherwise) |
+| `jobs` (also `agents`) | job attempts, failures and durations (p50, p95) by function, queued and running now; agent runs by outcome and by agent |
+
+`GET /platform/v1/reports/{kind}?range=` answers `{kind, range, step_ms, ..., notes}`; `notes` says what couldn't be
+read and why. API, storage and realtime counts are kept in memory a minute at a time for a week, per server, and
+start again when it restarts; auth, database, jobs and agents come from the database. Failed social sign-ins that
+never reach Forkbase's callback aren't counted.
+
 ## `/platform/v1`
 
 What the dashboard calls besides the public APIs. Service key or a member key.
@@ -110,6 +170,7 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `GET /platform/v1/projects` | the main project and every other: database, state, size, URL |
 | `POST /platform/v1/projects` | `{"name", "database"}` makes one and starts it (admin) |
 | `POST /platform/v1/projects/{name}/restart`, `DELETE /platform/v1/projects/{name}` | restart or delete one (admin) |
+| `/platform/v1/snippets`, `/platform/v1/sql/assist`, `/platform/v1/reports/{kind}` | [snippets](#sql-snippets), [the assistant](#sql-assistant), [reports](#reports) |
 | `GET /platform/v1/vault/secrets`; `POST`; `GET`, `PATCH`, `DELETE /vault/secrets/{id}`; `POST /vault/secrets/{id}/reveal` | the [vault](vault.md): secrets without their values; changes and reveals for admins, audited |
 | `GET /platform/v1/advisors?type=security\|performance` | the [advisors](advisors.md)' lints, each with SQL that fixes it |
 | `GET /realtime/v1/inspect` | connected clients, channels, recent messages (metadata only), tables sending changes |
