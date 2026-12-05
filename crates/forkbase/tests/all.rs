@@ -12,6 +12,7 @@ mod builder;
 mod chat;
 mod claims;
 mod daily;
+mod dashboard_fixes;
 mod declared;
 mod e2e;
 mod evalruns;

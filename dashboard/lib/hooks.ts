@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, ApiError } from "./api";
+import { collect } from "./paging";
 
 export type Load<T> = { data: T | undefined; error: ApiError | null; loading: boolean; reload: () => Promise<void> };
 
@@ -40,6 +41,62 @@ export function useApi<T = any>(path: string | null, every?: number): Load<T> {
     return () => clearInterval(t);
   }, [every, path, reload]);
   return { data, error, loading, reload };
+}
+
+export type Paged<T> = Load<T[]> & { more: (() => Promise<void>) | null };
+
+/**
+ * A list the server pages newest first (`?before=<cursor>`, each page answering `next`): the first page, again every
+ * `every` ms, and `more` (null when there is nothing more) to load the page after the last one. A reload loads as many
+ * pages as are shown, from the top, so new items push in and none are skipped. `all`: every page, up to `cap`.
+ */
+export function usePaged<T>(path: string | null, key: string, opts: { every?: number; limit?: number; all?: boolean; cap?: number } = {}): Paged<T> {
+  const { every, limit = 500, all = false, cap = 40 } = opts;
+  const [data, setData] = useState<T[]>();
+  const [next, setNext] = useState<string | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [loading, setLoading] = useState(!!path);
+  const pages = useRef(1);
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    if (!path) return;
+    const me = ++seq.current;
+    setLoading(true);
+    const sep = path.includes("?") ? "&" : "?";
+    try {
+      const got = await collect<T>(async (before) => {
+        const r = await api<Record<string, any>>(`${path}${sep}limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+        return { items: (r?.[key] ?? []) as T[], next: (r?.next as string | null | undefined) ?? null };
+      }, all ? cap : pages.current);
+      if (me === seq.current) {
+        setData(got.items);
+        setNext(got.next);
+        setError(null);
+      }
+    } catch (e) {
+      if (me === seq.current) setError(e as ApiError);
+    } finally {
+      if (me === seq.current) setLoading(false);
+    }
+  }, [path, key, limit, all, cap]);
+  useEffect(() => {
+    pages.current = 1;
+    setData(undefined);
+    setNext(null);
+    void load();
+  }, [load]);
+  useEffect(() => {
+    if (!every || !path) return;
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, every);
+    return () => clearInterval(t);
+  }, [every, path, load]);
+  const more = useCallback(async () => {
+    pages.current++;
+    await load();
+  }, [load]);
+  return { data, error, loading, reload: load, more: next && !all ? more : null };
 }
 
 /** The page's query string (a static export has no server to read it), and a setter that keeps history. Next

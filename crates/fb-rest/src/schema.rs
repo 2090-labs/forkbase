@@ -12,6 +12,8 @@ pub struct Column {
     pub ty: String,
     pub nullable: bool,
     pub has_default: bool,
+    /// A generated column (`generated always as (...) stored`): the database computes it, a write can't set it.
+    pub generated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -160,7 +162,23 @@ pub async fn load(db: &Db, schemas: &[String]) -> Result<Schema, DbError> {
             let has_default = r.get::<_, Option<String>>(6).is_some();
             if let Some(tab) = out.tables.get_mut(&(s.clone(), t)) {
                 let ty = type_of(dt.as_deref().unwrap_or(""), us.as_deref().unwrap_or(""), udt.as_deref().unwrap_or(""));
-                tab.columns.push(Column { name, ty, nullable, has_default });
+                tab.columns.push(Column { name, ty, nullable, has_default, generated: false });
+            }
+        }
+        // generated columns, on their own: a database whose catalog lacks `is_generated` still serves its tables
+        if let Ok(rows) = c
+            .query(
+                "select table_name, column_name from information_schema.columns \
+                 where table_schema = $1 and is_generated = 'ALWAYS'",
+                &[s],
+            )
+            .await
+        {
+            for r in rows {
+                let (t, name): (String, String) = (r.get(0), r.get(1));
+                if let Some(col) = out.tables.get_mut(&(s.clone(), t)).and_then(|t| t.columns.iter_mut().find(|c| c.name == name)) {
+                    col.generated = true;
+                }
             }
         }
         let pks = c
@@ -295,7 +313,7 @@ fn function(
             args.push(Arg { name: n.clone(), ty: ty.clone(), has_default: false });
         }
         if matches!(m, 'o' | 'b' | 't') {
-            outs.push(Column { name: n, ty: ty.unwrap_or_else(|| "text".into()), nullable: true, has_default: false });
+            outs.push(Column { name: n, ty: ty.unwrap_or_else(|| "text".into()), nullable: true, has_default: false, generated: false });
         }
     }
     let k = args.len();

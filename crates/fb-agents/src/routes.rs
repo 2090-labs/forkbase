@@ -125,10 +125,11 @@ async fn create_run(State(a): State<Agents>, h: HeaderMap, b: axum::body::Bytes)
     Ok((StatusCode::CREATED, Json(v)).into_response())
 }
 
+/// `GET /runs?status=&limit=&before=`: newest first; a full page answers `next`, the `before` of the page after it.
 async fn list_runs(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
     let who = a.who(&h).await?;
     let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100);
-    ok(a.list_runs(&who, q.get("status").map(String::as_str), limit).await?)
+    ok(a.list_runs_before(&who, q.get("status").map(String::as_str), limit, q.get("before").map(String::as_str)).await?)
 }
 
 async fn get_run(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {

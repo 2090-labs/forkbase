@@ -776,7 +776,7 @@ mod tests {
     use crate::schema::{Column, Fk};
 
     fn schema() -> Schema {
-        let col = |n: &str, ty: &str| Column { name: n.into(), ty: ty.into(), nullable: true, has_default: false };
+        let col = |n: &str, ty: &str| Column { name: n.into(), ty: ty.into(), nullable: true, has_default: false, generated: false };
         let mut s = Schema::default();
         s.tables.insert(
             ("public".into(), "notes".into()),
@@ -832,7 +832,7 @@ mod tests {
 
     /// orgs <- authors <- books <-> tags (through book_tags), countries <- orgs; books.editor_id -> authors too.
     fn library() -> Schema {
-        let col = |n: &str| Column { name: n.into(), ty: "text".into(), nullable: true, has_default: false };
+        let col = |n: &str| Column { name: n.into(), ty: "text".into(), nullable: true, has_default: false, generated: false };
         let mut s = Schema::default();
         let mut table = |name: &str, cols: &[&str], pk: &[&str]| {
             s.tables.insert(
@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn wide_embeds_and_keyless_pages_need_no_derived_table() {
-        let col = |n: String| Column { name: n, ty: "text".into(), nullable: true, has_default: false };
+        let col = |n: String| Column { name: n, ty: "text".into(), nullable: true, has_default: false, generated: false };
         let mut s = library();
         let wide: Vec<String> = (0..60).map(|i| format!("c{i}")).collect();
         s.tables.insert(

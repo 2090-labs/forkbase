@@ -13,6 +13,16 @@
   (and supabase-py, supabase_flutter) turn it into a `data:image/svg+xml;utf-8,` data URL for `<img src>`. Not a
   format change: an end-to-end test now runs supabase-js's own `auth.mfa.enroll()` in both database modes and checks
   the prefix appears once, and the auth docs say who adds it.
+- Dashboard fixes, each checked in both database modes. Approvals lists past 500 runs: the held inbox loads every
+  held run, the other tabs load 500 at a time with "Load more", and the counts and "merged on policy alone" come from
+  the server over every run (`GET /agents/v1/runs?before=<run id>` pages newest first by `(created_at, id)` and
+  answers `next`; `/platform/v1/project` has `counts.runs`, each status and `by_policy`). The table editor keeps
+  integers past 2^53 (and long decimals) inside JSON, jsonb and array cells exact when it shows, copies, exports and
+  writes them back, and still sends only the fields that were edited. Generated columns are read-only in the table
+  editor, row form and CSV import (`/platform/v1/tables` marks them `generated`, from `is_generated`, on Postgres and
+  on the Chronos engine). Logs' agent events load past 1,000: from the range's start, a page at a time with an
+  advancing `after` cursor (the events API's `(created_at, id)` `next`), then the new ones every 5 s. Storage drops a folder listing that answers after another
+  folder opened, so a slow listing no longer replaces the folder on screen.
 
 ## 0.8.1 (2026-12-05)
 

@@ -1,6 +1,8 @@
 // Calls to the Forkbase server with the service key the operator signed in with. The key lives in sessionStorage
 // (gone when the tab closes) unless "remember" was ticked; it never leaves this origin.
 
+import { jsonText } from "./exact-json";
+
 const KEY = "fb.key";
 const API = "fb.api";
 
@@ -100,7 +102,8 @@ export async function call(path: string, o: Opts = {}): Promise<Response> {
   if (o.body !== undefined) {
     if (o.raw) body = o.body;
     else {
-      body = JSON.stringify(o.body);
+      // jsonText: a big number inside a json or array value goes back exactly as it was read
+      body = jsonText(o.body);
       headers["content-type"] = "application/json";
     }
   }
@@ -134,54 +137,8 @@ export async function api<T = any>(path: string, o: Opts = {}): Promise<T> {
   }
 }
 
-/**
- * JSON.parse for a list of rows, where a row's own value that a JS number can't hold exactly (a bigint past 2^53, a
- * numeric with more digits than a double keeps) stays exact, as its decimal string. Only the rows' top-level values
- * are touched: numbers inside a json or jsonb value keep their JSON type.
- */
-export function parseLossless(text: string): any {
-  let out = "";
-  let depth = 0;
-  let i = 0;
-  let inStr = false;
-  while (i < text.length) {
-    const ch = text[i];
-    if (inStr) {
-      out += ch;
-      if (ch === "\\") {
-        out += text[i + 1] ?? "";
-        i += 2;
-        continue;
-      }
-      if (ch === '"') inStr = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') inStr = true;
-    else if (ch === "[" || ch === "{") depth++;
-    else if (ch === "]" || ch === "}") depth--;
-    else if (ch === "-" || (ch >= "0" && ch <= "9")) {
-      let j = i + 1;
-      while (j < text.length && /[0-9.eE+-]/.test(text[j])) j++;
-      const lit = text.slice(i, j);
-      out += depth === 2 && !exact(lit) ? `"${lit}"` : lit;
-      i = j;
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return JSON.parse(out);
-}
-
-/** Whether a JSON number literal survives a JS number unchanged (1.50 and 1.5 count as the same value). */
-function exact(lit: string): boolean {
-  const n = Number(lit);
-  if (!Number.isFinite(n)) return false;
-  if (/^-?\d+$/.test(lit)) return Number.isSafeInteger(n);
-  const digits = lit.replace(/^-/, "").replace(/[eE].*$/, "").replace(".", "").replace(/^0+/, "").replace(/0+$/, "");
-  return digits.length <= 15;
-}
+/** Rows from the REST API, losslessly: see `exact-json.ts`. */
+export { Big, jsonText, parseExact, parseRows as parseLossless } from "./exact-json";
 
 // ---- shapes ----
 
@@ -199,13 +156,23 @@ export type Project = {
   engine: { version: string | null; ok: boolean } | null;
   agents: boolean;
   schemas: string[];
-  counts: { tables: number; users: number | null; buckets: number | null; agents: number | null; held: number | null; functions: number | null };
+  counts: {
+    tables: number;
+    users: number | null;
+    buckets: number | null;
+    agents: number | null;
+    held: number | null;
+    functions: number | null;
+    /** every run by status, and `by_policy`: merges (and undone merges) a policy made alone; absent before 0.9 */
+    runs?: Record<string, number> | null;
+  };
 };
 
 export type Role = "owner" | "admin" | "operator" | "viewer";
 export type Me = { kind: "service" | "member"; role: Role; email?: string; id?: string };
 
-export type Column = { name: string; type: string; nullable: boolean; has_default: boolean; pk: boolean };
+/** `generated`: a generated column (`generated always as (...) stored`), which no write may set. */
+export type Column = { name: string; type: string; nullable: boolean; has_default: boolean; pk: boolean; generated?: boolean };
 export type Table = {
   schema: string;
   name: string;

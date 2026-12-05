@@ -295,27 +295,49 @@ impl Agents {
         Ok(Some(json!({ "role": role, "settings": settings })))
     }
 
-    /// `GET /runs`.
+    /// `GET /runs`: the newest runs.
     pub async fn list_runs(&self, who: &Who, status: Option<&str>, limit: i64) -> Res<Value> {
+        self.list_runs_before(who, status, limit, None).await
+    }
+
+    /// `GET /runs?status=&limit=&before=<run id>`: newest first. `before` pages on from a run listed last, by
+    /// `(created_at, id)`, so runs made in the same millisecond are neither skipped nor listed twice.
+    pub async fn list_runs_before(&self, who: &Who, status: Option<&str>, limit: i64, before: Option<&str>) -> Res<Value> {
         let c = self.db().conn().await?;
         let limit = limit.clamp(1, 500);
+        // the cursor: the run's own (created_at, id); none means from the newest
+        let (at, bid): (i64, String) = match before.filter(|b| !b.is_empty()) {
+            None => (i64::MAX, String::new()),
+            Some(b) => match c.query_opt("select created_at from agents.runs where id = $1", &[&b]).await? {
+                Some(r) => (r.get(0), b.to_string()),
+                None => return Err(Fail::bad(format!("before: no run {b}"))),
+            },
+        };
+        let page = "($4::text = '' or created_at < $3 or (created_at = $3 and id < $4))";
         let rows = match who {
             Who::Service => {
                 c.query(
-                    &format!("select {COLUMNS} from agents.runs where ($1::text is null or status = $1) order by created_at desc limit $2"),
-                    &[&status, &limit],
+                    &format!(
+                        "select {COLUMNS} from agents.runs where ($1::text is null or status = $1) and {page} \
+                         order by created_at desc, id desc limit $2"
+                    ),
+                    &[&status, &limit, &at, &bid],
                 )
                 .await?
             }
             Who::Agent(a) => {
                 c.query(
-                    &format!("select {COLUMNS} from agents.runs where agent_id = $3 and ($1::text is null or status = $1) order by created_at desc limit $2"),
-                    &[&status, &limit, &a.id],
+                    &format!(
+                        "select {COLUMNS} from agents.runs where agent_id = $5 and ($1::text is null or status = $1) and {page} \
+                         order by created_at desc, id desc limit $2"
+                    ),
+                    &[&status, &limit, &at, &bid, &a.id],
                 )
                 .await?
             }
             Who::Run(id) => c.query(&format!("select {COLUMNS} from agents.runs where id = $1"), &[id]).await?,
         };
+        let full = rows.len() as i64 >= limit && !matches!(who, Who::Run(_));
         let runs: Vec<Run> = rows.iter().map(row).collect();
         let modes = self.modes(&runs.iter().map(|r| r.id.clone()).collect::<Vec<_>>()).await?;
         let list: Vec<Value> = runs
@@ -326,7 +348,9 @@ impl Agents {
                 v
             })
             .collect();
-        Ok(json!({ "runs": list }))
+        // a full page: there may be more before its last run
+        let next = if full { runs.last().map(|r| r.id.clone()) } else { None };
+        Ok(json!({ "runs": list, "next": next }))
     }
 
     /// `POST /runs/:id/sql`: SQL in the run's world, as its engine agent.
