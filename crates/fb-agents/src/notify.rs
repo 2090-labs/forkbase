@@ -21,6 +21,10 @@ use std::time::Duration;
 /// The longest a delivery waits before its next try, and how many tries it gets.
 const MAX_WAIT_S: i64 = 3600;
 const TRIES: i32 = 12;
+/// How long a claim on the engine's outbox lasts: what a process that stopped mid-batch delays its effects by. Keeping
+/// a batch takes well under a second (a pool wait at most 30 s); the claim is idempotent: one that runs out is claimed
+/// again and kept once.
+const CLAIM_LEASE: &str = "1 minute";
 
 /// Whether a webhook listening for `filter` hears `event`.
 pub fn matches(filter: &str, event: &str) -> bool {
@@ -164,34 +168,54 @@ impl Agents {
         Ok((c["run"].as_str().unwrap_or_default().to_string(), c["for"].as_str().unwrap_or("link").to_string()))
     }
 
-    /// Effects the engine queued: claims them, records each as an event, acknowledges them.
+    /// Effects the engine queued: claims them, records each as an event, acknowledges them. An effect that can't be
+    /// kept (the database busy or away) goes back to the outbox at once, to be claimed again on the next pass; the
+    /// others in its batch go on. A claim that is never answered (this process stopped) runs out after `CLAIM_LEASE`.
     async fn take_effects(&self) -> Res<usize> {
         if self.engine().url().is_none() {
             return Ok(0);
         }
-        let rows = self.engine().sql("claim outbox limit 20 lease '5 minutes' idempotent", vec![], None).await?;
-        let mut done = vec![];
+        let rows = self.engine().sql(&format!("claim outbox limit 20 lease '{CLAIM_LEASE}' idempotent"), vec![], None).await?;
+        let (mut done, mut again) = (vec![], vec![]);
         for r in &rows {
             let Some(id) = r["id"].as_str().map(String::from) else { continue };
-            let channel = r["channel"].as_str().unwrap_or("effect");
-            let run = r["merged_from"].as_str();
-            let payload: Value = match &r["payload"] {
-                Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
-                v => v.clone(),
-            };
-            let data = json!({ "id": id, "channel": channel, "payload": payload, "world": run, "approved": r["approved"] });
-            // the built-in channels: kept as an action for the gateway to send (once: the effect's id is its key)
-            if self.performs(channel, queued_at(&id)).await? {
-                self.keep_action(&id, run_of_world(run), channel, &payload).await?;
+            match self.take_effect(&id, r).await {
+                Ok(()) => done.push(crate::lit(&id)),
+                Err(e) => {
+                    tracing::warn!(effect = %id, "keeping an effect the engine released (claimed again shortly): {}", e.message);
+                    again.push(format!("{} attempt {}", crate::lit(&id), r["attempts"].as_i64().unwrap_or(1)));
+                }
             }
-            // the effect's id is its event's id: claimed twice, it is recorded once
-            self.try_emit(&format!("eff_{id}"), &format!("effect.{channel}"), run, &data).await?;
-            done.push(crate::lit(&id));
         }
         if !done.is_empty() {
             self.engine().sql(&format!("ack outbox {}", done.join(", ")), vec![], None).await?;
         }
+        if !again.is_empty() {
+            // queued again now rather than when the lease runs out; if this fails too, the lease still does it
+            if let Err(e) = self.engine().sql(&format!("retry outbox {}", again.join(", ")), vec![], None).await {
+                tracing::warn!("handing effects back to the engine's outbox: {}", e.message);
+            }
+            return Err(Fail::internal(format!("{} of {} effects weren't kept", again.len(), rows.len())));
+        }
         Ok(rows.len())
+    }
+
+    /// One claimed effect: kept as an action if Forkbase performs it, and recorded as an event (both once, by its id).
+    async fn take_effect(&self, id: &str, r: &Value) -> Res<()> {
+        let channel = r["channel"].as_str().unwrap_or("effect");
+        let run = r["merged_from"].as_str();
+        let payload: Value = match &r["payload"] {
+            Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
+            v => v.clone(),
+        };
+        let data = json!({ "id": id, "channel": channel, "payload": payload, "world": run, "approved": r["approved"] });
+        // the built-in channels: kept as an action for the gateway to send (once: the effect's id is its key)
+        if self.performs(channel, queued_at(id)).await? {
+            self.keep_action(id, run_of_world(run), channel, &payload).await?;
+        }
+        // the effect's id is its event's id: claimed twice, it is recorded once
+        self.try_emit(&format!("eff_{id}"), &format!("effect.{channel}"), run, &data).await?;
+        Ok(())
     }
 }
 
