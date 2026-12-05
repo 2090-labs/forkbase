@@ -36,6 +36,7 @@ export type Row =
   | { type: "group"; id: string; t: number; runs: RunNode[]; agents: string[]; open: boolean }
   | { type: "mark"; id: string; t: number; m: MarkNode }
   | { type: "bcreate"; id: string; t: number; b: BranchNode }
+  | { type: "bdelete"; id: string; t: number; b: BranchNode }
   | { type: "bmig"; id: string; t: number; b: BranchNode; mig: Mig };
 export type EventRow = Exclude<Row, { type: "sep" }>;
 
@@ -79,6 +80,7 @@ export function buildRows(h: History, f: Filters, agents: Map<string, Agent>, ex
   if (f.kinds.has("branches") && !f.agent)
     for (const b of h.branches) {
       if (b.start !== null && keep(b.start) && matches(f.text, b.name, "branch")) ev.push({ type: "bcreate", id: b.id, t: b.start, b });
+      if (b.deletedAt !== null && keep(b.deletedAt) && matches(f.text, b.name, "branch", "deleted")) ev.push({ type: "bdelete", id: `bgone:${b.id}`, t: b.deletedAt, b });
       for (const m of b.own) if (keep(m.applied_at) && matches(f.text, b.name, m.name, m.version)) ev.push({ type: "bmig", id: `bmig:${b.name}:${m.version}`, t: m.applied_at, b, mig: m });
     }
   if (!f.agent)
@@ -192,32 +194,39 @@ export function geometry(rows: Row[], h: History, rowH: number, sepH: number): G
   };
   const lanes: Lane[] = [];
   const nodeCol = new Map<string, number>();
+  // by branch id; main's migrations merged from a branch, by version, to the branch they came from
   const branchCol = new Map<string, number>();
   const branchMerge = new Map<number, number>();
+  const mergedFrom = new Map<string, string>();
+  for (const b of h.branches) for (const m of b.merges) mergedFrom.set(m.version, b.id);
 
-  // branches first: a running branch holds its column from the top down to where it was made
-  const seen = new Set<string>();
+  // branches first: a running branch holds its column from the top down to where it was made, a deleted one from
+  // where it was deleted
   for (const b of h.branches) {
-    const at = rows.findIndex((r) => (r.type === "bcreate" || r.type === "bmig") && r.b.name === b.name);
-    const mergedHere = rows.findIndex((r) => r.type === "mark" && r.m.kind === "migration" && r.m.fromBranch === b.name);
+    const mine = (r: Row) => (r.type === "bcreate" || r.type === "bmig" || r.type === "bdelete") && r.b.id === b.id;
+    const at = rows.findIndex(mine);
+    const mergedHere = rows.findIndex((r) => r.type === "mark" && r.m.kind === "migration" && mergedFrom.get(r.m.mig.version) === b.id);
     if (at === -1 && mergedHere === -1) continue;
-    const create = rows.findIndex((r) => r.type === "bcreate" && r.b.name === b.name);
+    const create = rows.findIndex((r) => r.type === "bcreate" && r.b.id === b.id);
+    const gone = rows.findIndex((r) => r.type === "bdelete" && r.b.id === b.id);
     const fork = create === -1 ? n : forkAt(create, b.start ?? -Infinity);
-    const c = take(-1, fork);
-    branchCol.set(b.name, c);
-    seen.add(b.name);
-    lanes.push({ id: b.id, col: c, top: create === -1 ? -1 : create, fork, toTop: b.status === "running" || create === -1, tone: "branch", dash: false, merge: "none", quiet: false });
+    const top = gone !== -1 ? gone : create;
+    const toTop = b.deletedAt === null ? b.status === "running" || create === -1 : gone === -1;
+    const c = take(toTop ? -1 : top - 1, fork);
+    branchCol.set(b.id, c);
+    lanes.push({ id: b.id, col: c, top: toTop ? -1 : top, fork, toTop, tone: b.deletedAt !== null ? "branch gone" : "branch", dash: b.deletedAt !== null, merge: "none", quiet: b.deletedAt !== null });
   }
   for (let i = 0; i < n; i++) {
     const r = rows[i];
     if (r.type === "sep") continue;
     if (r.type === "mark") {
       nodeCol.set(r.id, 0);
-      if (r.m.kind === "migration" && r.m.fromBranch && branchCol.has(r.m.fromBranch)) branchMerge.set(i, branchCol.get(r.m.fromBranch)!);
+      const from = r.m.kind === "migration" ? mergedFrom.get(r.m.mig.version) : undefined;
+      if (from && branchCol.has(from)) branchMerge.set(i, branchCol.get(from)!);
       continue;
     }
-    if (r.type === "bcreate" || r.type === "bmig") {
-      nodeCol.set(r.id, branchCol.get(r.b.name) ?? 0);
+    if (r.type === "bcreate" || r.type === "bmig" || r.type === "bdelete") {
+      nodeCol.set(r.id, branchCol.get(r.b.id) ?? 0);
       continue;
     }
     if (r.type === "group" && r.open) continue;
@@ -326,7 +335,8 @@ function Node({ r, x, y }: { r: EventRow; x: number; y: number }) {
     if (r.m.kind === "backup") return <circle className="vr-n-backup" cx={x} cy={y} r={5} />;
     return <path className="vr-n-cp" d={`M${x - 3},${y + 6}L${x - 3},${y - 6}L${x + 5},${y - 3}L${x - 3},${y}`} />;
   }
-  if (r.type === "bcreate") return <circle className="vr-n-branch" cx={x} cy={y} r={4.5} />;
+  if (r.type === "bcreate") return <circle className={`vr-n-branch ${r.b.deletedAt !== null ? "gone" : ""}`} cx={x} cy={y} r={4.5} />;
+  if (r.type === "bdelete") return <path className="vr-n-bgone" d={`M${x - 4},${y - 4}L${x + 4},${y + 4}M${x + 4},${y - 4}L${x - 4},${y + 4}`} />;
   if (r.type === "bmig") return <rect className="vr-n-bmig" x={x - 4.5} y={y - 4.5} width={9} height={9} rx={2} />;
   if (r.type === "group")
     return (
@@ -381,6 +391,7 @@ export function RowText({ r, now, compact, onToggle }: { r: EventRow; now: numbe
     );
     meta = (
       <>
+        {x.mode !== "live" && <span className="vr-trial">{x.mode} trial</span>}
         <Delta c={x.changed} />
         {x.changed && x.changed.tables.length > 0 && <span>{x.changed.tables.join(", ")}</span>}
         {x.end !== null ? x.end - x.start >= 1000 && <span>{span(x.end - x.start)}</span> : <span>{t === "held" && x.heldAt ? `waiting ${span(now - x.heldAt)}` : `open ${span(now - x.start)}`}</span>}
@@ -467,6 +478,17 @@ export function RowText({ r, now, compact, onToggle }: { r: EventRow; now: numbe
       <>
         <span>{r.b.from === "copy" ? "copy of main" : r.b.from === "migrations" ? "main's migrations" : r.b.status}</span>
         {r.b.createdBy && <span>by {r.b.createdBy}</span>}
+        {r.b.deletedAt !== null && <span>deleted since</span>}
+      </>
+    );
+  } else if (r.type === "bdelete") {
+    tone = "branch";
+    badge = <span className="vr-badge b-branch-soft">Branch deleted</span>;
+    title = <span className="vr-strong mono">{r.b.name}</span>;
+    meta = (
+      <>
+        <span>{r.b.merges.length ? `${num(r.b.merges.length)} merged into main` : "never merged"}</span>
+        {r.b.deletedBy && <span>by {r.b.deletedBy}</span>}
       </>
     );
   } else {
@@ -679,7 +701,10 @@ export function titleOf(id: string, h: History, agents: Map<string, Agent>): str
     return r ? `${BADGE[runTone(r.status)]} run by ${agentOf(r, agents)}${r.run.intent ? `: ${r.run.intent}` : ""}` : "";
   }
   if (id.startsWith("grp:")) return "Merged runs";
-  if (id.startsWith("branch:")) return `Branch ${id.slice(7)}`;
+  if (id.startsWith("branch:") || id.startsWith("bgone:")) {
+    const b = h.branches.find((b) => b.id === id.replace(/^bgone:/, ""));
+    return b ? `${b.deletedAt !== null ? "Deleted branch" : "Branch"} ${b.name}` : "";
+  }
   if (id.startsWith("bmig:")) return `Migration on branch ${id.split(":")[1]}`;
   const m = h.marks.find((m) => m.id === id);
   if (!m) return "";

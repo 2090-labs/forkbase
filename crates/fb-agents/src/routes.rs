@@ -137,6 +137,7 @@ async fn get_run(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) 
     let r = a.run_for(&who, &id).await?;
     let mut v = a.show(&r);
     v["mode"] = json!(a.trial(&r.id).await?.map_or("live".to_string(), |t| t.mode));
+    a.put_times(std::slice::from_mut(&mut v)).await?;
     // before the merge: what it queued, as checked when it was held; after: what was sent
     v["actions"] = match r.status.as_str() {
         crate::runs::status::MERGED | crate::runs::status::UNDONE => json!(a.actions_of(&r.id).await?),

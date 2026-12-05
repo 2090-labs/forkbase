@@ -372,8 +372,8 @@ function Detail({ id, h, agents, events, onClose, onChanged, onPick, bare }: { i
       title = b.name;
       body = <BranchDetail b={b} />;
     }
-  } else if (id.startsWith("branch:")) {
-    const b = h.branches.find((b) => b.id === id);
+  } else if (id.startsWith("branch:") || id.startsWith("bgone:")) {
+    const b = h.branches.find((b) => b.id === id.replace(/^bgone:/, ""));
     if (b) {
       title = b.name;
       body = <BranchDetail b={b} />;
@@ -415,6 +415,7 @@ function MainDetail({ h }: { h: History }) {
           ["Agent merges kept", num(merged)],
           ["Last migration", migs.length ? `${ago(migs[migs.length - 1].t)}` : "none yet"],
           ["Last backup", lastBackup ? ago(lastBackup.t) : "none yet"],
+          ...(h.created ? ([["Project made", <span key="c" title={when(h.created)}>{ago(h.created)}</span>]] as [string, React.ReactNode][]) : []),
         ]}
       />
       <div className="vg-acts">
@@ -468,6 +469,7 @@ function RunDetail({ r, h, agents, onChanged }: { r: RunNode; h: History; agents
       <Kv
         rows={[
           ["Run", <Copy key="id" text={r.id} label="the run id" />],
+          ...(r.mode !== "live" ? ([["Mode", `${r.mode} trial: nothing reaches main`]] as [string, React.ReactNode][]) : []),
           ["Forked", <span key="f" title={when(r.start)}>{ago(r.start)}</span>],
           ...(r.heldAt !== null ? ([["Held", <span key="h" title={when(r.heldAt)}>{ago(r.heldAt)}</span>]] as [string, React.ReactNode][]) : []),
           ...(r.mergedAt !== null ? ([["Merged", <span key="m" title={when(r.mergedAt)}>{ago(r.mergedAt)}</span>]] as [string, React.ReactNode][]) : []),
@@ -569,9 +571,11 @@ function BranchDetail({ b }: { b: BranchNode }) {
         rows={[
           ["Started as", b.from === "copy" ? "A copy of main's data" : b.from === "migrations" ? "Empty, with main's migrations" : "Unknown"],
           ["Made", b.start ? <span key="m" title={when(b.start)}>{ago(b.start)}{b.createdBy ? ` by ${b.createdBy}` : ""}</span> : "Unknown"],
+          ...(b.deletedAt !== null ? ([["Deleted", <span key="d" title={when(b.deletedAt)}>{ago(b.deletedAt)}{b.deletedBy ? ` by ${b.deletedBy}` : ""}</span>]] as [string, React.ReactNode][]) : []),
           ...(b.url ? ([["URL", <Copy key="u" text={b.url} label={`${b.name}'s URL`} />]] as [string, React.ReactNode][]) : []),
-          ["Own migrations", num(b.own.length)],
+          ...(b.deletedAt === null ? ([["Own migrations", num(b.own.length)]] as [string, React.ReactNode][]) : []),
           ["Merged into main", num(b.merges.length)],
+          ...(b.mergedAt !== null ? ([["Last merged", <span key="lm" title={when(b.mergedAt)}>{ago(b.mergedAt)}</span>]] as [string, React.ReactNode][]) : []),
         ]}
       />
       {(b.own.length > 0 || b.merges.length > 0) && (
@@ -587,18 +591,28 @@ function BranchDetail({ b }: { b: BranchNode }) {
                 </li>
               );
             })}
+            {b.merges
+              .filter((x) => !b.own.some((m) => m.version === x.version))
+              .map((x) => (
+                <li key={x.version}>
+                  <code>{x.version}</code> {x.name}
+                  <span className="ok">on main {ago(x.onMain)}</span>
+                </li>
+              ))}
           </ul>
         </div>
       )}
       <div className="vg-acts">
-        {!here && (
+        {!here && b.deletedAt === null && (
           <Btn kind="primary" disabled={b.status !== "running"} onClick={() => openBranch(b.name)}>
             Switch to {b.name}
           </Btn>
         )}
-        <Link className="btn" href="/settings/branches/">
-          Merge, reset or delete
-        </Link>
+        {b.deletedAt === null && (
+          <Link className="btn" href="/settings/branches/">
+            Merge, reset or delete
+          </Link>
+        )}
       </div>
     </>
   );

@@ -99,7 +99,7 @@ Run it after each `migration push`.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/platform/v1/migrations` | `{"migrations": [{version, name, checksum, applied_at, applied_by, ms}]}`, by version |
+| GET | `/platform/v1/migrations` | `{"migrations": [{version, name, checksum, applied_at, applied_by, ms, merged_from}]}`, by version; `applied_by` is a member's email or `service_role`, `merged_from` the dev branch a merge brought it from (null when pushed to main) |
 | POST | `/platform/v1/migrations` | `{version, name, sql, dry_run?}`: `status` is `applied`, `already_applied` or `tried`; 409 `changed` or `busy`, 400 `sql` (with the SQLSTATE as `code`) |
 | GET | `/platform/v1/types?lang=typescript&schemas=` | the TypeScript file, as text |
 

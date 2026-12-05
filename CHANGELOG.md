@@ -29,7 +29,6 @@
   on the Chronos engine). Logs' agent events load past 1,000: from the range's start, a page at a time with an
   advancing `after` cursor (the events API's `(created_at, id)` `next`), then the new ones every 5 s. Storage drops a folder listing that answers after another
   folder opened, so a slow listing no longer replaces the folder on screen.
-
 - Vault key rotation. Keys have an id and a status (active, retiring, retired; migration 33), and
   `POST /platform/v1/vault/keys/rotate` (admins and the service key), the dashboard's **Rotate key** button on the
   Vault page, or `forkbase vault rotate` make a new active key and seal every secret again with it in the background,
@@ -37,6 +36,14 @@
   with its own key), new values go to the new key, and a rotation stopped by a crash carries on at the next start.
   `GET /platform/v1/vault/keys` and `forkbase vault keys` show each key's secrets and the progress. Tested in both
   database modes.
+- Version graph fields: the server now gives what the dashboard's version graph guessed. Each run, listed or alone,
+  has `held_at`, `merged_at` and `undone_at` from its events (and its `mode`, as before); `/platform/v1/project` has
+  `created_at`; a migration merged from a dev branch keeps `merged_from` (the branch) and `applied_by` (who merged it,
+  a member's email or `service_role`, also for migrations pushed by a member, which kept the raw member header);
+  a branch has `merged_at` and `merges`; deleted branches stay listed under `deleted` in `GET /platform/v1/branches`
+  with `deleted_at` and `deleted_by`. Main keeps its branches' history in `forkbase.branch_log` (migration 0034).
+  The graph reads these instead of scanning up to 20,000 events and matching migrations by checksum, and shows
+  deleted branches, crossed out where they were deleted, and trial runs as trials.
 
 ## 0.8.1 (2026-12-05)
 

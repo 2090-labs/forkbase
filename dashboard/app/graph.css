@@ -73,6 +73,8 @@
 .vr-n-backup{fill:var(--bg-surface-100);stroke:var(--fg);stroke-width:2.25}
 .vr-n-cp{fill:var(--fg-light);stroke:var(--fg-light);stroke-width:1.5;stroke-linejoin:round}
 .vr-n-branch{fill:var(--info);stroke:var(--bg-surface-100);stroke-width:2}
+.vr-n-branch.gone{fill:var(--bg-surface-100);stroke:var(--info);stroke-width:1.75}
+.vr-n-bgone{stroke:var(--info);stroke-width:2;stroke-linecap:round}
 .vr-n-bmig{fill:var(--bg-surface-100);stroke:var(--info);stroke-width:1.75}
 .vr-halo{fill:var(--bg-active);stroke:var(--border-strong);stroke-width:1}
 .vr-node.sel .vr-halo{fill:var(--brand-soft);stroke:var(--brand-border)}

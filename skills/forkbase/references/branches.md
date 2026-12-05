@@ -56,20 +56,26 @@ version order, each one main doesn't have, through main's own migrations API: ea
 - A version on both with other SQL stops the merge with a `409`: nothing after it runs.
 - `{"dry_run": true}` runs each on main and rolls it back.
 - `main_only` lists main's migrations the branch doesn't have: reset the branch to take them.
+- Each migration merged keeps where it came from: `merged_from` (the branch) and `applied_by` (who merged: a member's
+  email, or `service_role`) in `GET /platform/v1/migrations`. The branch shows its last merge as `merged_at` and how
+  many merges applied something as `merges`.
 
 ## Reset and delete
 
 `POST /platform/v1/branches/<name>/reset {"confirm": true}` stops the branch, makes its database again the way it
 was first made (a new copy, or main's migrations), and starts it. Its data and users are replaced, and its API keys
-change. `DELETE /platform/v1/branches/<name>` stops it and deletes its database, folder and keys.
+change. `DELETE /platform/v1/branches/<name>` stops it and deletes its database, folder and keys. Main still
+remembers it: `GET /platform/v1/branches` lists it under `deleted`, with `deleted_at` and `deleted_by` (a member's
+email, or `service key`), when it was made and last merged. A name can be used again; each branch made is its own
+entry.
 
 ## API
 
 | Method | Path | |
 |---|---|---|
-| GET | `/platform/v1/branches` | main and every branch: `name`, `from`, `status`, `url`, `created_at` |
+| GET | `/platform/v1/branches` | main and every branch: `name`, `from`, `status`, `url`, `created_at`, `created_by`, `merged_at`, `merges`; `deleted`: branches deleted, newest first, with `deleted_at` and `deleted_by` too |
 | POST | `/platform/v1/branches` | `{"name": "dev", "from": "copy"}` (`branch_name` works too) |
-| GET | `/platform/v1/branches/<name>` | one branch |
+| GET | `/platform/v1/branches/<name>` | one branch, with `merged_at` and `merges` |
 | DELETE | `/platform/v1/branches/<name>` | |
 | POST | `/platform/v1/branches/<name>/reset` | `{"confirm": true}` |
 | POST | `/platform/v1/branches/<name>/merge` | `{"dry_run": false}` |
