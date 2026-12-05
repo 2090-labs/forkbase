@@ -10,7 +10,7 @@
 import json, os, time, urllib.error, urllib.parse, urllib.request
 
 __all__ = ["create_client", "Client", "Run", "ForkbaseError", "Suspend", "step", "sleep", "sql", "context", "respond"]
-__version__ = "0.1.0"
+__version__ = "0.8.0"
 
 _env = os.environ
 
