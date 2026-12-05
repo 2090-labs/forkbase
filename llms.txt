@@ -1,6 +1,6 @@
 # Forkbase
 
-> Forkbase is a self-hosted backend for apps where AI agents write data: Postgres tables over a PostgREST-style REST API, auth, storage, realtime and jobs (Supabase-compatible, so supabase-js works), plus a fork per agent run. An agent's changes happen in a private copy-on-write world; a merge policy merges them, holds them for a person, or reports a conflict; any merge can be undone. One binary; runs over your Postgres 16+ or the bundled Chronos engine. Free to self-host under FSL-1.1-ALv2.
+> Forkbase is the backend for products that run themselves, where AI agents act on real data: Postgres tables over a PostgREST-style REST API, auth, storage, realtime and jobs (Supabase-compatible, so supabase-js works), plus a fork per agent run. An agent's changes happen in a private copy-on-write world; a merge policy merges them, holds them for a person, or reports a conflict; any merge can be undone. One binary; runs over your Postgres 16+ or the bundled Chronos engine. Free to self-host under FSL-1.1-ALv2.
 
 Key facts for agents:
 - Every agent change goes through a run: start_run, run_sql, run_changes, propose_run. `held` is a normal outcome: stop and tell the user; never retry, split the change, or loosen a policy.

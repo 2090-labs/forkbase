@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://forkbase.tech"><img src=".github/assets/banner.png" alt="Forkbase: build AI agents in a weekend, never break prod. Every agent run works on its own fork of your data; policy decides what merges." width="100%"></a>
+  <a href="https://forkbase.tech"><img src=".github/assets/banner.png" alt="Forkbase: the backend for products that run themselves. Agents act on real data; every change lands on its own fork, merges by policy, and can be undone row by row." width="100%"></a>
 </p>
 
 <p align="center">
@@ -21,8 +21,9 @@
 
 ---
 
-**Forkbase is the self-hostable backend for apps where AI agents write data.** It gives you what Supabase gives you
-(Postgres, auth, an auto REST API, storage, realtime, functions) and adds the part agents need:
+**Forkbase is the backend for products that run themselves.** Agents act on real data, on their own, and nothing
+breaks. It gives you what Supabase gives you (Postgres, auth, an auto REST API, storage, realtime, functions) and
+adds the part autonomous agents need:
 
 - **Every agent run works on its own fork of your data.** A copy-on-write world, reached with any Postgres driver.
   Your app and your users never see it.

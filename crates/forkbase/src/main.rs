@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "forkbase", version, about = "The self-hostable backend for agents and agentic apps")]
+#[command(name = "forkbase", version, about = "The backend for products that run themselves")]
 struct Cli {
     /// The configuration file.
     #[arg(long, short, global = true, env = "FORKBASE_CONFIG", default_value = "forkbase.toml")]

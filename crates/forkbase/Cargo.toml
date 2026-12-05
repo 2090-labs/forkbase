@@ -2,7 +2,7 @@
 name = "forkbase"
 # the tests are one binary, tests/all.rs (its modules are the other files in tests/)
 autotests = false
-description = "Forkbase: the self-hostable backend for agents and agentic apps"
+description = "Forkbase: the backend for products that run themselves"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
