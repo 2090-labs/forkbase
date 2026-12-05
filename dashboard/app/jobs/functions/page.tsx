@@ -177,6 +177,7 @@ export default function Functions() {
                 <span className="mono">v{f.version}</span>
                 {f.disabled && <Pill tone="held">disabled</Pill>}
                 {f.agent && <span className="ag-tag">world of {f.agent}</span>}
+                {f.http && <Pill>http {f.http}</Pill>}
                 <span className="op-day" title={`${d.ok} succeeded, ${d.failed} failed, ${d.other} queued, running or canceled in 24 h`}>
                   <span className="seg op-day-bar" aria-hidden="true">
                     {d.all ? (
@@ -257,6 +258,7 @@ function Deploy({ open, onClose, onDone, runtimes, from }: { open: boolean; onCl
   const [timeout, setTimeoutS] = useState("300");
   const [memory, setMemory] = useState("512");
   const [attempts, setAttempts] = useState("3");
+  const [http, setHttp] = useState<"" | "public" | "user">("");
   const [vars, setVars] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -272,6 +274,7 @@ function Deploy({ open, onClose, onDone, runtimes, from }: { open: boolean; onCl
       setTimeoutS(String(from.timeout_s));
       setMemory(String(from.memory_mb));
       setAttempts(String(from.max_attempts));
+      setHttp(from.http ?? "");
       setVars("");
     }
   }, [open, from]);
@@ -302,7 +305,7 @@ function Deploy({ open, onClose, onDone, runtimes, from }: { open: boolean; onCl
     try {
       const f = await api<Fn>("/jobs/v1/functions", {
         method: "POST",
-        body: { name, entry, files, agent: agent || "", timeout_s: Number(timeout), memory_mb: Number(memory), max_attempts: Number(attempts), ...(Object.keys(env).length ? { env } : {}) },
+        body: { name, entry, files, agent: agent || "", timeout_s: Number(timeout), memory_mb: Number(memory), max_attempts: Number(attempts), http: http || "off", ...(Object.keys(env).length ? { env } : {}) },
       });
       onDone(f.name);
       if (!from) setName("");
@@ -379,6 +382,20 @@ function Deploy({ open, onClose, onDone, runtimes, from }: { open: boolean; onCl
           />
           <small>{project.agents ? "Each job of an agent's function gets a world of its own (DATABASE_URL, sql()); when it ends well its changes are proposed, merged by the agent's policy or held for you." : "Agents are off on this server."}</small>
         </label>
+        <div className="fl">
+          <span>Called over HTTP</span>
+          <Select
+            label="Called over HTTP"
+            value={http}
+            onChange={(v) => setHttp(v as "" | "public" | "user")}
+            options={[
+              { value: "", label: "off: the service key only" },
+              { value: "public", label: "public: any API key" },
+              { value: "user", label: "user: a signed-in person" },
+            ]}
+          />
+          <small>{http ? <>Apps call it at <span className="mono">/functions/v1/{name || "<name>"}</span>, and it runs once per call.</> : "Apps can't call it; schedules, triggers and the service key still can."}</small>
+        </div>
         <label className="fl">
           <span>Variables</span>
           <textarea className="in" value={vars} onChange={(e) => setVars(e.target.value)} placeholder={"OPENAI_API_KEY=sk-...\nSLACK_CHANNEL=#ops"} style={{ minHeight: 64 }} />
@@ -534,6 +551,7 @@ function FunctionSheet({ name, onClose, onChanged, inline = false, prev, next }:
                 ["Memory", `${f.memory_mb} MB`],
                 ["Attempts", `${f.max_attempts}, backoff from 10 s`],
                 ["At once", f.concurrency ? `${f.concurrency} jobs` : "no limit but jobs.workers"],
+                ["HTTP", f.http ? <span key="h"><span className="mono">/functions/v1/{f.name}</span>, {f.http === "user" ? "a signed-in person" : "any API key"}</span> : "off"],
                 ["World", f.agent ? <span key="a"><span className="mono">{f.agent}</span>{f.propose ? ", proposes when it ends well" : ", never proposes"}</span> : "none"],
                 ["Variables", f.env.length ? <span key="v" className="mono">{f.env.join(", ")}</span> : "none"],
                 ["Created", ago(f.created_at)],

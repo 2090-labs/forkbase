@@ -49,6 +49,7 @@ async fn root(State(app): State<App>) -> Json<Value> {
         "storage": fb_storage::PREFIX,
         "agents": app.agents.as_ref().map(|_| fb_agents::PREFIX),
         "jobs": fb_jobs::PREFIX,
+        "functions": fb_jobs::http::PREFIX,
         "gateway": fb_gateway::PREFIX,
         "llm": fb_gateway::LLM_PREFIX,
         "dashboard": crate::studio::PAGES,

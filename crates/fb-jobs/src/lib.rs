@@ -11,10 +11,13 @@
 //! - **Running:** each attempt is a process (`node`, `python3`) in a fresh folder, with only its own variables, killed
 //!   at its time limit; memory is capped (Node's heap; Python's address space on Linux). The end of its output is kept.
 //!   This runs code the service key's holder deployed: it is isolation from mistakes, not a sandbox for strangers.
+//! - **HTTP:** a function deployed with `http` (`public` or `user`) is called at `/functions/v1/<name>` by apps; see
+//!   [`http`].
 
 pub mod agent;
 mod chat;
 mod cron;
+pub mod http;
 mod routes;
 mod run;
 mod store;
@@ -198,7 +201,7 @@ impl Jobs {
 
     /// The `/jobs/v1` routes, and chat's (`/chat/v1`).
     pub fn router(&self) -> Router {
-        routes::router(self.clone()).merge(chat::router(self.clone()))
+        routes::router(self.clone()).merge(chat::router(self.clone())).merge(http::router(self.clone()))
     }
 
     /// The background work: the worker (when `jobs.enabled`), schedules, triggers, leases and clean-up.

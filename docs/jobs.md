@@ -85,6 +85,7 @@ forkbase deploy ./nightly.py --cron "0 3 * * *"
 | `agent` | | run each job as a run of this agent (below) |
 | `propose` | true | agent functions: propose the run when the job ends well |
 | `disabled` | false | stop starting jobs of it |
+| `http` | off | who may call it at `/functions/v1/<name>`: `public` (any API key) or `user` (a signed-in person); [below](#called-over-http) |
 
 `GET /functions` lists; `GET /functions/{name}` shows one (variable names, never values); `PATCH` changes settings
 without new files; `DELETE` removes it. `GET /jobs/v1/runtimes` says which runtimes this server found.
@@ -166,6 +167,51 @@ triggers deep, so a trigger can't start jobs forever.
 
 In chronos mode a table trigger doesn't see rows an agent's merge wrote (the engine merges without running
 triggers); use a `run.merged` event trigger for those.
+
+## Called over HTTP
+
+A function deployed with `http` is called by your app at `/functions/v1/<name>`, like a Supabase Edge Function, so
+`supabase.functions.invoke("hello", { body })` works:
+
+```ts
+// hello/index.ts
+import { respond } from "@chronosdb/forkbase";
+
+export default async function (body, ctx) {
+  if (!ctx.caller.user_id) return respond({ error: "sign in" }, { status: 401 });
+  const todos = await ctx.call("GET", "/rest/v1/todos?select=*");   // as the caller: their row-level security
+  return { hello: ctx.caller.email, todos };
+}
+```
+
+```bash
+forkbase deploy ./hello --http user
+curl -X POST "$URL/functions/v1/hello" -H "apikey: $ANON" -H "authorization: Bearer $ACCESS_TOKEN" -d '{}'
+```
+
+| `http` | Who may call it |
+|---|---|
+| off (the default) | only the service key; apps get 404 |
+| `public` | any API key: the anon key, a signed-in person's token, the service key |
+| `user` | a signed-in person's access token (or the service key); the anon key alone gets 401 |
+
+- **The request.** The body is the function's payload: JSON when the `content-type` says so, else its text, or null
+  for none (up to 1 MiB). `ctx.request` has `method`, `path` (what follows the name: `/functions/v1/hello/a/b` gives
+  `/a/b`), `query` and `headers`; the caller's keys and cookies are left out.
+- **The caller.** `ctx.caller` is `{role, user_id, email, claims}`: `anon`, `authenticated` (with the token's claims)
+  or `service_role`. `ctx.call(method, path, body)` calls this server as the caller (their key and token), so
+  `/rest/v1`, `/storage/v1` and the rest apply their grants and row-level security. The token is given to that one
+  attempt and deleted from the database when it starts; the service key never reaches a function.
+- **The answer.** What the function returns is sent as JSON with 200 (null: 204). `respond(body, {status, headers})`
+  sets the status and headers; a string body is sent as text. A throw is 500 `function_failed` with its message.
+  Every answer has `x-forkbase-job`, the call's job (`GET /jobs/v1/jobs/{id}` has its output).
+- **Time.** A call waits for its function up to its `timeout_s` and at most 150 s; past that it is 504 `timeout`
+  and the job goes on. A call is tried once (never retried) and its job is listed with `source: "http"`.
+- **CORS** is the same as `/auth/v1`'s and `/rest/v1`'s: your site's origin and `auth.origins`.
+- Each call starts a process. A function anyone may call (`public`) is worth a `concurrency`, so a burst of calls
+  waits in line instead of filling the server.
+
+In Python: `from forkbase import respond`; `ctx.request`, `ctx.caller` and `ctx.call(method, path, body)` are the same.
 
 ## Agent functions
 

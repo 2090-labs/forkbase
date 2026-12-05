@@ -25,12 +25,14 @@ pub struct Function {
     pub concurrency: i32,
     pub env: String,
     pub disabled: bool,
+    /// Who may call it at `/functions/v1/<name>`: None (nobody but the service key), `public` or `user`.
+    pub http: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 const FUNCTION_COLS: &str = "id, name, runtime, version, entry, agent, propose, timeout_s, memory_mb, max_attempts, \
-                             concurrency, env, disabled, created_at, updated_at";
+                             concurrency, env, disabled, created_at, updated_at, http";
 
 fn function_row(r: &tokio_postgres::Row) -> Function {
     Function {
@@ -47,6 +49,7 @@ fn function_row(r: &tokio_postgres::Row) -> Function {
         concurrency: r.get(10),
         env: r.get(11),
         disabled: r.get(12),
+        http: r.get(15),
         created_at: r.get(13),
         updated_at: r.get(14),
     }
@@ -128,7 +131,7 @@ impl Jobs {
         json!({
             "id": f.id, "name": f.name, "runtime": f.runtime, "version": f.version, "entry": f.entry, "agent": f.agent,
             "propose": f.propose, "timeout_s": f.timeout_s, "memory_mb": f.memory_mb, "max_attempts": f.max_attempts,
-            "concurrency": f.concurrency, "env": keys, "disabled": f.disabled, "created_at": f.created_at,
+            "concurrency": f.concurrency, "env": keys, "disabled": f.disabled, "http": f.http, "created_at": f.created_at,
             "updated_at": f.updated_at,
         })
     }
@@ -322,6 +325,18 @@ impl Jobs {
             Value::Bool(b) => *b,
             _ => return Err(Fail::bad("disabled: true or false")),
         };
+        let http: Option<String> = match &req["http"] {
+            Value::Null if req.as_object().is_some_and(|o| o.contains_key("http")) => None,
+            Value::Null => ex.and_then(|f| f.http.clone()),
+            Value::String(s) if s == "off" => None,
+            Value::String(s) if s == "public" || s == "user" => {
+                if runtime == "agent" {
+                    return Err(Fail::bad("http: a declared agent is called through chat or its tools, not over HTTP"));
+                }
+                Some(s.clone())
+            }
+            _ => return Err(Fail::bad("http: \"public\" (any API key), \"user\" (a signed-in person) or \"off\"")),
+        };
         let env = match &req["env"] {
             Value::Null => ex.map(|f| self.env_of(f)).unwrap_or_default(),
             Value::Object(m) => {
@@ -371,8 +386,8 @@ impl Jobs {
                 tx.execute(
                     "update jobs.functions set runtime = $2, version = $3, entry = $4, agent = $5, propose = $6, \
                      timeout_s = $7, memory_mb = $8, max_attempts = $9, concurrency = $10, env = $11, disabled = $12, \
-                     updated_at = $13 where id = $1",
-                    &[&f.id, &runtime, &version, &entry, &agent, &propose, &timeout_s, &memory_mb, &max_attempts, &concurrency, &sealed, &disabled, &now],
+                     updated_at = $13, http = $14 where id = $1",
+                    &[&f.id, &runtime, &version, &entry, &agent, &propose, &timeout_s, &memory_mb, &max_attempts, &concurrency, &sealed, &disabled, &now, &http],
                 )
                 .await?;
                 (f.id.clone(), version, false)
@@ -381,9 +396,9 @@ impl Jobs {
                 let id = fb_core::id("fn_");
                 tx.execute(
                     "insert into jobs.functions (id, name, runtime, version, entry, agent, propose, timeout_s, memory_mb, \
-                     max_attempts, concurrency, env, disabled, created_at, updated_at) \
-                     values ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)",
-                    &[&id, &name, &runtime, &entry, &agent, &propose, &timeout_s, &memory_mb, &max_attempts, &concurrency, &sealed, &disabled, &now],
+                     max_attempts, concurrency, env, disabled, created_at, updated_at, http) \
+                     values ($1, $2, $3, 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $14)",
+                    &[&id, &name, &runtime, &entry, &agent, &propose, &timeout_s, &memory_mb, &max_attempts, &concurrency, &sealed, &disabled, &now, &http],
                 )
                 .await
                 .map_err(|e| match e.as_db_error().map(|d| d.code().code()) {
@@ -589,6 +604,41 @@ impl Jobs {
         }
         self.wake();
         self.job(&id).await
+    }
+
+    /// Queues a call over HTTP to `f`: a live job tried once, with its request (and the caller's token) sealed beside
+    /// it. Returns the job's id.
+    pub(crate) async fn enqueue_request(&self, f: &Function, payload: &Value, request: &Value) -> Res<String> {
+        let text = payload.to_string();
+        if text.len() > MAX_JSON {
+            return Err(Fail::bad(format!("the body: at most {} KB of JSON", MAX_JSON / 1024)));
+        }
+        let sealed = self.sealer().seal(request.to_string().as_bytes());
+        let id = fb_core::id("job_");
+        let now = now_ms();
+        {
+            let c = self.db().conn().await?;
+            // the request first: the worker never sees the job without it
+            c.execute("insert into jobs.requests (job_id, sealed) values ($1, $2)", &[&id, &sealed]).await?;
+            c.execute(
+                "insert into jobs.jobs (id, function_id, function, version, status, payload, max_attempts, run_at, source, \
+                 depth, dedupe, created_at, updated_at) values ($1, $2, $3, $4, 'queued', $5, 1, $6, 'http', 0, $1, $6, $6)",
+                &[&id, &f.id, &f.name, &f.version, &text, &now],
+            )
+            .await?;
+        }
+        self.wake();
+        Ok(id)
+    }
+
+    /// The request a job was started by over HTTP, taken: the row (and the caller's token in it) is deleted as it is
+    /// read, so it lives only as long as the attempt that answers the call.
+    pub(crate) async fn take_request(&self, id: &str) -> Res<Option<Value>> {
+        let c = self.db().conn().await?;
+        let rows = c.query("select sealed from jobs.requests where job_id = $1", &[&id]).await?;
+        let Some(r) = rows.first() else { return Ok(None) };
+        c.execute("delete from jobs.requests where job_id = $1", &[&id]).await?;
+        Ok(self.sealer().open(&r.get::<_, String>(0)).and_then(|b| serde_json::from_slice(&b).ok()))
     }
 
     /// How a job's run is opened (`act_as`, `tenant`), when it was queued with one.

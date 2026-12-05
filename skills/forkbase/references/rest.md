@@ -62,9 +62,37 @@ Authorization: Bearer <access token>     (when someone is signed in)
 
 Other schemas in `rest.schemas`: `Accept-Profile: <schema>` for reads, `Content-Profile: <schema>` for writes.
 
+## Functions (RPC)
+
+`/rest/v1/rpc/<function>` calls a function of a served schema, as PostgREST does, so `supabase.rpc()` works:
+
+```sql
+create function match_notes(q text, max integer default 10) returns setof notes
+  language sql stable as $$ select * from notes where body ilike '%' || q || '%' limit max $$;
+```
+
+```ts
+const { data } = await supabase.rpc("match_notes", { q: "plan" }).select("id, body").order("id");
+```
+
+- **POST** with the arguments as a JSON object by name (`{"q": "plan"}`); an empty body calls it with none.
+  `Prefer: params=single-object` passes the whole body as its one argument.
+- **GET** with the arguments in the query (`/rest/v1/rpc/match_notes?q=plan`), for `stable` and `immutable`
+  functions only: one that may change data answers 405 (`PGRST101`).
+- **Arguments** are cast to their types: a JSON array goes to an array argument as an array (`[1,2]` to `integer[]`),
+  and to `json`, `jsonb` or `vector` as it is; leave out one with a default. An overloaded function is picked by the
+  argument names given; none fits: 404 (`PGRST202`), with what each takes in `hint`; two fit: 300 (`PGRST203`).
+- **What comes back:** one value as JSON (`11`, `"text"`, an object); `void`: 204. Rows (`returns setof <table>` or
+  `returns table(...)`) come back as an array, and take `select`, filters, `order`, `limit`, `offset`, `Range` and
+  `Prefer: count=exact` like the table's. A column of values (`returns setof text`) takes paging only.
+- **Who:** it runs as the caller's role with their claims, like a table's request, so row-level security applies inside
+  a `security invoker` function (the default). Postgres lets anyone execute a new function: `revoke execute on
+  function f from public` and grant it to the roles that may call it.
+
 ## Schema
 
-`GET /rest/v1/` lists the served tables, their columns and keys. A table you make or change is served at once.
+`GET /rest/v1/` lists the served tables, their columns and keys, and the served functions, their arguments and what
+they return. A table or function you make or change is served at once.
 
 ## Who sees what
 
