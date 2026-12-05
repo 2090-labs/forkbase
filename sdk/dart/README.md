@@ -81,3 +81,8 @@ A failed call throws `ForkbaseException` with the HTTP `status`, the server's `c
 
 `dart test`. They run against `package:http`'s `MockClient`; pass your own `http.Client` to
 `Forkbase(url, key, httpClient: ...)` the same way.
+
+`test/live_test.dart` also runs against a real server when `FORKBASE_URL` and `FORKBASE_SERVICE_KEY` (the service_role key) are
+set, and is skipped otherwise (`FORKBASE_E2E_REQUIRED=1` fails instead). `sdk/live-test.sh dart` starts a throwaway
+Forkbase in chronos mode (`FORKBASE_BIN`, and `chronos` on `PATH`) and runs both: agents' runs (merge, held and
+approved, rejected, undo, an agent's own token), jobs, vectors, evals and the gateway.

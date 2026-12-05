@@ -78,3 +78,8 @@ A failed call throws `ForkbaseError` with the HTTP `status`, the server's `code`
 
 `swift test` (Xcode 16 or a Swift 6 toolchain: the tests use Swift Testing). They run against a mocked transport;
 pass your own `HTTPTransport` to `Forkbase(url:key:transport:)` the same way.
+
+`Tests/ForkbaseTests/LiveTests.swift` also runs against a real server when `FORKBASE_URL` and `FORKBASE_SERVICE_KEY` (the service_role key) are
+set, and is skipped otherwise (`FORKBASE_E2E_REQUIRED=1` fails instead). `sdk/live-test.sh swift` starts a throwaway
+Forkbase in chronos mode (`FORKBASE_BIN`, and `chronos` on `PATH`) and runs both: agents' runs (merge, held and
+approved, rejected, undo, an agent's own token), jobs, vectors, evals and the gateway.
