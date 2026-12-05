@@ -8,13 +8,11 @@ for them, pointed at your Forkbase URL. This library doesn't repeat them.
 
 ## Install
 
-From the repository until it is on NuGet:
-
 ```bash
-git clone https://github.com/2090-labs/forkbase
-dotnet add reference forkbase/sdk/dotnet/src/Forkbase/Forkbase.csproj
-# or: dotnet pack forkbase/sdk/dotnet/src/Forkbase -o ./packages, then add ./packages as a NuGet source
+dotnet add package Forkbase
 ```
+
+Or `<PackageReference Include="Forkbase" Version="0.8.1" />`. Targets net8.0 (later runtimes roll forward).
 
 ## With supabase-csharp: chat as the signed-in person
 

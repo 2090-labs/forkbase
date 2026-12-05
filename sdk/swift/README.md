@@ -10,7 +10,7 @@ for them, pointed at your Forkbase URL. This package doesn't repeat them.
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/2090-labs/forkbase", from: "0.7.0"),
+.package(url: "https://github.com/2090-labs/forkbase", from: "0.8.1"),
 // your target
 .product(name: "Forkbase", package: "forkbase"),
 ```
@@ -76,7 +76,22 @@ A failed call throws `ForkbaseError` with the HTTP `status`, the server's `code`
 
 ## Tests
 
-`swift test` (Xcode 16 or a Swift 6 toolchain: the tests use Swift Testing). They run against a mocked transport;
+`swift test` (Xcode 16 or a Swift 6 toolchain: the tests use Swift Testing).
+
+With the Command Line Tools only (no Xcode), an install that kept older files can fail with `Invalid manifest`
+(`Undefined symbols ... PackageDescription.Package.__allocating_init`) or `no such module '_Testing_Foundation'`.
+Reinstalling the Command Line Tools fixes it. Without that, a copy of their `pm` folder minus the stale
+`*.private.swiftinterface` files, and flags for Swift Testing, work:
+
+```bash
+clt=/Library/Developer/CommandLineTools
+mkdir -p ~/.local/share/swiftpm-clt-fix && cp -R $clt/usr/lib/swift/pm/. ~/.local/share/swiftpm-clt-fix/
+find ~/.local/share/swiftpm-clt-fix -name '*.private.swiftinterface' -delete
+fw=$clt/Library/Developer/Frameworks
+export SWIFTPM_CUSTOM_LIBS_DIR=~/.local/share/swiftpm-clt-fix
+export SWIFT_TEST_FLAGS="-Xswiftc -F -Xswiftc $fw -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays -Xlinker -F -Xlinker $fw -Xlinker -rpath -Xlinker $fw"
+swift test $SWIFT_TEST_FLAGS     # sdk/live-test.sh swift reads SWIFT_TEST_FLAGS too
+``` They run against a mocked transport;
 pass your own `HTTPTransport` to `Forkbase(url:key:transport:)` the same way.
 
 `Tests/ForkbaseTests/LiveTests.swift` also runs against a real server when `FORKBASE_URL` and `FORKBASE_SERVICE_KEY` (the service_role key) are
