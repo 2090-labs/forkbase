@@ -2,38 +2,35 @@
 
 import "../graph.css";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Popover as PO } from "@animate-ui/react/primitives/radix-ui";
 import { Frame, useCan, useProject } from "@/components/shell";
 import { AgentName, reasons, useAgents } from "@/components/run";
-import { Btn, Callout, Copy, Icon, Kv, Select, Sheet, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Copy, Icon, Kv, Select, Sheet, StatusPill, useConfirm, useToast } from "@/components/ui";
 import { ConsoleHead, Fact } from "@/components/console";
 import { span } from "@/components/agents-core-kit";
 import { BranchNode, History, MarkNode, RunNode, useHistory } from "@/components/graph-data";
-import { clampView, Filters, GraphSvg, group, GROUPS, Hover, hoverText, Kind, Overview, useWidth, View } from "@/components/graph";
+import { buildRows, Delta, EventRow, Filters, group, GROUPS, HistoryList, Kind, LineKey, runTime, titleOf, withSeps } from "@/components/graph";
 import { useWide } from "@/components/inbox";
 import { api, ApiError, currentBranch, currentProject, openBranch } from "@/lib/api";
 import { useQuery } from "@/lib/hooks";
 import { ago, bytes, highlight, num, when } from "@/lib/format";
 
-const MIN = 60_000;
-const HOUR = 3_600_000;
 const DAY = 86_400_000;
-const PRESETS = [
-  { id: "1h", ms: HOUR },
-  { id: "6h", ms: 6 * HOUR },
+const RANGES = [
   { id: "24h", ms: DAY },
   { id: "7d", ms: 7 * DAY },
   { id: "30d", ms: 30 * DAY },
   { id: "all", ms: 0 },
 ] as const;
-type Preset = (typeof PRESETS)[number]["id"];
+type Range = (typeof RANGES)[number]["id"];
 const KINDS: { id: Kind; label: string }[] = [
-  { id: "branches", label: "Branches" },
   { id: "runs", label: "Agent runs" },
+  { id: "branches", label: "Branches" },
   { id: "migrations", label: "Migrations" },
   { id: "backups", label: "Backups" },
 ];
-const reduced = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const PINNED = 4;
 
 export default function VersionGraph() {
   const { project } = useProject();
@@ -42,244 +39,89 @@ export default function VersionGraph() {
   const h = hist.data;
   const [q, setQ] = useQuery();
   const wide = useWide(1100);
-  const narrow = !useWide(720);
-  const [wrapRef, width] = useWidth<HTMLDivElement>();
+  const compact = !useWide(720);
 
-  // filters, from the URL where given
+  // filters live in the URL, so a link opens the same view
   const kindsParam = q.get("kinds");
-  const [kinds, setKinds] = useState<Set<Kind>>(() => new Set<Kind>(KINDS.map((k) => k.id)));
+  const kinds = useMemo(() => new Set<Kind>(kindsParam ? (kindsParam.split(",").filter((k) => KINDS.some((x) => x.id === k)) as Kind[]) : KINDS.map((k) => k.id)), [kindsParam]);
+  const hiddenParam = q.get("hide");
+  const hidden = useMemo(() => new Set<string>(hiddenParam ? hiddenParam.split(",") : []), [hiddenParam]);
+  const agent = q.get("agent") ?? "";
+  const range = (RANGES.some((r) => r.id === q.get("range")) ? q.get("range") : "all") as Range;
+  const [text, setText] = useState(q.get("q") ?? "");
   useEffect(() => {
-    if (kindsParam) setKinds(new Set(kindsParam.split(",").filter((k): k is Kind => KINDS.some((x) => x.id === k))));
-  }, [kindsParam]);
-  const [agent, setAgent] = useState("");
-  const [hidden, setHidden] = useState<Set<string>>(new Set());
-  const filters: Filters = useMemo(() => ({ kinds, agent, hidden }), [kinds, agent, hidden]);
-  const [keepLanes, setKeepLanes] = useState(0);
-  useEffect(() => setKeepLanes(0), [kinds, agent, hidden]);
+    const t = setTimeout(() => setQ({ q: text || null }, false), 250);
+    return () => clearTimeout(t);
+  }, [text, setQ]);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const toggle = (id: string) =>
+    setExpanded((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
 
-  // the time window; "follow" keeps its right edge on now as time passes
-  const [view, setView] = useState<View | null>(null);
-  const [follow, setFollow] = useState(true);
-  const [preset, setPreset] = useState<Preset | null>((q.get("range") as Preset) || null);
-  const extent = useMemo<View>(() => {
-    const now = h?.now ?? Date.now();
-    const first = h?.first ?? now - HOUR;
-    const pad = Math.max((now - first) * 0.04, 2 * MIN);
-    return { a: Math.min(first - pad, now - 10 * MIN), b: now + pad * 0.6 };
-  }, [h?.now, h?.first]);
-  const presetView = useCallback(
-    (p: Preset): View => {
-      const now = h?.now ?? Date.now();
-      const ms = PRESETS.find((x) => x.id === p)!.ms;
-      if (!ms) return extent;
-      return { a: now - ms, b: now + ms * 0.03 };
-    },
-    [extent, h?.now],
-  );
-  // the first view: the range asked for, or the whole history
-  useEffect(() => {
-    if (h && !view) setView(presetView(preset ?? "all"));
-  }, [h, view, preset, presetView]);
-  // following now: slide with each refresh
-  useEffect(() => {
-    if (!h || !follow || !view) return;
-    const span = view.b - view.a;
-    if (preset && preset !== "all") setView(presetView(preset));
-    else if (preset === "all") setView(extent);
-    else setView({ a: h.now + span * 0.03 - span, b: h.now + span * 0.03 });
+  const since = useMemo(() => {
+    const ms = RANGES.find((r) => r.id === range)!.ms;
+    return ms && h ? h.now - ms : -Infinity;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [h?.now]);
+  }, [range, h?.now]);
+  const filters: Filters = useMemo(() => ({ kinds, agent, hidden, text: q.get("q") ?? "", since }), [kinds, agent, hidden, q, since]);
+  const events = useMemo(() => (h ? buildRows(h, filters, agents, expanded) : []), [h, filters, agents, expanded]);
+  const rows = useMemo(() => (h ? withSeps(events, h.now) : []), [events, h]);
 
-  // eased moves for buttons, keys and presets; wheel and drag move at once
-  const anim = useRef<number | null>(null);
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const goTo = useCallback(
-    (to: View, ease = true) => {
-      const target = clampView(to, extent);
-      if (anim.current) cancelAnimationFrame(anim.current);
-      const from = viewRef.current;
-      if (!ease || !from || reduced()) return setView(target);
-      const t0 = performance.now();
-      const step = (t: number) => {
-        const k = Math.min(1, (t - t0) / 220);
-        const e = 1 - Math.pow(1 - k, 3);
-        setView({ a: from.a + (target.a - from.a) * e, b: from.b + (target.b - from.b) * e });
-        if (k < 1) anim.current = requestAnimationFrame(step);
-      };
-      anim.current = requestAnimationFrame(step);
-    },
-    [extent],
-  );
-  const choose = (p: Preset) => {
-    setPreset(p);
-    setFollow(true);
-    setQ({ range: p === "all" ? null : p }, false);
-    goTo(presetView(p));
-  };
-  const zoom = useCallback(
-    (factor: number, at?: number, ease = true) => {
-      const v = viewRef.current;
-      if (!v) return;
-      const c = at ?? (v.a + v.b) / 2;
-      const r = (c - v.a) / (v.b - v.a);
-      const span = (v.b - v.a) * factor;
-      const a = c - span * r;
-      setPreset(null);
-      if (factor < 1 && at !== undefined) setFollow(false);
-      goTo({ a, b: a + span }, ease);
-    },
-    [goTo],
-  );
-  const pan = useCallback(
-    (frac: number, ease = true) => {
-      const v = viewRef.current;
-      if (!v) return;
-      const d = (v.b - v.a) * frac;
-      setPreset(null);
-      setFollow(false);
-      goTo({ a: v.a + d, b: v.b + d }, ease);
-    },
-    [goTo],
-  );
+  // the runs that need someone: held for review first, then worlds still open
+  const attention = useMemo(() => {
+    if (!h) return [] as RunNode[];
+    const held = h.runs.filter((r) => r.status === "held").sort((a, b) => (b.heldAt ?? b.start) - (a.heldAt ?? a.start));
+    const open = h.runs.filter((r) => group(r.status) === "open").sort((a, b) => b.start - a.start);
+    return [...held, ...open];
+  }, [h]);
+  const [allPinned, setAllPinned] = useState(false);
 
-  const gutter = narrow ? 0 : 116;
-  const plotW = Math.max(1, width - gutter - 12);
-  const tAt = (px: number) => (view ? view.a + ((px - gutter) / plotW) * (view.b - view.a) : 0);
-
-  // wheel: pinch or vertical wheel zooms at the pointer, horizontal scroll pans
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const wheel = (e: WheelEvent) => {
-      const v = viewRef.current;
-      if (!v) return;
-      e.preventDefault();
-      const r = el.getBoundingClientRect();
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) {
-        const d = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
-        pan(d / plotW, false);
-      } else {
-        const k = Math.exp(e.deltaY * (e.ctrlKey ? 0.012 : 0.0022));
-        zoom(k, tAt(e.clientX - r.left), false);
-      }
-    };
-    el.addEventListener("wheel", wheel, { passive: false });
-    return () => el.removeEventListener("wheel", wheel);
-  });
-
-  // drag to pan, two fingers to pinch
-  const pts = useRef(new Map<number, number>());
-  const dragged = useRef(false);
-  const last = useRef<{ x: number; d: number | null } | null>(null);
-  const down = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    pts.current.set(e.pointerId, e.clientX);
-    dragged.current = false;
-    const xs = [...pts.current.values()];
-    last.current = { x: xs.reduce((a, b) => a + b, 0) / xs.length, d: xs.length > 1 ? Math.abs(xs[0] - xs[1]) : null };
-  };
-  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!pts.current.has(e.pointerId) || !last.current) return;
-    pts.current.set(e.pointerId, e.clientX);
-    const xs = [...pts.current.values()];
-    const cx = xs.reduce((a, b) => a + b, 0) / xs.length;
-    const d = xs.length > 1 ? Math.abs(xs[0] - xs[1]) : null;
-    const dx = cx - last.current.x;
-    if (Math.abs(dx) > 2 || (d && last.current.d)) {
-      if (!dragged.current) (e.currentTarget as Element).setPointerCapture(e.pointerId);
-      dragged.current = true;
-    }
-    if (!dragged.current) return;
-    if (d && last.current.d) {
-      const r = e.currentTarget.getBoundingClientRect();
-      zoom(last.current.d / d, tAt(cx - r.left), false);
-    }
-    pan(-dx / plotW, false);
-    last.current = { x: cx, d };
-  };
-  const up = (e: React.PointerEvent<HTMLDivElement>) => {
-    pts.current.delete(e.pointerId);
-    if (!pts.current.size) last.current = null;
-  };
-
-  // selection, kept in the URL so a link opens the same node
   const sel = q.get("sel");
-  const pick = (id: string | null) => {
-    if (dragged.current) return;
-    setQ({ sel: id }, false);
-  };
-  const [hover, setHover] = useState<Hover>(null);
+  const pick = (id: string | null) => setQ({ sel: id }, false);
 
-  // everything selectable, in time order, for J and K
-  const order = useMemo(() => {
-    if (!h) return [] as { id: string; t: number }[];
-    const out: { id: string; t: number }[] = [];
-    if (kinds.has("runs")) for (const r of h.runs) if (!hidden.has(group(r.status)) && (!agent || (agents.get(r.agentId ?? "")?.name ?? "service") === agent)) out.push({ id: `run:${r.id}`, t: r.start });
-    if (kinds.has("branches")) for (const b of h.branches) out.push({ id: b.id, t: b.start ?? 0 });
-    for (const m of h.marks) if (m.kind === "migration" ? kinds.has("migrations") : kinds.has("backups")) out.push({ id: m.id, t: m.t });
-    return out.sort((a, b) => a.t - b.t);
-  }, [h, kinds, hidden, agent, agents]);
-  const step = (d: 1 | -1) => {
-    if (!order.length) return;
-    const i = order.findIndex((o) => o.id === sel);
-    const next = order[i === -1 ? (d === 1 ? 0 : order.length - 1) : Math.min(order.length - 1, Math.max(0, i + d))];
-    setQ({ sel: next.id }, false);
-    const v = viewRef.current;
-    if (v && (next.t < v.a || next.t > v.b)) {
-      const s = v.b - v.a;
-      setFollow(false);
-      setPreset(null);
-      goTo({ a: next.t - s / 2, b: next.t + s / 2 });
-    }
-  };
-  const keys = (e: React.KeyboardEvent) => {
-    const k = e.key;
-    if (k === "ArrowLeft") pan(-0.2);
-    else if (k === "ArrowRight") pan(0.2);
-    else if (k === "+" || k === "=") zoom(1 / 1.6);
-    else if (k === "-" || k === "_") zoom(1.6);
-    else if (k === "0") choose("all");
-    else if (k.toLowerCase() === "n") choose(preset && preset !== "all" ? preset : "24h");
-    else if (k.toLowerCase() === "j") step(1);
-    else if (k.toLowerCase() === "k") step(-1);
-    else if (k === "Escape" && sel) pick(null);
-    else return;
-    e.preventDefault();
-  };
-
-  const here = currentBranch() ?? "main";
   const agentNames = useMemo(() => {
     const s = new Set<string>();
     for (const r of h?.runs ?? []) s.add(agents.get(r.agentId ?? "")?.name ?? "service");
     return [...s].sort();
   }, [h, agents]);
-  const count = (k: Kind) => (!h ? 0 : k === "branches" ? h.branches.length : k === "runs" ? h.runs.length : k === "migrations" ? h.marks.filter((m) => m.kind === "migration").length : h.marks.filter((m) => m.kind !== "migration").length);
   const byGroup = useMemo(() => {
     const m: Record<string, number> = {};
     for (const r of h?.runs ?? []) m[group(r.status)] = (m[group(r.status)] ?? 0) + 1;
     return m;
   }, [h]);
-  const inView = useMemo(() => (h && view ? order.filter((o) => o.t >= view.a && o.t <= view.b).length : 0), [order, view, h]);
-  const empty = h && !h.runs.length && !h.branches.length && !h.marks.length;
+  const count = (k: Kind) => (!h ? 0 : k === "branches" ? h.branches.length : k === "runs" ? h.runs.length : k === "migrations" ? h.marks.filter((m) => m.kind === "migration").length : h.marks.filter((m) => m.kind !== "migration").length);
+  const kindsShown = KINDS.filter((k) => (k.id === "branches" ? h?.branchesOn ?? true : k.id === "runs" ? project.agents : true));
+  const filtered = kindsShown.filter((k) => !kinds.has(k.id)).length + hidden.size + (compact && agent ? 1 : 0);
+  const nothing = h && !h.runs.length && !h.branches.length && !h.marks.length;
   const held = byGroup.held ?? 0;
-  const card = hover && h ? (hoverText(hover.id, h, agents) ?? (hover.label ? { title: hover.label, lines: [] as React.ReactNode[] } : null)) : null;
-  const shownSel = sel && h ? sel : null;
   const lastOf = (k: MarkNode["kind"]) => {
     const m = h?.marks.filter((x) => x.kind === k).at(-1);
     return m ? ago(m.t) : "never";
   };
+  const shownSel = sel && h ? sel : null;
+  const setKind = (id: Kind) => {
+    const n = new Set(kinds);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    setQ({ kinds: n.size === KINDS.length ? null : [...n].join(",") || "none" }, false);
+  };
+  const setHidden = (id: string) => {
+    const n = new Set(hidden);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    setQ({ hide: n.size ? [...n].join(",") : null }, false);
+  };
+  const pinned = allPinned ? attention : attention.slice(0, PINNED);
 
   return (
     <Frame section="graph" wide>
       <ConsoleHead
         title="Version graph"
-        info={
-          <>
-            main over time. Dev branches fork below it and their migrations climb back when merged. Each agent run forks above it into a world of its own and merges back, waits for review, is rejected or undone.
-            Migrations and backups are marked on main.
-          </>
-        }
+        info={<>Everything that changed main, newest first. Agent runs and dev branches fork from main in their own columns and join it again when merged.</>}
         facts={
           h ? (
             <>
@@ -311,182 +153,201 @@ export default function VersionGraph() {
       )}
 
       <div className={`vg ${shownSel && wide ? "with-panel" : ""}`}>
-        <section className="vg-card" aria-label="Version graph">
-          <div className="vg-bar">
-            <Tabs small label="Time range" value={preset ?? ("" as Preset)} onChange={choose} tabs={PRESETS.map((p) => ({ id: p.id, label: p.id === "all" ? "All" : p.id }))} />
-            <div className="vg-zoom" role="group" aria-label="Zoom">
-              <Btn small iconOnly icon="minus" aria-label="Zoom out" onClick={() => zoom(1.6)} />
-              <Btn small iconOnly icon="plus" aria-label="Zoom in" onClick={() => zoom(1 / 1.6)} />
-              <Btn small onClick={() => choose(preset && preset !== "all" ? preset : "24h")} aria-pressed={follow}>
-                Now
-              </Btn>
-            </div>
-            <span className="sp" />
-            {project.agents && agentNames.length > 1 && (
-              <Select
-                label="Agent"
-                value={agent || "*"}
-                onChange={(v) => setAgent(v === "*" ? "" : v)}
-                width={150}
-                options={[{ value: "*", label: "All agents" }, ...agentNames.map((n) => ({ value: n, label: <AgentName name={n === "service" ? null : n} /> }))]}
-              />
-            )}
-          </div>
-
-          <div
-            className={`vg-canvas ${dragged.current ? "dragging" : ""}`}
-            data-no-tip=""
-            ref={wrapRef}
-            tabIndex={0}
-            role="application"
-            aria-roledescription="version graph"
-            aria-label="Version graph. Arrow keys move in time, plus and minus zoom, J and K step through events, 0 shows everything, N goes to now."
-            onKeyDown={keys}
-            onPointerDown={down}
-            onPointerMove={moveDrag}
-            onPointerUp={up}
-            onPointerCancel={up}
-            onClick={(e) => {
-              if (!dragged.current && !(e.target as Element).closest("[data-id]")) pick(null);
-            }}
-          >
-            {!h || !view || !width ? (
-              <div className="vg-loading" aria-busy="true">
-                <span className="skel" />
-              </div>
-            ) : (
-              <>
-                <GraphSvg
-                  h={h}
-                  view={view}
-                  width={width}
-                  gutter={gutter}
-                  filters={filters}
-                  agents={agents}
-                  sel={shownSel}
-                  hover={hover?.id ?? null}
-                  here={here}
-                  keepLanes={keepLanes}
-                  onLanes={setKeepLanes}
-                  onPick={pick}
-                  onHover={setHover}
-                  onZoomTo={(a, b) => {
-                    setPreset(null);
-                    setFollow(false);
-                    goTo({ a, b });
-                  }}
-                />
-                {empty && (
-                  <div className="vg-empty">
-                    <b>Nothing has happened on main yet</b>
-                    <span>Branches, agent runs, migrations and backups show up here as they happen.</span>
-                    <span className="vg-empty-acts">
-                      {!currentProject() && <Link href="/settings/branches/?new=1">New branch</Link>}
-                      {project.agents && <Link href="/agents/agents/">Add an agent</Link>}
-                    </span>
-                  </div>
+        <div className="vg-col">
+          {attention.length > 0 && (
+            <section className="vg-card vg-pin" aria-label="Needs review">
+              <header className="vg-pin-head">
+                <h2>Needs review</h2>
+                <span className="vg-pin-n">{num(attention.length)}</span>
+                <span className="sp" />
+                {held > 0 && (
+                  <Link className="vg-link" href="/agents/approvals/">
+                    Approvals
+                  </Link>
                 )}
-                {card && hover && (
-                  <div className="vg-hover" style={{ left: Math.min(hover.x + 14, width - 268), top: hover.y + 16 }} role="tooltip">
-                    <b>{card.title}</b>
-                    {card.lines.map((l, i) => (
-                      <span key={i}>{l}</span>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          {h && view && width > 0 && !empty && (
-            <div className="vg-over" style={{ paddingLeft: gutter }}>
-              <Overview
-                h={h}
-                view={view}
-                extent={extent}
-                width={Math.max(1, width - gutter - 12)}
-                onView={(v) => {
-                  setPreset(null);
-                  setFollow(false);
-                  goTo(v, false);
-                }}
-              />
-            </div>
+              </header>
+              <ul>
+                {pinned.map((r) => (
+                  <PinnedRun key={r.id} r={r} now={h!.now} agent={agents.get(r.agentId ?? "")?.name ?? null} sel={sel === `run:${r.id}`} onPick={() => pick(sel === `run:${r.id}` ? null : `run:${r.id}`)} />
+                ))}
+              </ul>
+              {attention.length > PINNED && (
+                <button type="button" className="vg-more" onClick={() => setAllPinned(!allPinned)}>
+                  {allPinned ? "Show fewer" : `Show ${num(attention.length - PINNED)} more`}
+                </button>
+              )}
+            </section>
           )}
 
-          <div className="vg-foot">
-            <div className="vg-kinds" role="group" aria-label="Show">
-              {KINDS.filter((k) => (k.id === "branches" ? h?.branchesOn ?? true : k.id === "runs" ? project.agents : true)).map((k) => (
-                <button
-                  key={k.id}
-                  type="button"
-                  className={`vg-kind k-${k.id}`}
-                  aria-pressed={kinds.has(k.id)}
-                  onClick={() => {
-                    const n = new Set(kinds);
-                    if (n.has(k.id)) n.delete(k.id);
-                    else n.add(k.id);
-                    setKinds(n);
-                    setQ({ kinds: n.size === KINDS.length ? null : [...n].join(",") || "none" }, false);
-                  }}
-                >
-                  <i aria-hidden="true" />
-                  {k.label}
-                  <span className="num">{h ? num(count(k.id)) : ""}</span>
-                </button>
-              ))}
-            </div>
-            {kinds.has("runs") && project.agents && Object.keys(byGroup).length > 0 && <span className="vg-div" aria-hidden="true" />}
-            {kinds.has("runs") && project.agents && (
-              <div className="vg-legend" role="group" aria-label="Agent runs by outcome">
-                {GROUPS.filter((g) => byGroup[g.id]).map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    className={`vg-st s-${g.id}`}
-                    aria-pressed={!hidden.has(g.id)}
-                    onClick={() => {
-                      const n = new Set(hidden);
-                      if (n.has(g.id)) n.delete(g.id);
-                      else n.add(g.id);
-                      setHidden(n);
-                    }}
-                  >
-                    <i aria-hidden="true" />
-                    {g.label}
-                    <span className="num">{num(byGroup[g.id])}</span>
+          <section className="vg-card" aria-label="History">
+            <div className="vg-bar">
+              <label className="field vg-find">
+                <Icon name="search" size={14} />
+                <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Find agent, table, migration" aria-label="Find in the history" spellCheck={false} />
+              </label>
+              <div className="vg-range" role="group" aria-label="Time range">
+                {RANGES.map((r) => (
+                  <button key={r.id} type="button" aria-pressed={range === r.id} onClick={() => setQ({ range: r.id === "all" ? null : r.id }, false)}>
+                    {r.id === "all" ? "All" : r.id}
                   </button>
                 ))}
               </div>
+              <span className="sp" />
+              {project.agents && agentNames.length > 1 && !compact && (
+                <Select
+                  label="Agent"
+                  value={agent || "*"}
+                  onChange={(v) => setQ({ agent: v === "*" ? null : v }, false)}
+                  width={150}
+                  options={[{ value: "*", label: "All agents" }, ...agentNames.map((n) => ({ value: n, label: <AgentName name={n === "service" ? null : n} /> }))]}
+                />
+              )}
+              <PO.Root>
+                <PO.Trigger asChild>
+                  <button type="button" className={`btn vg-filter ${filtered ? "on" : ""}`} aria-label={filtered ? `Filters, ${filtered} on` : "Filters"}>
+                    <Icon name="filter" size={14} />
+                    <span className="hide-sm">Filters</span>
+                    {filtered > 0 && <span className="vg-filter-n">{filtered}</span>}
+                  </button>
+                </PO.Trigger>
+                <PO.Portal>
+                  <PO.Content className="pop vg-filters" align="end" sideOffset={6} collisionPadding={12} aria-label="Filters">
+                    {compact && project.agents && agentNames.length > 1 && (
+                      <>
+                        <h3>Agent</h3>
+                        <Select
+                          label="Agent"
+                          value={agent || "*"}
+                          onChange={(v) => setQ({ agent: v === "*" ? null : v }, false)}
+                          options={[{ value: "*", label: "All agents" }, ...agentNames.map((n) => ({ value: n, label: <AgentName name={n === "service" ? null : n} /> }))]}
+                        />
+                      </>
+                    )}
+                    <h3>Show</h3>
+                    {kindsShown.map((k) => (
+                      <label key={k.id} className="vg-check">
+                        <input type="checkbox" checked={kinds.has(k.id)} onChange={() => setKind(k.id)} />
+                        <span>{k.label}</span>
+                        <span className="num">{h ? num(count(k.id)) : ""}</span>
+                      </label>
+                    ))}
+                    {project.agents && kinds.has("runs") && (
+                      <>
+                        <h3>Agent runs</h3>
+                        {GROUPS.filter((g) => byGroup[g.id]).map((g) => (
+                          <label key={g.id} className="vg-check">
+                            <input type="checkbox" checked={!hidden.has(g.id)} onChange={() => setHidden(g.id)} />
+                            <span className={`vr-badge b-${g.id}`}>{g.label}</span>
+                            <span className="num">{num(byGroup[g.id])}</span>
+                          </label>
+                        ))}
+                      </>
+                    )}
+                    {filtered > 0 && (
+                      <button type="button" className="vg-more" onClick={() => setQ({ kinds: null, hide: null, ...(compact ? { agent: null } : {}) }, false)}>
+                        Show everything
+                      </button>
+                    )}
+                  </PO.Content>
+                </PO.Portal>
+              </PO.Root>
+            </div>
+            {h && !nothing && !compact && (
+              <div className="vg-keyrow">
+                <LineKey branches={h.branchesOn} runs={h.agentsOn} />
+                <span className="vg-hint">
+                  <kbd>J</kbd> <kbd>K</kbd> move · <kbd>Esc</kbd> clear
+                </span>
+              </div>
             )}
-            <span className="sp" />
-            <span className="vg-hint hide-sm">
-              {h && view ? `${num(inView)} in view · ` : ""}
-              <kbd>←</kbd> <kbd>→</kbd> move · <kbd>+</kbd> <kbd>−</kbd> zoom · <kbd>J</kbd> <kbd>K</kbd> step
-            </span>
-          </div>
-        </section>
+
+            {!h ? (
+              <div className="vg-loading" aria-busy="true">
+                {Array.from({ length: 6 }, (_, i) => (
+                  <span key={i} className="skel" />
+                ))}
+              </div>
+            ) : (
+              <HistoryList
+                rows={rows}
+                h={h}
+                sel={shownSel}
+                onPick={pick}
+                onToggle={toggle}
+                compact={compact}
+                label="History of main, newest first. J and K or the arrow keys move between rows."
+                empty={
+                  nothing ? (
+                    <div className="vg-empty">
+                      <b>Nothing has happened on main yet</b>
+                      <span>Branches, agent runs, migrations and backups show up here as they happen.</span>
+                      <span className="vg-empty-acts">
+                        {!currentProject() && <Link href="/settings/branches/?new=1">New branch</Link>}
+                        {project.agents && <Link href="/agents/agents/">Add an agent</Link>}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="vg-empty">
+                      <b>Nothing matches</b>
+                      <span className="vg-empty-acts">
+                        <button type="button" onClick={() => { setText(""); setQ({ kinds: null, hide: null, agent: null, range: null, q: null }, false); }}>
+                          Clear filters
+                        </button>
+                      </span>
+                    </div>
+                  )
+                }
+              />
+            )}
+          </section>
+        </div>
 
         {shownSel && h && wide && (
           <aside className="vg-panel" aria-label="Details">
-            <Detail id={shownSel} h={h} agents={agents} onClose={() => pick(null)} onChanged={() => void hist.reload()} />
+            <Detail id={shownSel} h={h} agents={agents} events={events} onClose={() => pick(null)} onChanged={() => void hist.reload()} onPick={pick} />
           </aside>
         )}
       </div>
       {!wide && (
         <Sheet open={!!shownSel && !!h} onClose={() => pick(null)} title="Details">
-          {shownSel && h && <Detail id={shownSel} h={h} agents={agents} onClose={() => pick(null)} onChanged={() => void hist.reload()} bare />}
+          {shownSel && h && <Detail id={shownSel} h={h} agents={agents} events={events} onClose={() => pick(null)} onChanged={() => void hist.reload()} onPick={pick} bare />}
         </Sheet>
       )}
       <div className="sr" aria-live="polite">
-        {shownSel && h ? hoverText(shownSel, h, agents)?.title : ""}
+        {shownSel && h ? titleOf(shownSel, h, agents) : ""}
       </div>
     </Frame>
   );
 }
 
+function PinnedRun({ r, now, agent, sel, onPick }: { r: RunNode; now: number; agent: string | null; sel: boolean; onPick: () => void }) {
+  const isHeld = r.status === "held";
+  return (
+    <li className={`vg-pin-row ${sel ? "sel" : ""}`}>
+      <button type="button" className="vg-pin-main" onClick={onPick} aria-pressed={sel}>
+        <span className={`vr-badge b-${isHeld ? "held" : "open"}`}>{isHeld ? "Held" : "Open"}</span>
+        <AgentName name={agent} />
+        <span className="vg-pin-intent">{r.run.intent ?? r.id}</span>
+        <span className="vr-meta">
+          <Delta c={r.changed} />
+          <span>{isHeld ? `waiting ${span(now - (r.heldAt ?? r.start))}` : `open ${span(now - r.start)}`}</span>
+        </span>
+      </button>
+      {isHeld ? (
+        <Link className="btn btn-sm vr-review" href={`/agents/approvals/?id=${r.id}`}>
+          Review
+        </Link>
+      ) : (
+        <Link className="btn btn-sm" href={`/agents/runs/?id=${r.id}`}>
+          Open run
+        </Link>
+      )}
+    </li>
+  );
+}
+
 // ---- the side panel ----
-function Detail({ id, h, agents, onClose, onChanged, bare }: { id: string; h: History; agents: ReturnType<typeof useAgents>; onClose: () => void; onChanged: () => void; bare?: boolean }) {
+function Detail({ id, h, agents, events, onClose, onChanged, onPick, bare }: { id: string; h: History; agents: ReturnType<typeof useAgents>; events: EventRow[]; onClose: () => void; onChanged: () => void; onPick: (id: string) => void; bare?: boolean }) {
   let body: React.ReactNode = <p className="muted">This is no longer in the history.</p>;
   let title = "Details";
   if (id === "main") {
@@ -497,6 +358,19 @@ function Detail({ id, h, agents, onClose, onChanged, bare }: { id: string; h: Hi
     if (r) {
       title = r.run.intent || r.id;
       body = <RunDetail r={r} h={h} agents={agents} onChanged={onChanged} />;
+    }
+  } else if (id.startsWith("grp:")) {
+    const g = events.find((e) => e.id === id);
+    if (g && g.type === "group") {
+      title = `${num(g.runs.length)} merges`;
+      body = <GroupDetail runs={g.runs} agents={g.agents} onPick={onPick} />;
+    }
+  } else if (id.startsWith("bmig:")) {
+    const [, name] = id.split(":");
+    const b = h.branches.find((b) => b.name === name);
+    if (b) {
+      title = b.name;
+      body = <BranchDetail b={b} />;
     }
   } else if (id.startsWith("branch:")) {
     const b = h.branches.find((b) => b.id === id);
@@ -799,3 +673,38 @@ function MarkDetail({ m }: { m: MarkNode }) {
   );
 }
 
+
+function GroupDetail({ runs, agents, onPick }: { runs: RunNode[]; agents: string[]; onPick: (id: string) => void }) {
+  const total = runs.reduce((s, r) => s + (r.changed ? r.changed.ins + r.changed.upd + r.changed.del : 0), 0);
+  const tables = [...new Set(runs.flatMap((r) => r.changed?.tables ?? []))];
+  return (
+    <>
+      <p className="vg-kind-line">
+        <StatusPill status="merged" />
+        {agents.map((a) => (
+          <AgentName key={a} name={a === "service" ? null : a} />
+        ))}
+      </p>
+      <Kv
+        rows={[
+          ["Merges", num(runs.length)],
+          ["From", <span key="a" title={when(runs[runs.length - 1].start)}>{ago(runs[runs.length - 1].start)}</span>],
+          ["To", <span key="b" title={when(runTime(runs[0]))}>{ago(runTime(runs[0]))}</span>],
+          ["Rows", num(total)],
+          ...(tables.length ? ([["Tables", tables.join(", ")]] as [string, React.ReactNode][]) : []),
+        ]}
+      />
+      <ul className="vg-runlist">
+        {runs.map((r) => (
+          <li key={r.id}>
+            <button type="button" onClick={() => onPick(`run:${r.id}`)}>
+              <span className="vg-runlist-t">{r.run.intent ?? r.id}</span>
+              <Delta c={r.changed} />
+              <time title={when(runTime(r))}>{ago(runTime(r))}</time>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}

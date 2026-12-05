@@ -1,170 +1,21 @@
 "use client";
 
-// The version graph: main as a trunk over time, dev branches forking below it, agent runs as short forks above it
-// that merge back, wait, end rejected or get undone, and main's migrations, backups and checkpoints as marks on the
-// trunk. Hand-drawn SVG; time zooms and pans (wheel, drag, pinch, keys, buttons, presets).
+// The version graph, drawn as a vertical history in the manner of `git log --graph`: newest at the top, one event per
+// row, every row the same height so nothing overlaps. main is the first column and always a solid line. Dev branches
+// and agent runs take columns to its right, reused once free; their fork and merge curves stay in the gap between two
+// rows. Beside the rail each row reads as a line: outcome, title, details and time. The list is virtualized.
 
-import { PointerEvent as RPointerEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Agent } from "@/lib/api";
 import { ago, bytes, num, when } from "@/lib/format";
+import { AgentName } from "./run";
 import { span } from "./agents-core-kit";
-import { BranchNode, History, MarkNode, RunNode } from "./graph-data";
-
-// ---- geometry ----
-export const AXIS = 30;
-const RUN_LANE = 18;
-const RUN_LANES = 7;
-const RUN_BASE = 22;
-const BRANCH_TOP = 30;
-const BRANCH_LANE = 30;
-const PAD_B = 20;
-const MIN_SPAN = 60_000;
-const MAX_SPAN = 400 * 86_400_000;
+import { BranchNode, History, MarkNode, Mig, RunNode } from "./graph-data";
 
 export type Kind = "branches" | "runs" | "migrations" | "backups";
-export type View = { a: number; b: number };
-export type Filters = { kinds: Set<Kind>; agent: string; hidden: Set<string> };
+export type Filters = { kinds: Set<Kind>; agent: string; hidden: Set<string>; text: string; since: number };
 
-const MIN = 60_000;
-const HOUR = 3_600_000;
-const DAY = 86_400_000;
-const STEPS = [10_000, 30_000, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const p2 = (n: number) => String(n).padStart(2, "0");
-const day = (d: Date) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
-
-/** Tick times and labels for a view `px` wide: steps aligned to local time, a date wherever the day changes. */
-function ticks(v: View, px: number) {
-  const span = v.b - v.a;
-  const step = STEPS.find((s) => (s / span) * px >= 92) ?? 30 * DAY;
-  const out: { t: number; label: string; major: boolean }[] = [];
-  if (step >= DAY) {
-    const d = new Date(v.a);
-    d.setHours(0, 0, 0, 0);
-    const n = Math.round(step / DAY);
-    while (d.getTime() <= v.b) {
-      if (d.getTime() >= v.a && (n === 1 || Math.round(d.getTime() / DAY) % n === 0)) out.push({ t: d.getTime(), label: day(d), major: d.getDate() === 1 });
-      d.setDate(d.getDate() + 1);
-    }
-    return { step, out };
-  }
-  const off = -new Date(v.a).getTimezoneOffset() * MIN;
-  let prevDay = -1;
-  for (let t = Math.ceil((v.a + off) / step) * step - off; t <= v.b; t += step) {
-    const d = new Date(t);
-    const midnight = d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
-    const hm = `${p2(d.getHours())}:${p2(d.getMinutes())}${step < MIN ? ":" + p2(d.getSeconds()) : ""}`;
-    const newDay = prevDay !== -1 && d.getDate() !== prevDay;
-    out.push({ t, label: midnight || newDay ? day(d) : hm, major: midnight });
-    prevDay = d.getDate();
-  }
-  return { step, out };
-}
-
-// ---- layout ----
-type Placed<T> = T & { x0: number; x1: number; lane: number };
-export type Cluster = { id: string; x: number; runs: RunNode[]; a: number; b: number };
-export type Layout = {
-  height: number;
-  trunkY: number;
-  laneY: (lane: number) => number;
-  branchY: (i: number) => number;
-  runs: Placed<RunNode>[];
-  bursts: (Cluster & { lane: number })[];
-  clusters: Cluster[];
-  overflowY: number | null;
-  branches: (BranchNode & { y: number })[];
-  marks: MarkNode[];
-  lanesUsed: number;
-};
-
-export function layout(h: History, v: View, x: (t: number) => number, f: Filters, agents: Map<string, Agent>, keepLanes: number, plotX: number, width: number): Layout {
-  const showRuns = f.kinds.has("runs");
-  const runs = showRuns ? h.runs.filter((r) => !f.hidden.has(group(r.status)) && (!f.agent || (f.agent === "service" ? !r.agentId : agents.get(r.agentId ?? "")?.name === f.agent))) : [];
-  // runs too short to see at this zoom are gathered where three or more start close together: a burst, opened by a click
-  const spans = runs
-    .map((r) => {
-      const x0 = x(r.start);
-      return { r, x0, x1: Math.max(x(r.end ?? h.now), x0 + 3) };
-    })
-    .filter((o) => o.x1 >= plotX - 40 && o.x0 <= width + 40);
-  // sweep the short runs left to right; a group spans at most 30px
-  const groups: (typeof spans)[] = [];
-  for (const o of spans.filter((o) => o.x1 - o.x0 < 8 && o.r.end !== null).sort((a, b) => a.x0 - b.x0)) {
-    const g = groups[groups.length - 1];
-    if (g && o.x0 - g[0].x0 <= 30) g.push(o);
-    else groups.push([o]);
-  }
-  const points = new Map(groups.map((g, i) => [i, g]));
-  const inBurst = new Set<string>();
-  type Item = { kind: "run"; o: (typeof spans)[number] } | { kind: "burst"; c: Cluster; x0: number; x1: number };
-  const items: Item[] = [];
-  for (const [, os] of points)
-    if (os.length >= 3) {
-      for (const o of os) inBurst.add(o.r.id);
-      const rs = os.map((o) => o.r);
-      const cx = os.reduce((a, o) => a + o.x0, 0) / os.length;
-      items.push({ kind: "burst", c: { id: `burst:${rs[0].id}`, x: cx, runs: rs, a: Math.min(...rs.map((r) => r.start)), b: Math.max(...rs.map((r) => r.end ?? h.now)) }, x0: cx - 16, x1: cx + 16 });
-    }
-  for (const o of spans) if (!inBurst.has(o.r.id)) items.push({ kind: "run", o });
-  items.sort((a, b) => (a.kind === "run" ? a.o.x0 : a.x0) - (b.kind === "run" ? b.o.x0 : b.x0));
-  // pack into lanes in screen space, so a lane is reused once what was on it has ended (plus a gap)
-  const laneEnd: number[] = [];
-  const placed: Placed<RunNode>[] = [];
-  const bursts: (Cluster & { lane: number })[] = [];
-  const over: RunNode[] = [];
-  for (const it of items) {
-    const x0 = it.kind === "run" ? it.o.x0 : it.x0;
-    const x1 = it.kind === "run" ? it.o.x1 : it.x1;
-    let lane = laneEnd.findIndex((e) => e + 7 <= x0);
-    if (lane === -1 && laneEnd.length < RUN_LANES) lane = laneEnd.length;
-    if (lane === -1) {
-      if (it.kind === "run") over.push(it.o.r);
-      else over.push(...it.c.runs);
-      continue;
-    }
-    laneEnd[lane] = x1;
-    if (it.kind === "run") placed.push({ ...it.o.r, x0: it.o.x0, x1: it.o.x1, lane });
-    else bursts.push({ ...it.c, lane });
-  }
-  // what doesn't fit a lane is grouped by where it starts; a click on a group zooms into it
-  const bins = new Map<number, RunNode[]>();
-  for (const r of over) {
-    const k = Math.floor((x(r.start) - plotX) / 34);
-    bins.set(k, [...(bins.get(k) ?? []), r]);
-  }
-  const clusters: Cluster[] = [...bins.entries()].map(([k, rs]) => ({
-    id: `cluster:${k}:${rs[0].id}`,
-    x: Math.max(plotX + 17, Math.min(width - 17, plotX + k * 34 + 17)),
-    runs: rs,
-    a: Math.min(...rs.map((r) => r.start)),
-    b: Math.max(...rs.map((r) => r.end ?? h.now)),
-  }));
-  const lanesUsed = laneEnd.length;
-  const lanes = Math.max(lanesUsed, keepLanes, showRuns && h.runs.length ? 1 : 0);
-  const runArea = RUN_BASE + lanes * RUN_LANE + (clusters.length ? RUN_LANE + 6 : 0) + (lanes ? 4 : 10);
-  const trunkY = AXIS + runArea;
-  const laneY = (lane: number) => trunkY - RUN_BASE - lane * RUN_LANE;
-  const branches = f.kinds.has("branches") ? h.branches : [];
-  const branchY = (i: number) => trunkY + BRANCH_TOP + i * BRANCH_LANE;
-  const height = trunkY + (branches.length ? BRANCH_TOP + (branches.length - 1) * BRANCH_LANE + PAD_B + 6 : PAD_B + 18);
-  const marks = h.marks.filter((m) => (m.kind === "migration" ? f.kinds.has("migrations") : f.kinds.has("backups")));
-  return {
-    height,
-    trunkY,
-    laneY,
-    branchY,
-    runs: placed,
-    bursts,
-    clusters,
-    overflowY: clusters.length ? laneY(lanes) - 6 : null,
-    branches: branches.map((b, i) => ({ ...b, y: branchY(i) })),
-    marks,
-    lanesUsed,
-  };
-}
-
-/** Run statuses as the legend groups them. */
 export function group(s: string) {
   return s === "merging" ? "open" : s === "expired" ? "discarded" : s;
 }
@@ -176,399 +27,661 @@ export const GROUPS: { id: string; label: string }[] = [
   { id: "undone", label: "Undone" },
   { id: "discarded", label: "Discarded" },
 ];
+const agentOf = (r: RunNode, agents: Map<string, Agent>) => agents.get(r.agentId ?? "")?.name ?? "service";
+
+// ---- rows ----
+export type Row =
+  | { type: "sep"; id: string; t: number; day: string; hour: string; first: boolean }
+  | { type: "run"; id: string; t: number; r: RunNode; agent: string }
+  | { type: "group"; id: string; t: number; runs: RunNode[]; agents: string[]; open: boolean }
+  | { type: "mark"; id: string; t: number; m: MarkNode }
+  | { type: "bcreate"; id: string; t: number; b: BranchNode }
+  | { type: "bmig"; id: string; t: number; b: BranchNode; mig: Mig };
+export type EventRow = Exclude<Row, { type: "sep" }>;
+
+/** When a run sits in the history: where it ended, or where it began to wait, or (still open) its last activity. */
+export function runTime(r: RunNode) {
+  return r.end ?? r.heldAt ?? Math.max(r.start, r.run.updated_at ?? r.start);
+}
+
+const GROUP_MIN = 3;
+const dayKey = (t: number) => new Date(t).toDateString();
+function dayLabel(t: number, now: number) {
+  const d = dayKey(t);
+  if (d === dayKey(now)) return "Today";
+  if (d === dayKey(now - 86_400_000)) return "Yesterday";
+  return new Date(t).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+const hourLabel = (t: number) => {
+  const d = new Date(t);
+  d.setMinutes(0, 0, 0);
+  return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+};
+
+function matches(text: string, ...parts: (string | null | undefined)[]) {
+  if (!text) return true;
+  const q = text.toLowerCase();
+  return parts.some((p) => p && p.toLowerCase().includes(q));
+}
+
+/** The history as rows, newest first, with day and hour separators and routine merges of one agent folded. */
+export function buildRows(h: History, f: Filters, agents: Map<string, Agent>, expanded: Set<string>): EventRow[] {
+  const ev: EventRow[] = [];
+  const keep = (t: number) => t >= f.since;
+  if (f.kinds.has("runs"))
+    for (const r of h.runs) {
+      const a = agentOf(r, agents);
+      const t = runTime(r);
+      if (!keep(t) || f.hidden.has(group(r.status)) || (f.agent && a !== f.agent)) continue;
+      if (!matches(f.text, a, r.run.intent, r.id, r.status, ...(r.changed?.tables ?? []))) continue;
+      ev.push({ type: "run", id: `run:${r.id}`, t, r, agent: a });
+    }
+  if (f.kinds.has("branches") && !f.agent)
+    for (const b of h.branches) {
+      if (b.start !== null && keep(b.start) && matches(f.text, b.name, "branch")) ev.push({ type: "bcreate", id: b.id, t: b.start, b });
+      for (const m of b.own) if (keep(m.applied_at) && matches(f.text, b.name, m.name, m.version)) ev.push({ type: "bmig", id: `bmig:${b.name}:${m.version}`, t: m.applied_at, b, mig: m });
+    }
+  if (!f.agent)
+    for (const m of h.marks) {
+      const k: Kind = m.kind === "migration" ? "migrations" : "backups";
+      if (!f.kinds.has(k) || !keep(m.t)) continue;
+      if (m.kind === "migration" && !matches(f.text, m.mig.name, m.mig.version, m.fromBranch, "migration")) continue;
+      if (m.kind !== "migration" && !matches(f.text, m.name, m.kind)) continue;
+      ev.push({ type: "mark", id: m.id, t: m.t, m });
+    }
+  ev.sort((a, b) => b.t - a.t || (a.id < b.id ? -1 : 1));
+
+  // fold a run of routine merges by one agent into one row
+  const out: EventRow[] = [];
+  for (let i = 0; i < ev.length; ) {
+    const e = ev[i];
+    if (e.type === "run" && e.r.status === "merged") {
+      let j = i + 1;
+      while (j < ev.length) {
+        const n = ev[j];
+        if (n.type !== "run" || n.r.status !== "merged") break;
+        j++;
+      }
+      if (j - i >= GROUP_MIN) {
+        const members = ev.slice(i, j) as Extract<EventRow, { type: "run" }>[];
+        const runs = members.map((x) => x.r);
+        const names = [...new Set(members.map((x) => x.agent))];
+        const id = `grp:${runs[runs.length - 1].id}`;
+        const open = expanded.has(id);
+        out.push({ type: "group", id, t: e.t, runs, agents: names, open });
+        if (open) out.push(...ev.slice(i, j));
+        i = j;
+        continue;
+      }
+    }
+    out.push(e);
+    i++;
+  }
+  return out;
+}
+
+/** Events with a separator above each new hour. */
+export function withSeps(ev: EventRow[], now: number): Row[] {
+  const out: Row[] = [];
+  let key = "";
+  let day = "";
+  for (const e of ev) {
+    const d = new Date(e.t);
+    const k = `${dayKey(e.t)} ${d.getHours()}`;
+    if (k !== key) {
+      const dl = dayLabel(e.t, now);
+      out.push({ type: "sep", id: `sep:${k}`, t: e.t, day: dl, hour: hourLabel(e.t), first: dl !== day });
+      key = k;
+      day = dl;
+    }
+    out.push(e);
+  }
+  return out;
+}
+
+// ---- lanes ----
+export type Lane = {
+  id: string;
+  col: number;
+  /** the row the lane's node sits on */
+  top: number;
+  /** the row on main it forked from; rows.length when that is below the list */
+  fork: number;
+  /** a running branch reaches to the top of the list */
+  toTop: boolean;
+  tone: string;
+  dash: boolean;
+  merge: "none" | "solid" | "dash";
+  quiet: boolean;
+};
+export type Geo = { rows: Row[]; tops: number[]; total: number; lanes: Lane[]; cols: number; nodeCol: Map<string, number>; branchMerge: Map<number, number> };
+
+const MAX_COLS = 9;
+
+export function runTone(status: string) {
+  const g = group(status);
+  return g === "merged" ? "merged" : g === "held" ? "held" : g === "open" ? "open" : g === "rejected" ? "rejected" : g === "undone" ? "undone" : "discarded";
+}
+
+export function geometry(rows: Row[], h: History, rowH: number, sepH: number): Geo {
+  const n = rows.length;
+  const tops: number[] = new Array(n + 1);
+  let y = 0;
+  for (let i = 0; i < n; i++) {
+    tops[i] = y;
+    y += rows[i].type === "sep" ? sepH : rowH;
+  }
+  tops[n] = y;
+  // the first event row at or after index i whose time is at or before t: where main was when something forked
+  const forkAt = (i: number, t: number) => {
+    for (let j = i + 1; j < n; j++) {
+      const r = rows[j];
+      if (r.type !== "sep" && r.t <= t) return j;
+    }
+    return n;
+  };
+  const busyTo: number[] = []; // per column (1-based index into this array), the last row it is taken to
+  const take = (from: number, to: number) => {
+    for (let c = 1; c <= MAX_COLS; c++) {
+      if ((busyTo[c] ?? -2) < from) {
+        busyTo[c] = to;
+        return c;
+      }
+    }
+    return MAX_COLS;
+  };
+  const lanes: Lane[] = [];
+  const nodeCol = new Map<string, number>();
+  const branchCol = new Map<string, number>();
+  const branchMerge = new Map<number, number>();
+
+  // branches first: a running branch holds its column from the top down to where it was made
+  const seen = new Set<string>();
+  for (const b of h.branches) {
+    const at = rows.findIndex((r) => (r.type === "bcreate" || r.type === "bmig") && r.b.name === b.name);
+    const mergedHere = rows.findIndex((r) => r.type === "mark" && r.m.kind === "migration" && r.m.fromBranch === b.name);
+    if (at === -1 && mergedHere === -1) continue;
+    const create = rows.findIndex((r) => r.type === "bcreate" && r.b.name === b.name);
+    const fork = create === -1 ? n : forkAt(create, b.start ?? -Infinity);
+    const c = take(-1, fork);
+    branchCol.set(b.name, c);
+    seen.add(b.name);
+    lanes.push({ id: b.id, col: c, top: create === -1 ? -1 : create, fork, toTop: b.status === "running" || create === -1, tone: "branch", dash: false, merge: "none", quiet: false });
+  }
+  for (let i = 0; i < n; i++) {
+    const r = rows[i];
+    if (r.type === "sep") continue;
+    if (r.type === "mark") {
+      nodeCol.set(r.id, 0);
+      if (r.m.kind === "migration" && r.m.fromBranch && branchCol.has(r.m.fromBranch)) branchMerge.set(i, branchCol.get(r.m.fromBranch)!);
+      continue;
+    }
+    if (r.type === "bcreate" || r.type === "bmig") {
+      nodeCol.set(r.id, branchCol.get(r.b.name) ?? 0);
+      continue;
+    }
+    if (r.type === "group" && r.open) continue;
+    // a folded series, or a merge with nothing else between its fork and its merge, landed on main as it stood:
+    // it sits on main, like a fast-forward, with no column of its own
+    if (r.type === "group") {
+      nodeCol.set(r.id, 0);
+      continue;
+    }
+    const start = r.r.start;
+    const fork = forkAt(i, start);
+    let between = false;
+    for (let j = i + 1; j < fork && j < n; j++) if (rows[j].type !== "sep") between = true;
+    if (r.r.status === "merged" && !between) {
+      nodeCol.set(r.id, 0);
+      continue;
+    }
+    const c = take(i - 1, fork);
+    nodeCol.set(r.id, c);
+    const tone = runTone(r.r.status);
+    lanes.push({
+      id: r.id,
+      col: c,
+      top: i,
+      fork,
+      toTop: false,
+      tone,
+      dash: tone === "held" || tone === "open",
+      merge: tone === "merged" ? "solid" : tone === "undone" ? "dash" : "none",
+      quiet: tone === "merged" || tone === "discarded",
+    });
+  }
+  const cols = Math.max(0, busyTo.length - 1);
+  return { rows, tops, total: y, lanes, cols, nodeCol, branchMerge };
+}
 
 // ---- drawing ----
-/** A fork from the trunk up (or down) to a lane, along it, and back for a merge. */
-function forkPath(xa: number, xb: number, yT: number, y: number, back: boolean) {
-  const w = Math.max(0, xb - xa);
-  const r = Math.min(10, back ? w / 2 : w);
-  let d = `M${xa.toFixed(1)},${yT}C${xa.toFixed(1)},${y} ${xa.toFixed(1)},${y} ${(xa + r).toFixed(1)},${y}`;
-  if (back) d += `L${(xb - r).toFixed(1)},${y}C${xb.toFixed(1)},${y} ${xb.toFixed(1)},${y} ${xb.toFixed(1)},${yT}`;
-  else d += `L${xb.toFixed(1)},${y}`;
-  return d;
-}
-
-export type Hover = { id: string; x: number; y: number; label: string | null } | null;
-
-type GraphProps = {
-  h: History;
-  view: View;
-  width: number;
-  gutter: number;
-  filters: Filters;
-  agents: Map<string, Agent>;
-  sel: string | null;
-  hover: string | null;
-  here: string;
-  keepLanes: number;
-  onLanes: (n: number) => void;
-  onPick: (id: string | null) => void;
-  onHover: (h: Hover) => void;
-  onZoomTo: (a: number, b: number) => void;
+const curve = (x1: number, y1: number, x2: number, y2: number) => {
+  const m = (y1 + y2) / 2;
+  return `M${x1},${y1}C${x1},${m} ${x2},${m} ${x2},${y2}`;
 };
 
-/** The SVG itself: axis, lanes, trunk, forks, marks. Pure drawing; the page owns view and selection. */
-export function GraphSvg({ h, view, width, gutter, filters, agents, sel, hover, here, keepLanes, onLanes, onPick, onHover, onZoomTo }: GraphProps) {
-  const plotX = gutter;
-  const W = Math.max(1, width - plotX - 12);
-  const x = useCallback((t: number) => plotX + ((t - view.a) / (view.b - view.a)) * W, [plotX, W, view.a, view.b]);
-  const L = useMemo(() => layout(h, view, x, filters, agents, keepLanes, plotX, width), [h, view, x, filters, agents, keepLanes, plotX, width]);
-  useEffect(() => {
-    if (L.lanesUsed > keepLanes) onLanes(L.lanesUsed);
-  }, [L.lanesUsed, keepLanes, onLanes]);
-  const tk = useMemo(() => ticks(view, W), [view, W]);
-  const nowX = x(h.now);
-  const startX = h.first !== null ? x(h.first) : plotX;
-  const yT = L.trunkY;
-  const on = (id: string) => sel === id || hover === id;
-  const dimOthers = !!sel;
+type RailProps = { geo: Geo; from: number; to: number; colW: number; x0: number; rowH: number; sel: string | null; hover: string | null };
 
-  // the hovered element, found from the pointer's target
-  const move = (e: RPointerEvent<SVGSVGElement>) => {
-    const g = (e.target as Element).closest?.("[data-id]");
-    if (!g) return onHover(null);
-    const box = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-    onHover({ id: g.getAttribute("data-id")!, x: e.clientX - box.left, y: e.clientY - box.top, label: g.getAttribute("aria-label") });
-  };
-  const click = (id: string) => (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (id.startsWith("cluster:") || id.startsWith("burst:")) {
-      const c = [...L.clusters, ...L.bursts].find((c) => c.id === id);
-      if (c) {
-        const pad = Math.max((c.b - c.a) * 0.15, MIN);
-        onZoomTo(c.a - pad, c.b + pad);
-      }
-      return;
+/** The lines and nodes for rows from..to (with the lanes that pass through them). */
+export function Rail({ geo, from, to, colW, x0, rowH, sel, hover }: RailProps) {
+  const { rows, tops, total, lanes } = geo;
+  const cx = (c: number) => x0 + c * colW;
+  const cy = (i: number) => (i >= rows.length ? total + rowH : tops[i] + (rows[i].type === "sep" ? 0 : rowH / 2));
+  const yTop = tops[from] ?? 0;
+  const yBot = tops[Math.min(to, rows.length)] ?? total;
+  const width = x0 * 2 + geo.cols * colW;
+  const mid = (i: number) => tops[i] ?? total;
+  const items: ReactNode[] = [];
+
+  for (const l of lanes) {
+    const top = l.toTop ? 0 : cy(l.top);
+    const end = l.fork;
+    if (end < from - 1 || (!l.toTop && l.top > to + 1)) continue;
+    const x = cx(l.col);
+    const yf = cy(end);
+    // the fork curve sits in the gap above the fork row
+    const gapTop = end > 0 ? Math.max(top, (end >= rows.length ? total : mid(end)) - rowH / 2) : top;
+    const d = [`M${x},${top}L${x},${gapTop}`, end >= rows.length ? `L${x},${total}` : curve(x, gapTop, x0, yf)].join("");
+    items.push(<path key={`l-${l.id}`} className={`vr-lane t-${l.tone} ${l.dash ? "dash" : ""} ${l.quiet ? "quiet" : ""}`} d={d} />);
+    if (l.merge !== "none" && l.top >= 0) {
+      // the merge curve rises from the node into main within the gap above it
+      const y1 = cy(l.top);
+      items.push(<path key={`m-${l.id}`} className={`vr-lane t-${l.tone} ${l.merge === "dash" ? "dash" : ""} ${l.quiet ? "quiet" : ""}`} d={curve(x, y1, x0, Math.max(0, y1 - rowH / 2 - 4))} />);
     }
-    onPick(sel === id ? null : id);
-  };
-  const item = (id: string, label: string) => ({ "data-id": id, role: "button", "aria-label": label, tabIndex: -1, onClick: click(id), className: `g-hit ${on(id) ? "on" : ""} ${dimOthers && sel !== id ? "dim" : ""}` });
+  }
+  // a branch's migration reaching main: a curve up from the branch's column into this row
+  for (const [i, c] of geo.branchMerge) {
+    if (i < from - 1 || i > to + 1) continue;
+    const y = cy(i);
+    items.push(<path key={`bm-${i}`} className="vr-lane t-branch" d={curve(cx(c), y + rowH / 2 + 4, x0, y)} />);
+  }
+
+  const nodes: ReactNode[] = [];
+  for (let i = from; i < Math.min(to, rows.length); i++) {
+    const r = rows[i];
+    if (r.type === "sep" || (r.type === "group" && r.open)) continue;
+    const x = cx(geo.nodeCol.get(r.id) ?? 0);
+    const y = cy(i);
+    const on = sel === r.id || hover === r.id;
+    nodes.push(
+      <g key={r.id} className={`vr-node ${on ? "on" : ""} ${sel === r.id ? "sel" : ""}`}>
+        {on && <circle className="vr-halo" cx={x} cy={y} r={9} />}
+        <Node r={r} x={x} y={y} />
+      </g>,
+    );
+  }
 
   return (
-    <svg className="g-svg" width={width} height={L.height} viewBox={`0 0 ${width} ${L.height}`} onPointerMove={move} onPointerLeave={() => onHover(null)} aria-hidden={false} role="presentation">
-      <defs>
-        <clipPath id="g-plot">
-          <rect x={plotX} y={0} width={width - plotX} height={L.height} />
-        </clipPath>
-      </defs>
+    <svg className="vr-rail" width={width} height={yBot - yTop} viewBox={`0 ${yTop} ${width} ${yBot - yTop}`} style={{ top: yTop }} aria-hidden="true">
+      <line className="vr-main" x1={x0} x2={x0} y1={yTop} y2={yBot} />
+      {items}
+      {nodes}
+    </svg>
+  );
+}
 
-      {/* grid and axis */}
-      <g clipPath="url(#g-plot)">
-        {tk.out.map((t) => (
-          <g key={t.t}>
-            <line className={`g-grid ${t.major ? "major" : ""}`} x1={x(t.t)} x2={x(t.t)} y1={AXIS - 6} y2={L.height} />
-            {x(t.t) < width - 44 && !(x(t.t) > nowX - 84 && x(t.t) < nowX + 8) && (
-              <text className="g-tick" x={x(t.t) + 5} y={AXIS - 12}>
-                {t.label}
-              </text>
-            )}
-          </g>
+function Node({ r, x, y }: { r: EventRow; x: number; y: number }) {
+  if (r.type === "mark") {
+    if (r.m.kind === "migration") return <rect className={`vr-n-mig ${r.m.fromBranch ? "from-branch" : ""}`} x={x - 5} y={y - 5} width={10} height={10} rx={2} />;
+    if (r.m.kind === "backup") return <circle className="vr-n-backup" cx={x} cy={y} r={5} />;
+    return <path className="vr-n-cp" d={`M${x - 3},${y + 6}L${x - 3},${y - 6}L${x + 5},${y - 3}L${x - 3},${y}`} />;
+  }
+  if (r.type === "bcreate") return <circle className="vr-n-branch" cx={x} cy={y} r={4.5} />;
+  if (r.type === "bmig") return <rect className="vr-n-bmig" x={x - 4.5} y={y - 4.5} width={9} height={9} rx={2} />;
+  if (r.type === "group")
+    return (
+      <>
+        <rect className="vr-n-group" x={x - 4.5} y={y - 7} width={9} height={14} rx={4.5} />
+      </>
+    );
+  const t = runTone(r.r.status);
+  if (t === "rejected") return <path className="vr-n-x" d={`M${x - 4},${y - 4}L${x + 4},${y + 4}M${x + 4},${y - 4}L${x - 4},${y + 4}`} />;
+  if (t === "undone") return <path className="vr-n-undone" d={`M${x},${y - 5.5}L${x + 5.5},${y}L${x},${y + 5.5}L${x - 5.5},${y}Z`} />;
+  return <circle className={`vr-n-run t-${t}`} cx={x} cy={y} r={t === "merged" ? 3.5 : 5} />;
+}
+
+// ---- the text of a row ----
+const BADGE: Record<string, string> = {
+  merged: "Merged",
+  held: "Held",
+  open: "Open",
+  rejected: "Rejected",
+  undone: "Undone",
+  discarded: "Discarded",
+};
+
+export function Delta({ c }: { c: RunNode["changed"] }) {
+  if (!c) return null;
+  return (
+    <span className="delta">
+      {c.ins > 0 && <span className="d-add">+{num(c.ins)}</span>}
+      {c.upd > 0 && <span className="d-chg">~{num(c.upd)}</span>}
+      {c.del > 0 && <span className="d-del">−{num(c.del)}</span>}
+      {!c.ins && !c.upd && !c.del && <span className="d-0">no rows</span>}
+    </span>
+  );
+}
+
+export function RowText({ r, now, compact, onToggle }: { r: EventRow; now: number; compact: boolean; onToggle: (id: string) => void }) {
+  let badge: ReactNode;
+  let title: ReactNode;
+  let meta: ReactNode = null;
+  let act: ReactNode = null;
+  let tone = "";
+  if (r.type === "run") {
+    const x = r.r;
+    const t = runTone(x.status);
+    tone = t;
+    badge = <span className={`vr-badge b-${t}`}>{BADGE[t]}</span>;
+    title = (
+      <>
+        <AgentName name={r.agent === "service" ? null : r.agent} />
+        {x.run.intent && <span className="vr-intent">{x.run.intent}</span>}
+      </>
+    );
+    meta = (
+      <>
+        <Delta c={x.changed} />
+        {x.changed && x.changed.tables.length > 0 && <span>{x.changed.tables.join(", ")}</span>}
+        {x.end !== null ? x.end - x.start >= 1000 && <span>{span(x.end - x.start)}</span> : <span>{t === "held" && x.heldAt ? `waiting ${span(now - x.heldAt)}` : `open ${span(now - x.start)}`}</span>}
+        {x.run.decided_by && x.run.decided_by !== "policy" && t !== "held" && <span>by {x.run.decided_by}</span>}
+      </>
+    );
+    if (t === "held")
+      act = (
+        <Link className="btn btn-sm vr-review" href={`/agents/approvals/?id=${x.id}`} onClick={(e) => e.stopPropagation()}>
+          Review
+        </Link>
+      );
+  } else if (r.type === "group") {
+    tone = "merged group";
+    const rows = r.runs.reduce((s, x) => s + (x.changed ? x.changed.ins + x.changed.upd + x.changed.del : 0), 0);
+    const a = r.runs[r.runs.length - 1].start;
+    const b = runTime(r.runs[0]);
+    badge = <span className="vr-badge b-merged">Merged</span>;
+    const shown = r.agents.slice(0, compact ? 1 : 2);
+    title = (
+      <>
+        {shown.map((a) => (
+          <AgentName key={a} name={a === "service" ? null : a} />
         ))}
-        {nowX <= width && (
-          <g className="g-now">
-            <line x1={nowX} x2={nowX} y1={AXIS - 6} y2={L.height} />
-            <text x={nowX - 5} y={AXIS - 12} textAnchor="end">
-              now
-            </text>
-          </g>
-        )}
-      </g>
-      <line className="g-axis" x1={plotX} x2={width} y1={AXIS - 6} y2={AXIS - 6} />
-
-      <g clipPath="url(#g-plot)">
-        {/* branches: fork below main at their creation, run to now, merges climb back to main */}
-        {L.branches.map((b) => {
-          const bx = b.start !== null ? x(b.start) : plotX - 20;
-          const id = b.id;
-          const bad = b.status === "failed" || b.status === "stopped";
-          const isHere = here === b.name;
-          return (
-            <g key={id} {...item(id, `Branch ${b.name}, ${b.status}${b.start ? `, made ${when(b.start)}` : ""}`)} className={`${item(id, "").className} g-branch ${bad ? "bad" : ""} ${isHere ? "here" : ""}`}>
-              <path className="g-wide" d={forkPath(bx, nowX, yT, b.y, false)} />
-              <path className="g-line" d={forkPath(bx, nowX, yT, b.y, false)} />
-              {b.merges.map((m) => {
-                const mx = x(m.onMain);
-                return <path key={m.version} className="g-merge-edge" d={`M${mx - 12},${b.y}C${mx},${b.y} ${mx},${b.y} ${mx},${yT}`} />;
-              })}
-              {b.own.map((m) => (
-                <rect key={m.version} className="g-bmig" x={x(m.applied_at) - 3.5} y={b.y - 3.5} width={7} height={7} rx={1.5} />
-              ))}
-              {b.start !== null && <circle className="g-fork" cx={bx} cy={yT} r={3} />}
-              {nowX <= width && <circle className="g-head" cx={nowX} cy={b.y} r={4.5} />}
-              {b.start !== null && bx > plotX - 4 && (
-                <text className="g-blabel" x={bx + 14} y={b.y - 7}>
-                  {b.name}
-                </text>
-              )}
-            </g>
-          );
-        })}
-
-        {/* trunk */}
-        {h.first !== null && startX > plotX && <line className="g-trunk-pre" x1={plotX} x2={startX} y1={yT} y2={yT} />}
-        <line className={`g-trunk ${on("main") ? "on" : ""}`} x1={Math.max(plotX, startX)} x2={Math.min(nowX, width)} y1={yT} y2={yT} />
-        <line className="g-trunk-hit" data-id="main" x1={Math.max(plotX, startX)} x2={Math.min(nowX, width)} y1={yT} y2={yT} onClick={click("main")} />
-
-        {/* agent runs: forks above main */}
-        {L.runs.map((r) => {
-          const y = L.laneY(r.lane);
-          const g = group(r.status);
-          const back = (r.status === "merged" || r.status === "undone") && !r.mergeUnknown;
-          const xb = r.x1;
-          const heldX = r.heldAt !== null ? x(r.heldAt) : null;
-          const agent = agents.get(r.agentId ?? "")?.name ?? "service";
-          const label = `${r.run.intent || r.id}, ${agent}, ${r.status}`;
-          return (
-            <g key={r.id} {...item(`run:${r.id}`, label)} className={`${item(`run:${r.id}`, "").className} g-run s-${g}`}>
-              <path className="g-wide" d={forkPath(r.x0, xb, yT, y, back)} />
-              {g === "held" && heldX !== null && heldX < xb ? (
-                <>
-                  <path className="g-line" d={forkPath(r.x0, heldX, yT, y, false)} />
-                  <path className="g-line wait" d={`M${heldX},${y}L${xb},${y}`} />
-                </>
-              ) : (
-                <path className={`g-line ${g === "open" ? "live" : ""}`} d={forkPath(r.x0, xb, yT, y, back)} />
-              )}
-              {back && <circle className="g-mdot" cx={xb} cy={yT} r={4} />}
-              {g === "held" && (
-                <g className="g-wait">
-                  <circle className="ring" cx={xb} cy={y} r={6.5} />
-                  <circle className="core" cx={xb} cy={y} r={3.5} />
-                </g>
-              )}
-              {g === "open" && <circle className="g-tip" cx={xb} cy={y} r={3.5} />}
-              {g === "rejected" && <path className="g-x" d={`M${xb - 4},${y - 4}L${xb + 4},${y + 4}M${xb + 4},${y - 4}L${xb - 4},${y + 4}`} />}
-              {g === "discarded" && <circle className="g-end" cx={xb} cy={y} r={3} />}
-              {g === "undone" && r.undoneAt !== null && (() => {
-                const ux = x(r.undoneAt);
-                const lift = Math.min(14, Math.max(6, (ux - xb) / 3));
-                return (
-                  <>
-                    {!r.mergeUnknown && ux - xb > 2 && <path className="g-undo-arc" d={`M${ux},${yT}C${ux},${yT + lift} ${xb},${yT + lift} ${xb},${yT + 4}`} />}
-                    <rect className="g-undo" x={ux - 4} y={yT - 4} width={8} height={8} transform={`rotate(45 ${ux} ${yT})`} />
-                  </>
-                );
-              })()}
-            </g>
-          );
-        })}
-
-        {/* bursts: runs too short to tell apart here, with their outcomes as a bar */}
-        {L.bursts.map((c) => {
-          const y = L.laneY(c.lane);
-          const n = c.runs.length;
-          const by: Record<string, number> = {};
-          for (const r of c.runs) by[group(r.status)] = (by[group(r.status)] ?? 0) + 1;
-          let acc = 0;
-          const label = `${n} runs in ${span(c.b - c.a)}: ${Object.entries(by).map(([k, v]) => `${v} ${k}`).join(", ")}. Zoom in`;
-          return (
-            <g key={c.id} data-id={c.id} role="button" aria-label={label} tabIndex={-1} className={`g-hit g-burst ${on(c.id) ? "on" : ""}`} onClick={click(c.id)}>
-              <path className="g-stem" d={`M${c.x},${yT}L${c.x},${y + 8}`} />
-              <rect className="bg" x={c.x - 16} y={y - 8} width={32} height={16} rx={5} />
-              <text x={c.x} y={y + 3} textAnchor="middle">{n}</text>
-              {GROUPS.filter((g) => by[g.id]).map((g) => {
-                const w = (by[g.id] / n) * 26;
-                const el = <rect key={g.id} className={`bseg s-${g.id}`} x={c.x - 13 + acc} y={y + 5} width={Math.max(1, w - 0.5)} height={2} />;
-                acc += w;
-                return el;
-              })}
-            </g>
-          );
-        })}
-
-        {/* runs that don't fit a lane, grouped */}
-        {L.overflowY !== null &&
-          L.clusters.map((c) => {
-            const held = c.runs.filter((r) => r.status === "held").length;
-            const label = `${c.runs.length} more runs${held ? `, ${held} held` : ""}: zoom in`;
-            return (
-              <g key={c.id} data-id={c.id} role="button" aria-label={label} tabIndex={-1} className={`g-hit g-cluster ${held ? "held" : ""}`} onClick={click(c.id)}>
-                <rect x={c.x - 15} y={L.overflowY! - 8} width={30} height={16} rx={8} />
-                <text x={c.x} y={L.overflowY! + 4} textAnchor="middle">
-                  {c.runs.length > 99 ? "99+" : `+${c.runs.length}`}
-                </text>
-              </g>
-            );
-          })}
-
-        {/* marks on main */}
-        {L.marks.map((m) => {
-          const mx = x(m.t);
-          if (mx < plotX - 10 || mx > width + 10) return null;
-          if (m.kind === "migration")
-            return (
-              <g key={m.id} {...item(m.id, `Migration ${m.mig.version} ${m.mig.name}${m.fromBranch ? `, from ${m.fromBranch}` : ""}`)} className={`${item(m.id, "").className} g-mig ${m.fromBranch ? "from-branch" : ""}`}>
-                <circle className="g-target" cx={mx} cy={yT} r={9} />
-                <rect x={mx - 5} y={yT - 5} width={10} height={10} rx={2} />
-              </g>
-            );
-          if (m.kind === "backup")
-            return (
-              <g key={m.id} {...item(m.id, `Backup ${m.name}`)} className={`${item(m.id, "").className} g-backup`}>
-                <circle className="g-target" cx={mx} cy={yT} r={9} />
-                <circle cx={mx} cy={yT} r={5.5} />
-                <circle className="in" cx={mx} cy={yT} r={2} />
-              </g>
-            );
-          return (
-            <g key={m.id} {...item(m.id, `Checkpoint ${m.name}`)} className={`${item(m.id, "").className} g-cp`}>
-              <circle className="g-target" cx={mx} cy={yT} r={9} />
-              <path d={`M${mx - 1},${yT + 5}L${mx - 1},${yT - 9}L${mx + 7},${yT - 6}L${mx - 1},${yT - 3}`} />
-            </g>
-          );
-        })}
-        {nowX <= width && <circle className="g-now-dot" cx={nowX} cy={yT} r={5} />}
-      </g>
-
-      {/* lane names */}
-      {gutter > 0 && (
-        <g className="g-gutter">
-          <rect x={0} y={0} width={plotX - 4} height={L.height} />
-          <text className="g-lane main" x={12} y={yT + 4}>
-            main
-          </text>
-          {L.runs.length + L.bursts.length + L.clusters.length > 0 && (
-            <text className="g-lane" x={12} y={L.laneY(0) + 4}>
-              agent runs
-            </text>
-          )}
-          {L.overflowY !== null && (
-            <text className="g-lane" x={12} y={L.overflowY + 4}>
-              more runs
-            </text>
-          )}
-          {L.branches.map((b) => (
-            <text key={b.id} className={`g-lane br ${here === b.name ? "here" : ""}`} x={12} y={b.y + 4}>
-              {b.name.length > 14 ? b.name.slice(0, 13) + "…" : b.name}
-            </text>
-          ))}
-        </g>
-      )}
-    </svg>
-  );
-}
-
-/** The whole history in one strip, with the view as a window over it: drag the window, or click to center there. */
-export function Overview({ h, view, extent, width, onView }: { h: History; view: View; extent: View; width: number; onView: (v: View) => void }) {
-  const W = Math.max(1, width);
-  const x = (t: number) => ((t - extent.a) / (extent.b - extent.a)) * W;
-  const tOf = (px: number) => extent.a + (px / W) * (extent.b - extent.a);
-  const N = Math.max(10, Math.floor(W / 4));
-  const bins = useMemo(() => {
-    const all = new Array(N).fill(0);
-    const held = new Array(N).fill(0);
-    for (const r of h.runs) {
-      const i = Math.floor(((r.start - extent.a) / (extent.b - extent.a)) * N);
-      if (i < 0 || i >= N) continue;
-      all[i]++;
-      if (r.status === "held") held[i]++;
-    }
-    return { all, held, max: Math.max(1, ...all) };
-  }, [h.runs, extent.a, extent.b, N]);
-  const drag = useRef<{ dx: number } | null>(null);
-  const span = view.b - view.a;
-  const wx = x(view.a);
-  const ww = Math.max(6, x(view.b) - wx);
-  const toView = (px: number) => {
-    const a = tOf(px) - span / 2;
-    onView({ a, b: a + span });
-  };
-  return (
-    <svg
-      className="g-over"
-      width={W}
-      height={36}
-      onPointerDown={(e) => {
-        const r = e.currentTarget.getBoundingClientRect();
-        const px = e.clientX - r.left;
-        (e.currentTarget as Element).setPointerCapture(e.pointerId);
-        if (px >= wx && px <= wx + ww) drag.current = { dx: px - wx - ww / 2 };
-        else {
-          drag.current = { dx: 0 };
-          toView(px);
-        }
-      }}
-      onPointerMove={(e) => {
-        if (!drag.current) return;
-        const r = e.currentTarget.getBoundingClientRect();
-        toView(e.clientX - r.left - drag.current.dx);
-      }}
-      onPointerUp={() => (drag.current = null)}
-      aria-hidden="true"
-    >
-      {bins.all.map((n, i) =>
-        n ? (
-          <rect key={i} className={bins.held[i] ? "ov-b held" : "ov-b"} x={(i / N) * W + 0.5} width={Math.max(1, W / N - 1)} y={30 - (n / bins.max) * 22} height={(n / bins.max) * 22} />
-        ) : null,
-      )}
-      {h.marks.map((m) => (
-        <rect key={m.id} className={`ov-m ${m.kind}`} x={x(m.t) - 0.75} width={1.5} y={4} height={6} />
-      ))}
-      <line className="ov-base" x1={0} x2={W} y1={30.5} y2={30.5} />
-      <rect className="ov-win" x={wx} y={1} width={ww} height={33} rx={4} />
-    </svg>
-  );
-}
-
-// ---- hover card ----
-export function hoverText(id: string, h: History, agents: Map<string, Agent>): { title: ReactNode; lines: ReactNode[] } | null {
-  if (id === "main") return { title: "main", lines: [`${num(h.marks.filter((m) => m.kind === "migration").length)} migrations · ${num(h.runs.filter((r) => r.status === "merged").length)} merges kept`] };
-  if (id.startsWith("run:")) {
-    const r = h.runs.find((r) => r.id === id.slice(4));
-    if (!r) return null;
-    const agent = agents.get(r.agentId ?? "")?.name ?? "service";
-    const c = r.changed;
-    return {
-      title: r.run.intent || r.id,
-      lines: [
+        {r.agents.length > shown.length && <span className="vr-plus">+{num(r.agents.length - shown.length)}</span>}
+        <span className="vr-intent">merged {num(r.runs.length)} runs</span>
+      </>
+    );
+    meta = (
+      <>
+        {rows > 0 && <span>{num(rows)} rows</span>}
+        <span>{clock(a) === clock(b) ? clock(a) : `${clock(a)}–${clock(b)}`}</span>
+      </>
+    );
+    act = (
+      <button
+        type="button"
+        className="vr-fold"
+        aria-expanded={r.open}
+        aria-label={r.open ? `Fold ${r.runs.length} runs` : `Show ${r.runs.length} runs`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle(r.id);
+        }}
+      >
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d={r.open ? "M3 7.5 6 4.5 9 7.5" : "M3 4.5 6 7.5 9 4.5"} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        {r.open ? "Fold" : "Show"}
+      </button>
+    );
+  } else if (r.type === "mark") {
+    const m = r.m;
+    tone = "main";
+    if (m.kind === "migration") {
+      badge = <span className={`vr-badge ${m.fromBranch ? "b-branch" : "b-main"}`}>{m.fromBranch ? "Branch merged" : "Migration"}</span>;
+      title = <span className="vr-strong">{m.mig.name}</span>;
+      meta = (
         <>
-          <span className={`g-st s-${group(r.status)}`}>{r.status}</span> · {agent}
-        </>,
-        `${ago(r.start)} · ${r.end !== null ? `lasted ${span(r.end - r.start)}` : `open ${span(h.now - r.start)}`}`,
-        ...(c ? [`+${num(c.ins)} ~${num(c.upd)} −${num(c.del)} rows in ${c.tables.join(", ")}`] : []),
-      ],
-    };
+          <code>{m.mig.version}</code>
+          {m.fromBranch && <span>from {m.fromBranch}</span>}
+          {m.mig.applied_by && !m.fromBranch && <span>by {m.mig.applied_by}</span>}
+          {m.mig.ms != null && <span>{num(m.mig.ms)} ms</span>}
+        </>
+      );
+    } else if (m.kind === "backup") {
+      badge = <span className="vr-badge b-main">Backup</span>;
+      title = <span className="vr-strong">{m.name}</span>;
+      meta = (
+        <>
+          <span>{m.type}</span>
+          <span>{bytes(m.bytes)}</span>
+        </>
+      );
+    } else {
+      badge = <span className="vr-badge b-main">Checkpoint</span>;
+      title = <span className="vr-strong">{m.name}</span>;
+    }
+  } else if (r.type === "bcreate") {
+    tone = "branch";
+    badge = <span className="vr-badge b-branch">Branch created</span>;
+    title = <span className="vr-strong mono">{r.b.name}</span>;
+    meta = (
+      <>
+        <span>{r.b.from === "copy" ? "copy of main" : r.b.from === "migrations" ? "main's migrations" : r.b.status}</span>
+        {r.b.createdBy && <span>by {r.b.createdBy}</span>}
+      </>
+    );
+  } else {
+    tone = "branch";
+    const merged = r.b.merges.some((x) => x.version === r.mig.version);
+    badge = <span className="vr-badge b-branch-soft">On {r.b.name}</span>;
+    title = <span>{r.mig.name}</span>;
+    meta = (
+      <>
+        <code>{r.mig.version}</code>
+        <span>{merged ? "on main" : "not on main"}</span>
+      </>
+    );
   }
-  if (id.startsWith("branch:")) {
-    const b = h.branches.find((b) => b.id === id);
-    if (!b) return null;
-    return {
-      title: b.name,
-      lines: [`Branch · ${b.status}${b.from ? ` · ${b.from === "copy" ? "copy of main" : "from migrations"}` : ""}`, ...(b.start ? [`made ${ago(b.start)}`] : []), `${num(b.own.length)} own migrations · ${num(b.merges.length)} on main`],
-    };
-  }
-  const m = h.marks.find((m) => m.id === id);
-  if (!m) return null;
-  if (m.kind === "migration") return { title: m.mig.name, lines: [<span className="mono" key="v">{m.mig.version}</span>, `Migration · ${ago(m.t)}${m.fromBranch ? ` · from ${m.fromBranch}` : ""}`] };
-  if (m.kind === "backup") return { title: m.name, lines: [`Backup · ${m.type} · ${bytes(m.bytes)}`, ago(m.t)] };
-  return { title: m.name, lines: [`Checkpoint · ${ago(m.t)}`] };
+  return (
+    <div className={`vr-text ${tone ? `k-${tone.split(" ").join(" k-")}` : ""} ${compact ? "compact" : ""}`}>
+      <span className="vr-b">{badge}</span>
+      <span className="vr-title">{title}</span>
+      {meta && <span className="vr-meta">{meta}</span>}
+      <span className="vr-end">
+        {act}
+        <time dateTime={new Date(r.t).toISOString()} title={when(r.t)}>
+          {ago(r.t)}
+        </time>
+      </span>
+    </div>
+  );
 }
 
-export const clampView = (v: View, extent: View): View => {
-  let span = Math.min(MAX_SPAN, Math.max(MIN_SPAN, v.b - v.a));
-  const mid = (v.a + v.b) / 2;
-  let a = mid - span / 2;
-  let b = mid + span / 2;
-  // keep some of the history in sight
-  const lo = extent.a - span * 0.8;
-  const hi = extent.b + span * 0.8;
-  if (a < lo) [a, b] = [lo, lo + span];
-  if (b > hi) [a, b] = [hi - span, hi];
-  span = b - a;
-  return { a, b };
+const clock = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+// ---- the list ----
+type ListProps = {
+  rows: Row[];
+  h: History;
+  sel: string | null;
+  onPick: (id: string | null) => void;
+  onToggle: (id: string) => void;
+  compact: boolean;
+  label: string;
+  empty: ReactNode;
 };
 
-/** The graph's width, kept in step with its box. */
-export function useWidth<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  const [w, setW] = useState(0);
+const OVERSCAN = 8;
+
+export function HistoryList({ rows, h, sel, onPick, onToggle, compact, label, empty }: ListProps) {
+  const rowH = compact ? 62 : 44;
+  const sepH = 30;
+  const colW = compact ? 8 : 15;
+  const x0 = compact ? 10 : 16;
+  const geo = useMemo(() => geometry(rows, h, rowH, sepH), [rows, h, rowH]);
+  const box = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState(0);
+  const [viewH, setViewH] = useState(600);
+  const [hover, setHover] = useState<string | null>(null);
+
   useLayoutEffect(() => {
-    const el = ref.current;
+    const el = box.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setW(el.clientWidth));
+    const ro = new ResizeObserver(() => setViewH(el.clientHeight));
     ro.observe(el);
-    setW(el.clientWidth);
+    setViewH(el.clientHeight);
     return () => ro.disconnect();
   }, []);
-  return [ref, w] as const;
+
+  // the rows in view, plus a few either side
+  const n = rows.length;
+  const find = (y: number) => {
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (geo.tops[m + 1] <= y) lo = m + 1;
+      else hi = m;
+    }
+    return lo;
+  };
+  const from = Math.max(0, find(scroll) - OVERSCAN);
+  const to = Math.min(n, find(scroll + viewH) + OVERSCAN + 1);
+
+  // the separator in force at the top of the view, shown pinned
+  let sticky: Extract<Row, { type: "sep" }> | null = null;
+  for (let i = Math.min(find(scroll), n - 1); i >= 0; i--) {
+    const r = rows[i];
+    if (r && r.type === "sep") {
+      sticky = r;
+      break;
+    }
+  }
+
+  // keep the selected row in view
+  const selIndex = sel ? rows.findIndex((r) => r.id === sel) : -1;
+  useEffect(() => {
+    const el = box.current;
+    if (!el || selIndex < 0) return;
+    const top = geo.tops[selIndex];
+    const bot = geo.tops[selIndex + 1];
+    if (top < el.scrollTop + sepH) el.scrollTop = Math.max(0, top - sepH - 8);
+    else if (bot > el.scrollTop + el.clientHeight) el.scrollTop = bot - el.clientHeight + 8;
+  }, [selIndex, geo]);
+
+  const events = useMemo(() => rows.map((r, i) => (r.type === "sep" ? -1 : i)).filter((i) => i >= 0), [rows]);
+  const keys = (e: KeyboardEvent<HTMLDivElement>) => {
+    const k = e.key;
+    const at = events.indexOf(selIndex);
+    let next: number | null = null;
+    if (k === "j" || k === "J" || k === "ArrowDown") next = events[at === -1 ? 0 : Math.min(events.length - 1, at + 1)];
+    else if (k === "k" || k === "K" || k === "ArrowUp") next = events[at === -1 ? 0 : Math.max(0, at - 1)];
+    else if (k === "Home") next = events[0];
+    else if (k === "End") next = events[events.length - 1];
+    else if (k === "PageDown") next = events[Math.min(events.length - 1, Math.max(0, at) + 10)];
+    else if (k === "PageUp") next = events[Math.max(0, at - 10)];
+    else if (k === "Escape" && sel) onPick(null);
+    else if ((k === "Enter" || k === " ") && selIndex >= 0 && rows[selIndex].type === "group") onToggle(rows[selIndex].id);
+    else return;
+    e.preventDefault();
+    if (next !== null && next !== undefined) onPick(rows[next].id);
+  };
+
+  const railW = x0 * 2 + geo.cols * colW;
+  const active = selIndex >= 0 ? `vr-row-${selIndex}` : undefined;
+
+  return (
+    <div
+      className={`vr ${compact ? "compact" : ""}`}
+      ref={box}
+      onScroll={(e) => setScroll(e.currentTarget.scrollTop)}
+      tabIndex={0}
+      role="grid"
+      aria-label={label}
+      aria-rowcount={events.length}
+      aria-activedescendant={active}
+      onKeyDown={keys}
+      data-no-tip=""
+      style={{ ["--rail" as any]: `${railW}px`, ["--row" as any]: `${rowH}px`, ["--sep" as any]: `${sepH}px` }}
+    >
+      {n === 0 ? (
+        empty
+      ) : (
+        <>
+          {sticky && (
+            <div className="vr-sticky" aria-hidden="true">
+              <b>{sticky.day}</b>
+              <span>{sticky.hour}</span>
+            </div>
+          )}
+          <div className="vr-body" style={{ height: geo.total }}>
+            <Rail geo={geo} from={from} to={to} colW={colW} x0={x0} rowH={rowH} sel={sel} hover={hover} />
+            {rows.slice(from, to).map((r, k) => {
+              const i = from + k;
+              if (r.type === "sep")
+                return (
+                  <div key={r.id} className={`vr-sep ${r.first ? "day" : ""}`} style={{ top: geo.tops[i] }} role="presentation">
+                    <b>{r.day}</b>
+                    <span>{r.hour}</span>
+                  </div>
+                );
+              return (
+                <div
+                  key={r.id}
+                  id={`vr-row-${i}`}
+                  className={`vr-row ${sel === r.id ? "sel" : ""} ${r.type === "group" && r.open ? "group-open" : ""}`}
+                  style={{ top: geo.tops[i] }}
+                  role="row"
+                  aria-selected={sel === r.id}
+                  onClick={() => onPick(sel === r.id ? null : r.id)}
+                  onMouseEnter={() => setHover(r.id)}
+                  onMouseLeave={() => setHover((x) => (x === r.id ? null : x))}
+                >
+                  <div role="gridcell" className="vr-cell">
+                    <RowText r={r} now={h.now} compact={compact} onToggle={onToggle} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---- the key to the line styles ----
+export function LineKey({ branches, runs }: { branches: boolean; runs: boolean }) {
+  const item = (cls: string, label: string, node?: ReactNode) => (
+    <span className="vr-key-i">
+      <svg width="26" height="12" viewBox="0 0 26 12" aria-hidden="true">
+        <path className={`vr-lane ${cls}`} d="M2,6L24,6" />
+        {node}
+      </svg>
+      {label}
+    </span>
+  );
+  return (
+    <div className="vr-key" aria-label="Key">
+      {item("vr-main-k", "main")}
+      {branches && item("t-branch", "branch")}
+      {runs && item("t-merged quiet", "merged run")}
+      {runs && item("t-held dash", "held")}
+      {runs && item("t-open dash", "open")}
+      {runs && item("t-undone dash", "undone")}
+    </div>
+  );
+}
+
+/** One line naming a selected node, for the screen-reader announcement. */
+export function titleOf(id: string, h: History, agents: Map<string, Agent>): string {
+  if (id.startsWith("run:")) {
+    const r = h.runs.find((r) => r.id === id.slice(4));
+    return r ? `${BADGE[runTone(r.status)]} run by ${agentOf(r, agents)}${r.run.intent ? `: ${r.run.intent}` : ""}` : "";
+  }
+  if (id.startsWith("grp:")) return "Merged runs";
+  if (id.startsWith("branch:")) return `Branch ${id.slice(7)}`;
+  if (id.startsWith("bmig:")) return `Migration on branch ${id.split(":")[1]}`;
+  const m = h.marks.find((m) => m.id === id);
+  if (!m) return "";
+  return m.kind === "migration" ? `Migration ${m.mig.name}` : m.kind === "backup" ? `Backup ${m.name}` : `Checkpoint ${m.name}`;
 }
