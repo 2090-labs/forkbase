@@ -33,6 +33,12 @@
   JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
   settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
   `session_expired`.
+- SDKs for Dart and Flutter (`sdk/dart`), Swift (`sdk/swift`, SwiftPM from the repository's URL) and .NET 8
+  (`sdk/dotnet`): agents' runs (start, SQL, changes, ledger, snapshot, propose, review, undo), webhooks and
+  policies, jobs (deploy, invoke, replay, schedules, triggers), chat with declared agents with streamed turns, evals,
+  vectors and the gateway's connections and actions, with typed models and errors that carry the server's `code` and
+  `message`. They sit beside supabase_flutter, supabase-swift and supabase-csharp, which keep tables, auth, storage
+  and realtime: hand the session's access token to the Forkbase client and chat runs as the signed-in person.
 
 ## 0.5.0 (2026-12-05)
 

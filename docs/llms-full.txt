@@ -2446,18 +2446,38 @@ metrics_every_s = 60
 
 Two kinds of client work with Forkbase:
 
-- **supabase-js / supabase-py** for tables, auth, storage and realtime. Forkbase speaks their APIs; point them at
-  your Forkbase URL and anon key.
-- **`@chronosdb/forkbase`** (TypeScript) and **`forkbase`** (Python) for what Supabase's clients don't cover: agents' runs and jobs. No
-  dependencies.
+- **Supabase's clients** for tables, auth, storage and realtime: supabase-js, supabase-py, supabase_flutter,
+  supabase-swift, supabase-csharp. Forkbase speaks their APIs; point them at your Forkbase URL and anon key.
+- **Forkbase's SDKs** for what Supabase's clients don't cover: agents' runs, jobs, chat with declared agents, and
+  (Dart, Swift, .NET) evals, vectors and the gateway.
 
-```bash
-npm i @chronosdb/forkbase          # Node 18+, browsers, Deno, Bun
-pip install forkbase    # Python 3.9+, standard library only
-```
+| Language | Package | Install |
+|---|---|---|
+| TypeScript, JavaScript | `@chronosdb/forkbase` (npm) | `npm i @chronosdb/forkbase` (Node 18+, browsers, Deno, Bun) |
+| Python | `forkbase` (PyPI) | `pip install forkbase` (3.9+, standard library only) |
+| Dart, Flutter | `forkbase` ([sdk/dart](../sdk/dart)) | a git dependency, `path: sdk/dart` |
+| Swift | `Forkbase` ([sdk/swift](../sdk/swift)) | SwiftPM, the repository's URL |
+| C#, .NET 8 | `Forkbase` ([sdk/dotnet](../sdk/dotnet)) | a project reference, or `dotnet pack` |
 
 > The TypeScript SDK is on npm as `@chronosdb/forkbase` (npm refuses the bare name `forkbase`); the Python SDK is on
 > PyPI as `forkbase`.
+
+## Beside Supabase's client: one session
+
+In an app, the person signs in with Supabase's client; Forkbase's SDK reuses that session for chat. Make it with the
+anon key and a function that gives the session's access token: it is asked on every chat call, so a refreshed token
+is picked up.
+
+| Language | |
+|---|---|
+| Dart | `Forkbase(url, anonKey, accessToken: () => supabase.auth.currentSession?.accessToken)` |
+| Swift | `Forkbase(url: url, key: anonKey, accessToken: { try? await supabase.auth.session.accessToken })` |
+| .NET | `new ForkbaseClient(url, anonKey, new() { AccessToken = _ => ValueTask.FromResult(supabase.Auth.CurrentSession?.AccessToken) })` |
+| TypeScript | pass `{ token: session.access_token }` to each `fb.chat` call |
+| Python | pass `token=` to each `fb.chat` call |
+
+On a server, make the client with the service key (agents, jobs, evals, vectors, the gateway; chat for a person with
+their user id) or with an agent's `fba_` token (its own runs). Never ship the service key in an app.
 
 ## TypeScript
 
@@ -2577,6 +2597,96 @@ The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, met
 `ForkbaseError` (`status`, `code`, `body`).
 
 Inside a job: `from forkbase import step, sleep, sql, context`.
+
+## Dart and Flutter
+
+```dart
+import 'package:forkbase/forkbase.dart';
+
+final fb = Forkbase(url, anonKey, accessToken: () => supabase.auth.currentSession?.accessToken);
+final thread = await fb.chat.createThread('notes_helper');
+await for (final e in fb.chat.stream(thread.id, 'Archive my notes from last year')) {
+  if (e is ChatTextEvent) print(e.text);
+  if (e is ChatDoneEvent) print(e.reply.status); // done, held, failed, ...
+}
+
+// on a server
+final server = Forkbase(url, agentToken);
+final (:result, :outcome, :run) = await server.agents.withRun('close stale carts', (run) async {
+  return (await run.sql("update carts set closed = true where updated_at < now() - interval '30 days'")).rows.length;
+});
+```
+
+`fb.agents` (`run`, `withRun`, `get`, `listRuns`, `create`, `list`, `disable`, `approve`, `reject`, `undo`,
+`compare`, `events`, webhooks, policies, `spend`), `Run` (`sql`, `changes`, `ledger`, `snapshot`, `reportUsage`,
+`propose`, `discard`, `refresh`), `fb.jobs` (functions, `invoke`, jobs, `replay`, schedules, triggers), `fb.chat`
+(`createThread`, `threads`, `thread`, `deleteThread`, `send`, `stream`, `resume`), `fb.evals` (suites, `start`,
+`runs`, `run`, `stop`, `compare`, `waitFor`), `fb.vectors` (collections, `upsert`, `items`, `item`, `deleteItem`,
+`query`), `fb.gateway` (connections, actions), `fb.request`. A chat call takes `caller: ChatCaller.token(jwt)` or
+`ChatCaller.userId(id)` (service key) instead of the session. Errors throw `ForkbaseException` (`status`, `code`,
+`message`, `body`). See [sdk/dart/README.md](../sdk/dart/README.md).
+
+## Swift
+
+```swift
+import Forkbase
+
+let fb = Forkbase(url: url, key: anonKey, accessToken: { try? await supabase.auth.session.accessToken })
+let thread = try await fb.chat.createThread("notes_helper")
+for try await event in fb.chat.stream(thread.id, "Archive my notes from last year") {
+    if case .text(_, let text) = event { print(text) }
+}
+
+// on a server
+let server = Forkbase(url: url, key: agentToken)
+let (_, outcome) = try await server.agents.withRun("close stale carts") { run in
+    try await run.sql("update carts set closed = true where updated_at < now() - interval '30 days'")
+}
+```
+
+The same surface as Dart, in Swift's names: `fb.agents`, `Run`, `fb.jobs`, `fb.chat` (`stream` is an
+`AsyncThrowingStream<ChatEvent, Error>`; `as: .token(jwt)` or `.userId(id)`), `fb.evals`, `fb.vectors` (`query(name,
+.text("...") or .embedding([...]), k:, filter:)`), `fb.gateway`, `fb.request`. Open shapes are `JSONValue`. Errors
+throw `ForkbaseError` (`status`, `code`, `message`, `body`). Add it with SwiftPM:
+`.package(url: "https://github.com/2090-labs/forkbase", from: "0.7.0")`, product `Forkbase`. See
+[sdk/swift/README.md](../sdk/swift/README.md).
+
+## .NET
+
+```csharp
+using Forkbase;
+
+var fb = new ForkbaseClient(url, anonKey, new ForkbaseClientOptions
+{
+    AccessToken = _ => ValueTask.FromResult(supabase.Auth.CurrentSession?.AccessToken),
+});
+var thread = await fb.Chat.CreateThreadAsync("notes_helper");
+await foreach (var e in fb.Chat.StreamAsync(thread.Id, "Archive my notes from last year"))
+    if (e is ChatTextEvent t) Console.WriteLine(t.Text);
+
+// on a server
+using var server = new ForkbaseClient(url, agentToken);
+var (_, outcome) = await server.Agents.WithRunAsync("close stale carts", run =>
+    run.SqlAsync("update carts set closed = true where updated_at < now() - interval '30 days'"));
+```
+
+`fb.Agents`, `Run`, `fb.Jobs`, `fb.Chat` (`StreamAsync` is an `IAsyncEnumerable<ChatEvent>`; `ChatCaller.Token(jwt)` or
+`ChatCaller.User(id)`), `fb.Evals`, `fb.Vectors`, `fb.Gateway`, `fb.RequestAsync`; every method is `...Async` and
+takes a `CancellationToken`. Open shapes are `JsonNode`. Errors throw `ForkbaseException` (`Status`, `Code`,
+`Message`, `Body`). Targets net8.0. See [sdk/dotnet/README.md](../sdk/dotnet/README.md).
+
+## What every SDK does the same way
+
+- **Keys.** Calls send the key (or a run's `fbr_` token for that run's calls) as `Authorization: Bearer`, and as
+  `apikey` unless it is one of Forkbase's own `fb...` tokens. Chat sends the anon or service key as `apikey` and the
+  person's token (or the service key) as the bearer.
+- **Proposing.** `propose` answers `merged`, `held` (with the policy's reasons) or `conflict` (409, `code`
+  `conflict` or `stale_reads`) without throwing; anything else, such as 403 for an `act_as` run whose person may not
+  make the change, throws.
+- **Errors.** A non-2xx answer throws the SDK's error with the HTTP status and the server's `code` and `message`
+  (see [HTTP reference, errors](http-reference.md#errors)), and the whole body.
+- **Streams.** A streamed chat turn reads the server-sent events `message`, `text`, `tool` and `done`; an `error`
+  event throws. A stream follows a turn for up to 10 minutes; `resume` picks a reply's turn up again.
 
 ## supabase-js
 
