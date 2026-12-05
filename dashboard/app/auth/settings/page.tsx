@@ -10,7 +10,7 @@ import { Card, ConsoleHead, Fact, Health } from "@/components/console";
 import { api, AuthSettings, Setting } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 
-type Tab = "methods" | "urls" | "providers" | "email" | "templates";
+type Tab = "methods" | "urls" | "providers" | "email" | "templates" | "security" | "hooks";
 type Draft = Record<string, any>;
 const TITLES: Record<Tab, [string, string]> = {
   methods: ["Sign-in methods", "How people sign up and sign in to your app."],
@@ -18,7 +18,14 @@ const TITLES: Record<Tab, [string, string]> = {
   providers: ["Third-party sign-in", "Sign-in with a Google or GitHub account people already have. Each needs an OAuth app made at the provider."],
   email: ["Email", "How sign-in emails go out: verification, sign-in links and codes, password resets, invitations."],
   templates: ["Email templates", "The words of each sign-in email. The link and the six-digit code are added for you."],
+  security: ["Security", "Anonymous sign-ins, a second factor from an authenticator app, and a captcha against bots."],
+  hooks: ["Hooks", "Endpoints of yours called during sign-in, signed with their secret the Standard Webhooks way."],
 };
+const HOOKS = [
+  { id: "custom_access_token", label: "Custom access token", desc: "Called before each access token is signed, with its claims. It answers the claims to sign: add your own." },
+  { id: "send_email", label: "Send email", desc: "Called instead of sending each sign-in email, with the user, the link and the code. Your endpoint sends it." },
+  { id: "before_user_created", label: "Before user created", desc: "Called before an account is made. Answer an error to refuse it." },
+] as const;
 const KINDS = [
   { id: "verify", label: "Verify address" },
   { id: "magic", label: "Sign-in link" },
@@ -105,6 +112,8 @@ export default function AuthSettingsPage() {
           {tab === "providers" && <Providers {...p} data={data} />}
           {tab === "email" && <Email {...p} data={data} dirty={changes > 0} />}
           {tab === "templates" && <Templates {...p} />}
+          {tab === "security" && <Security {...p} data={data} />}
+          {tab === "hooks" && <Hooks {...p} data={data} />}
           <div className={`card pa-savebar${changes ? " dirty" : ""}`} role="region" aria-label="Save changes">
             <span className="muted">
               {changes ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : "Settings set here win over forkbase.toml, and take effect without a restart."}
@@ -361,6 +370,65 @@ function Email(p: P & { data: AuthSettings; dirty: boolean }) {
           </form>
         </Row>
       </Card>
+    </>
+  );
+}
+
+function Security(p: P & { data: AuthSettings }) {
+  const provider = p.value("captcha.provider") ?? "";
+  return (
+    <>
+      <Card title="Anonymous sign-ins" flush>
+        <Bool {...p} name="anonymous_sign_ins" title="Anonymous users" label="Let people sign in without an email"
+          desc="signInAnonymously() makes a user with is_anonymous in their token. They add an email later and keep their id. Needs sign-ups on." />
+      </Card>
+      <Card title="Multi-factor" flush>
+        <Bool {...p} name="mfa.totp" title="Authenticator apps" label="People may add an authenticator app"
+          desc="A verified code raises the session to aal2. Check (auth.jwt() ->> 'aal') = 'aal2' in policies where it matters." />
+        <Row title="Most factors per person" desc="Verified or not, 1 to 50.">
+          <input className="in mono" style={{ width: 110 }} inputMode="numeric" aria-label="Most factors per person" value={p.value("mfa.max_factors") ?? ""} onChange={(e) => p.set("mfa.max_factors", Number(e.target.value.replace(/\D/g, "")) || 0)} />
+          <Source {...p} name="mfa.max_factors" />
+        </Row>
+      </Card>
+      <Card title="Captcha" flush actions={p.data.captcha_on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}>
+        <Row title="Provider" desc="Checked on sign-up, password sign-in, emailed links and codes, and password recovery. The app sends the widget's token as captchaToken.">
+          <div style={{ maxWidth: 360 }}>
+            <Select
+              label="Captcha provider"
+              value={provider}
+              onChange={(v) => p.set("captcha.provider", v)}
+              options={[
+                { value: "", label: "None" },
+                { value: "hcaptcha", label: "hCaptcha" },
+                { value: "turnstile", label: "Cloudflare Turnstile" },
+              ]}
+            />
+          </div>
+          <Source {...p} name="captcha.provider" />
+        </Row>
+        {provider !== "" && <Secret {...p} name="captcha.secret" title="Secret key" desc="The provider's secret key. Save it with the provider." />}
+      </Card>
+    </>
+  );
+}
+
+function Hooks(p: P & { data: AuthSettings }) {
+  return (
+    <>
+      {HOOKS.map((h) => {
+        const on = !!p.data.hooks_on?.[h.id];
+        return (
+          <Card key={h.id} title={h.label} flush actions={on ? <Pill tone="ok-p">on</Pill> : <Pill>off</Pill>}>
+            <Text {...p} name={`hooks.${h.id}.url`} title="URL" mono placeholder="https://api.example.com/hooks/auth" desc={h.desc} />
+            <Secret {...p} name={`hooks.${h.id}.secret`} title="Secret" desc="v1,whsec_ followed by base64. Signs every call; save it with the URL." />
+            <Row title="Time limit" desc="How long to wait for the answer. A hook that doesn't answer in time fails the sign-in step.">
+              <input className="in mono" style={{ width: 110 }} inputMode="numeric" aria-label={`${h.label} time limit in milliseconds`} value={p.value(`hooks.${h.id}.timeout_ms`) ?? ""} onChange={(e) => p.set(`hooks.${h.id}.timeout_ms`, Number(e.target.value.replace(/\D/g, "")) || 0)} />
+              <span className="muted">ms</span>
+              <Source {...p} name={`hooks.${h.id}.timeout_ms`} />
+            </Row>
+          </Card>
+        );
+      })}
     </>
   );
 }

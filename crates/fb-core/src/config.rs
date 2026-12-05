@@ -204,6 +204,140 @@ impl Provider {
     }
 }
 
+/// Multi-factor sign-in (`/auth/v1/factors`): authenticator-app codes (TOTP).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Mfa {
+    /// People may add an authenticator app and verify its codes.
+    pub totp: bool,
+    /// The most factors one person may have, verified or not.
+    pub max_factors: u64,
+}
+
+impl Default for Mfa {
+    fn default() -> Self {
+        Mfa { totp: true, max_factors: 10 }
+    }
+}
+
+/// A captcha checked on sign-up, password sign-in, emailed sign-in links and codes, and password recovery: the app
+/// sends the widget's token as `gotrue_meta_security.captcha_token`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Captcha {
+    /// `hcaptcha`, `turnstile` (Cloudflare), or empty for none.
+    pub provider: String,
+    /// The provider's secret key.
+    pub secret: Secret,
+    /// The provider's verify endpoint (its default when unset): a setting so a test or a proxy can stand in.
+    pub verify_url: Option<String>,
+}
+
+impl Captcha {
+    pub fn on(&self) -> bool {
+        !self.provider.trim().is_empty()
+    }
+
+    /// Where tokens are checked.
+    pub fn endpoint(&self) -> String {
+        match &self.verify_url {
+            Some(u) if !u.trim().is_empty() => u.trim().to_string(),
+            _ if self.provider == "turnstile" => "https://challenges.cloudflare.com/turnstile/v0/siteverify".into(),
+            _ => "https://api.hcaptcha.com/siteverify".into(),
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        match self.provider.trim() {
+            "" => Ok(()),
+            "hcaptcha" | "turnstile" if self.secret.is_empty() => {
+                Err(format!("auth.captcha.provider {} needs auth.captcha.secret", self.provider))
+            }
+            "hcaptcha" | "turnstile" => match &self.verify_url {
+                Some(u) if !u.trim().is_empty() && !(u.starts_with("https://") || u.starts_with("http://")) => {
+                    Err(format!("auth.captcha.verify_url {u:?} must start with https:// or http://"))
+                }
+                _ => Ok(()),
+            },
+            p => Err(format!("auth.captcha.provider {p:?}: hcaptcha, turnstile, or empty for none")),
+        }
+    }
+}
+
+/// An auth hook: an HTTPS endpoint of yours Forkbase calls, signed the Standard Webhooks way with `secret`
+/// (`v1,whsec_<base64>`, as Supabase gives it). On when it has a URL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Hook {
+    pub url: String,
+    pub secret: Secret,
+    /// How long to wait for the answer, in milliseconds.
+    pub timeout_ms: u64,
+}
+
+impl Default for Hook {
+    fn default() -> Self {
+        Hook { url: String::new(), secret: Secret::default(), timeout_ms: 5000 }
+    }
+}
+
+impl Hook {
+    pub fn on(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+
+    /// The signing key: the base64 after `v1,whsec_` (or `whsec_`).
+    pub fn key(&self) -> Result<Vec<u8>, String> {
+        use base64::Engine;
+        let s = self.secret.as_str().trim();
+        let b = s.strip_prefix("v1,").unwrap_or(s);
+        let b = b.strip_prefix("whsec_").unwrap_or(b);
+        let key = base64::engine::general_purpose::STANDARD.decode(b).map_err(|_| "is not v1,whsec_<base64>".to_string())?;
+        if key.len() < 16 {
+            return Err("is too short: at least 16 bytes of base64 after whsec_".into());
+        }
+        Ok(key)
+    }
+
+    fn check(&self, name: &str) -> Result<(), String> {
+        if !self.on() {
+            return Ok(());
+        }
+        let u = self.url.trim();
+        if !(u.starts_with("https://") || u.starts_with("http://")) {
+            return Err(format!("auth.hooks.{name}.url {u:?} must start with https:// or http://"));
+        }
+        if self.secret.is_empty() {
+            return Err(format!("auth.hooks.{name} needs a secret (v1,whsec_<base64>) to sign its calls"));
+        }
+        self.key().map_err(|e| format!("auth.hooks.{name}.secret {e}"))?;
+        if self.timeout_ms < 100 || self.timeout_ms > 30_000 {
+            return Err(format!("auth.hooks.{name}.timeout_ms: 100 to 30000"));
+        }
+        Ok(())
+    }
+}
+
+/// Auth hooks (Supabase's HTTP hooks).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Hooks {
+    /// Called before each access token is signed, with its claims; answers the claims to sign.
+    pub custom_access_token: Hook,
+    /// Called instead of sending each sign-in email, with the user and the link and code.
+    pub send_email: Hook,
+    /// Called before a person's account is made; may refuse it.
+    pub before_user_created: Hook,
+}
+
+impl Hooks {
+    pub fn check(&self) -> Result<(), String> {
+        self.custom_access_token.check("custom_access_token")?;
+        self.send_email.check("send_email")?;
+        self.before_user_created.check("before_user_created")
+    }
+}
+
 /// Sign-in for the app's people (`/auth/v1`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
@@ -235,9 +369,15 @@ pub struct Auth {
     /// A session not refreshed for this long, in seconds, ends; 0 (or "never"): no inactivity timeout.
     #[serde(deserialize_with = "ttl_or_never")]
     pub inactivity_ttl_s: u64,
+    /// Anonymous sign-ins: `POST /signup` with no email makes a user with `is_anonymous`, who can add an email and a
+    /// password later and keep the same id.
+    pub anonymous_sign_ins: bool,
     pub email: Email,
     pub google: Provider,
     pub github: Provider,
+    pub mfa: Mfa,
+    pub captcha: Captcha,
+    pub hooks: Hooks,
 }
 
 impl Default for Auth {
@@ -254,9 +394,13 @@ impl Default for Auth {
             access_ttl_s: 3600,
             session_ttl_s: 0,
             inactivity_ttl_s: 0,
+            anonymous_sign_ins: false,
             email: Email::default(),
             google: Provider::default(),
             github: Provider::default(),
+            mfa: Mfa::default(),
+            captcha: Captcha::default(),
+            hooks: Hooks::default(),
         }
     }
 }
@@ -687,6 +831,16 @@ const VARS: &[(&str, &[&str])] = &[
     ("auth.google.client_secret", &["FORKBASE_GOOGLE_CLIENT_SECRET"]),
     ("auth.github.client_id", &["FORKBASE_GITHUB_CLIENT_ID"]),
     ("auth.github.client_secret", &["FORKBASE_GITHUB_CLIENT_SECRET"]),
+    ("auth.anonymous_sign_ins", &["FORKBASE_ANONYMOUS_SIGN_INS"]),
+    ("auth.mfa.totp", &["FORKBASE_MFA_TOTP"]),
+    ("auth.captcha.provider", &["FORKBASE_CAPTCHA_PROVIDER"]),
+    ("auth.captcha.secret", &["FORKBASE_CAPTCHA_SECRET"]),
+    ("auth.hooks.custom_access_token.url", &["FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_URL"]),
+    ("auth.hooks.custom_access_token.secret", &["FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET"]),
+    ("auth.hooks.send_email.url", &["FORKBASE_HOOK_SEND_EMAIL_URL"]),
+    ("auth.hooks.send_email.secret", &["FORKBASE_HOOK_SEND_EMAIL_SECRET"]),
+    ("auth.hooks.before_user_created.url", &["FORKBASE_HOOK_BEFORE_USER_CREATED_URL"]),
+    ("auth.hooks.before_user_created.secret", &["FORKBASE_HOOK_BEFORE_USER_CREATED_SECRET"]),
     ("rest.schemas", &["FORKBASE_REST_SCHEMAS"]),
     ("rest.max_rows", &["FORKBASE_MAX_ROWS"]),
     ("realtime.tables", &["FORKBASE_REALTIME_TABLES"]),
@@ -728,6 +882,10 @@ const SECRETS: &[&str] = &[
     "auth.email.smtp_password",
     "auth.google.client_secret",
     "auth.github.client_secret",
+    "auth.captcha.secret",
+    "auth.hooks.custom_access_token.secret",
+    "auth.hooks.send_email.secret",
+    "auth.hooks.before_user_created.secret",
     "storage.s3_secret_access_key",
     "agents.slack_webhook_url",
     "observe.otlp_headers",
@@ -864,6 +1022,16 @@ impl Config {
                 "FORKBASE_GOOGLE_CLIENT_SECRET" => f.auth.google.client_secret = Secret(v),
                 "FORKBASE_GITHUB_CLIENT_ID" => f.auth.github.client_id = v,
                 "FORKBASE_GITHUB_CLIENT_SECRET" => f.auth.github.client_secret = Secret(v),
+                "FORKBASE_ANONYMOUS_SIGN_INS" => f.auth.anonymous_sign_ins = flag(&k, &v)?,
+                "FORKBASE_MFA_TOTP" => f.auth.mfa.totp = flag(&k, &v)?,
+                "FORKBASE_CAPTCHA_PROVIDER" => f.auth.captcha.provider = v.trim().to_ascii_lowercase(),
+                "FORKBASE_CAPTCHA_SECRET" => f.auth.captcha.secret = Secret(v),
+                "FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_URL" => f.auth.hooks.custom_access_token.url = v,
+                "FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET" => f.auth.hooks.custom_access_token.secret = Secret(v),
+                "FORKBASE_HOOK_SEND_EMAIL_URL" => f.auth.hooks.send_email.url = v,
+                "FORKBASE_HOOK_SEND_EMAIL_SECRET" => f.auth.hooks.send_email.secret = Secret(v),
+                "FORKBASE_HOOK_BEFORE_USER_CREATED_URL" => f.auth.hooks.before_user_created.url = v,
+                "FORKBASE_HOOK_BEFORE_USER_CREATED_SECRET" => f.auth.hooks.before_user_created.secret = Secret(v),
                 "FORKBASE_REST_SCHEMAS" => f.rest.schemas = list(&v),
                 "FORKBASE_MAX_ROWS" => {
                     f.rest.max_rows =
@@ -1131,6 +1299,11 @@ impl Config {
                 return Err(ConfigError::Invalid(format!("{name} must be at most {MAX_SESSION_TTL_S} seconds (0: never)")));
             }
         }
+        if a.mfa.max_factors == 0 || a.mfa.max_factors > 50 {
+            return Err(ConfigError::Invalid("auth.mfa.max_factors: 1 to 50".into()));
+        }
+        a.captcha.check().map_err(ConfigError::Invalid)?;
+        a.hooks.check().map_err(ConfigError::Invalid)?;
         match a.email.mode {
             MailMode::Smtp if a.email.smtp_host.trim().is_empty() => {
                 return Err(ConfigError::Invalid("auth.email.mode smtp needs auth.email.smtp_host".into()));
@@ -1327,6 +1500,35 @@ mod tests {
         assert!(e.to_string().contains("smtp_host"));
         let e = parse(None, &[pg, ("FORKBASE_SITE_URL", "localhost:3000")]).unwrap_err();
         assert!(e.to_string().contains("auth.site_url"));
+    }
+
+    #[test]
+    fn auth_mfa_captcha_hooks() {
+        let pg = ("FORKBASE_DATABASE_URL", "postgres://u@h/db");
+        let c = parse(None, &[pg]).unwrap();
+        assert!(!c.auth.anonymous_sign_ins, "anonymous sign-ins are off by default");
+        assert!(c.auth.mfa.totp && c.auth.mfa.max_factors == 10);
+        assert!(!c.auth.captcha.on() && !c.auth.hooks.send_email.on());
+        let key = "v1,whsec_c2VjcmV0LXNpZ25pbmcta2V5LTEyMzQ1Ng==";
+        let c = parse(
+            Some("[auth.captcha]\nprovider = \"turnstile\"\n[auth.hooks.send_email]\nurl = \"https://hooks.test/email\"\n"),
+            &[pg, ("FORKBASE_ANONYMOUS_SIGN_INS", "true"), ("FORKBASE_CAPTCHA_SECRET", "cs"), ("FORKBASE_HOOK_SEND_EMAIL_SECRET", key)],
+        )
+        .unwrap();
+        assert!(c.auth.anonymous_sign_ins && c.auth.captcha.on() && c.auth.hooks.send_email.on());
+        assert_eq!(c.auth.captcha.endpoint(), "https://challenges.cloudflare.com/turnstile/v0/siteverify");
+        assert_eq!(c.auth.hooks.send_email.key().unwrap(), b"secret-signing-key-123456");
+        assert!(!format!("{c:?}").contains("whsec"), "hook secrets are never printed");
+        let hidden = c.settings.items.iter().find(|i| i.section == "auth.hooks.send_email" && i.key == "secret").unwrap();
+        assert_eq!(hidden.value, serde_json::json!({"secret": true, "set": true}));
+        let e = parse(Some("[auth.captcha]\nprovider = \"recaptcha\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("hcaptcha, turnstile"));
+        let e = parse(Some("[auth.captcha]\nprovider = \"hcaptcha\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("auth.captcha.secret"));
+        let e = parse(Some("[auth.hooks.custom_access_token]\nurl = \"https://h.test\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("needs a secret"));
+        let e = parse(Some("[auth.hooks.before_user_created]\nurl = \"https://h.test\"\nsecret = \"v1,whsec_!!\"\n"), &[pg]).unwrap_err();
+        assert!(e.to_string().contains("v1,whsec_"));
     }
 
     #[test]

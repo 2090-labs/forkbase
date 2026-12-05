@@ -74,6 +74,8 @@ async fn one(State(auth): State<Auth>, h: HeaderMap, Path(id): Path<String>) -> 
     let ids = c
         .query("select provider, email, created, last_use from auth.identities where user_id = $1 order by created", &[&id])
         .await?;
+    let mut u = u;
+    crate::mfa::load_factors(&auth, &mut u).await?;
     let mut v = u.admin_json();
     v["identities"] = ids
         .iter()
@@ -112,12 +114,14 @@ async fn create(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<NewBody>) 
     let made = store::create_user(
         auth.db(),
         NewUser {
-            email: &e,
+            id: None,
+            email: Some(&e),
             password_hash: hash,
             name: name(b.name.as_deref())?,
             verified: b.email_confirm.unwrap_or(false),
             app_metadata: app,
             user_metadata: metadata(b.user_metadata)?,
+            anonymous: false,
         },
     )
     .await?
@@ -148,7 +152,7 @@ async fn update(State(auth): State<Auth>, h: HeaderMap, Path(id): Path<String>, 
     if let Some(e) = &b.email {
         let e = crate::routes::email(e)?;
         if e != u.email {
-            let r = c.execute("update auth.users set email = $2, email_verified = null, updated = $3 where id = $1", &[&id, &e, &t]).await;
+            let r = c.execute("update auth.users set email = $2, email_verified = null, is_anonymous = false, updated = $3 where id = $1", &[&id, &e, &t]).await;
             match r {
                 Err(x) if crate::error::is_unique(&x) => return Err(Fail::conflict("that email already has an account")),
                 r => {
@@ -235,7 +239,7 @@ struct Invite {
 /// the app's page (`?type=invite&token=`), where they set a password with `POST /reset`.
 async fn invite(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<Invite>) -> Res<(StatusCode, Json<Value>)> {
     service(&auth, &h).await?;
-    if !auth.mailer().on() {
+    if !auth.emails_on() {
         return Err(Fail::new(StatusCode::SERVICE_UNAVAILABLE, "email_off", "email is not set up on this server"));
     }
     let e = crate::routes::email(&b.email)?;
@@ -246,12 +250,14 @@ async fn invite(State(auth): State<Auth>, h: HeaderMap, Body(b): Body<Invite>) -
         None => store::create_user(
             auth.db(),
             NewUser {
-                email: &e,
+                id: None,
+                email: Some(&e),
                 password_hash: None,
                 name: name(b.name.as_deref())?,
                 verified: false,
                 app_metadata: json!({"provider": "email", "invited": true}),
                 user_metadata: metadata(b.user_metadata)?,
+                anonymous: false,
             },
         )
         .await?

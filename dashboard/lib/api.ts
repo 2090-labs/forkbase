@@ -219,6 +219,17 @@ export type User = {
   app_metadata: any;
   user_metadata: any;
   identities?: { provider: string; email: string | null; created_at: string; last_use_at: string }[];
+  is_anonymous?: boolean;
+  factors?: Factor[];
+};
+
+export type Factor = {
+  id: string;
+  friendly_name: string | null;
+  factor_type: string;
+  status: "verified" | "unverified";
+  created_at: string;
+  updated_at: string;
 };
 
 export type Bucket = {
@@ -371,4 +382,6 @@ export type AuthSettings = {
   email_on: boolean;
   google_on: boolean;
   github_on: boolean;
+  captcha_on?: boolean;
+  hooks_on?: { custom_access_token: boolean; send_email: boolean; before_user_created: boolean };
 };

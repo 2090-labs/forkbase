@@ -46,6 +46,8 @@ enum Ty {
     Secret,
     Mode,
     Tls,
+    /// `hcaptcha`, `turnstile`, or "" for none.
+    Captcha,
 }
 
 const FIELDS: &[(&str, Ty)] = &[
@@ -70,6 +72,20 @@ const FIELDS: &[(&str, Ty)] = &[
     ("google.client_secret", Ty::Secret),
     ("github.client_id", Ty::Text(512)),
     ("github.client_secret", Ty::Secret),
+    ("anonymous_sign_ins", Ty::Bool),
+    ("mfa.totp", Ty::Bool),
+    ("mfa.max_factors", Ty::Int(1, 50)),
+    ("captcha.provider", Ty::Captcha),
+    ("captcha.secret", Ty::Secret),
+    ("hooks.custom_access_token.url", Ty::Url),
+    ("hooks.custom_access_token.secret", Ty::Secret),
+    ("hooks.custom_access_token.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.send_email.url", Ty::Url),
+    ("hooks.send_email.secret", Ty::Secret),
+    ("hooks.send_email.timeout_ms", Ty::Int(100, 30_000)),
+    ("hooks.before_user_created.url", Ty::Url),
+    ("hooks.before_user_created.secret", Ty::Secret),
+    ("hooks.before_user_created.timeout_ms", Ty::Int(100, 30_000)),
 ];
 
 const PARTS: [(&str, usize); 3] = [("subject", 200), ("body", 2000), ("button", 60)];
@@ -84,6 +100,9 @@ pub(crate) struct Live {
 
 impl Live {
     pub fn new(cfg: AuthConfig, words: Templates) -> Result<Live, String> {
+        // what only makes sense together (a captcha and its secret, a hook and its signing secret)
+        cfg.captcha.check()?;
+        cfg.hooks.check()?;
         let mailer = Mailer::with_templates(&cfg.email, words)?;
         Ok(Live { cfg: Arc::new(cfg), mailer: Arc::new(mailer), rows: BTreeMap::new() })
     }
@@ -176,6 +195,13 @@ fn check(name: &str, v: &Value) -> Result<Value, String> {
             match s {
                 "log" | "smtp" | "off" | "file" => Value::String(s.into()),
                 _ => return Err(want("log, smtp or off")),
+            }
+        }
+        Ty::Captcha => {
+            let s = v.as_str().ok_or_else(|| want("hcaptcha, turnstile, or \"\" for none"))?.trim().to_ascii_lowercase();
+            match s.as_str() {
+                "" | "hcaptcha" | "turnstile" => Value::String(s),
+                _ => return Err(want("hcaptcha, turnstile, or \"\" for none")),
             }
         }
         Ty::Tls => {
@@ -335,9 +361,15 @@ async fn answer(auth: &Auth) -> Res<Value> {
         "settings": out,
         "external_url": base.trim_end_matches(PREFIX),
         "callbacks": { "google": format!("{base}/callback/google"), "github": format!("{base}/callback/github") },
-        "email_on": auth.mailer().on(),
+        "email_on": auth.emails_on(),
         "google_on": cfg.google.on(),
         "github_on": cfg.github.on(),
+        "captcha_on": cfg.captcha.on(),
+        "hooks_on": {
+            "custom_access_token": cfg.hooks.custom_access_token.on(),
+            "send_email": cfg.hooks.send_email.on(),
+            "before_user_created": cfg.hooks.before_user_created.on(),
+        },
     }))
 }
 

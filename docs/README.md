@@ -20,7 +20,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 
 | Page | What it covers |
 |---|---|
-| [Auth](auth.md) | Sign-up, passwords, emailed links and codes, Google and GitHub, sessions, admin |
+| [Auth](auth.md) | Sign-up, passwords, emailed links and codes, Google and GitHub, anonymous users, MFA, captcha, auth hooks, sessions, admin |
 | [Database and REST](rest.md) | `/rest/v1`: PostgREST-style reads and writes under row-level security |
 | [GraphQL](graphql.md) | `/graphql/v1`: Supabase's GraphQL (pg_graphql's schema) over the same tables, as the caller |
 | [Migrations and types](migrations.md) | SQL files applied in order by `forkbase migration push`; TypeScript types for supabase-js |
