@@ -1,6 +1,6 @@
 //! The REST API at `/rest/v1`, PostgREST-compatible enough for supabase-js: `GET`, `POST` (insert, upsert),
-//! `PATCH` and `DELETE` on `/rest/v1/<table>`, with filters, ordering, paging, counts and one level of embedded
-//! tables (see `query`); and `GET`/`POST` on `/rest/v1/rpc/<function>`, which calls a function of a served schema
+//! `PATCH` and `DELETE` on `/rest/v1/<table>`, with filters, ordering, paging, counts and embedded tables
+//! at any depth (see `query`); and `GET`/`POST` on `/rest/v1/rpc/<function>`, which calls a function of a served schema
 //! with named arguments (see `rpc`).
 //!
 //! Every request runs in a transaction as the caller's database role (`set local role`): `anon` for the anon key

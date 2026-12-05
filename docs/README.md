@@ -32,7 +32,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [Dry runs, evals and replay](evals.md) | Try an agent function without merging, test it with eval suites, replay a past run |
 | [Gateway: connections and actions](gateway.md) | Sealed credentials for Slack, email, HTTP APIs and model providers; Slack posts, emails and HTTP calls sent after the merge |
 | [MCP](mcp.md) | Connect Claude, Cursor or any MCP client, with OAuth 2.1 |
-| [Observability](observability.md) | Each agent run's ledger, OpenTelemetry traces and metrics |
+| [Observability](observability.md) | Each agent run's ledger, OpenTelemetry traces and metrics, log drains |
 | [SDKs](sdks.md) | `forkbase` for TypeScript and Python, and supabase-js |
 | [Dashboard](dashboard.md) | The built-in studio at `/dashboard` |
 
@@ -41,11 +41,12 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | Page | What it covers |
 |---|---|
 | [Configuration](configuration.md) | Every `forkbase.toml` setting and `FORKBASE_*` variable, with defaults |
-| [CLI](cli.md) | `init`, `start`, `migrate`, `keys`, `status`, `deploy`, `invoke` |
+| [CLI](cli.md) | `init`, `start`, `migrate`, `keys`, `status`, `deploy`, `invoke`, `branch` |
 | [Requirements](requirements.md) | Platforms, minimum and recommended memory, processor and disk, ports, software |
 | [Install](install.md) | The install script and every option, server installs, installing by hand, upgrade, uninstall |
 | [Docker](docker.md) | The image, `docker run`, Compose for both modes, configuration, backups, upgrades |
 | [Self-hosting](self-hosting.md) | A TLS proxy, systemd, production checklist, several servers, backups, monitoring |
+| [Branches](branches.md) | Dev and preview branches: a copy of the project with its own keys, merged back by migrations |
 | [HTTP reference](http-reference.md) | Every route, who may call it, and the error shapes |
 | [Troubleshooting](troubleshooting.md) | Common errors and what to do |
 | [Skills](skills.md) | The whole manual as skills for coding agents, and how to install them |

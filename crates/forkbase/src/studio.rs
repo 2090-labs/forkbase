@@ -577,7 +577,10 @@ pub async fn record(
     let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(String::from);
     let quiet = path.starts_with(PAGES) || path == format!("{PREFIX}/logs") || method == "OPTIONS";
     let started = Instant::now();
-    let res = next.run(req).await;
+    let mut res = next.run(req).await;
+    if !quiet {
+        res = drain(&app, &method, &path, started.elapsed().as_millis() as u64, ua.as_deref(), res).await;
+    }
     if !quiet {
         let bytes = res
             .headers()
@@ -594,6 +597,39 @@ pub async fn record(
         );
     }
     res
+}
+
+/// Sends a request's log to the drains that take its source; a refused statement's error body (REST, the SQL
+/// editor) also goes to those that take `database`. The answer goes on unchanged.
+async fn drain(app: &App, method: &str, path: &str, ms: u64, ua: Option<&str>, res: Response) -> Response {
+    let status = res.status().as_u16();
+    let source = crate::log_drains::source_of(path);
+    let level = if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" };
+    app.observe.log(
+        source,
+        level,
+        format!("{method} {path} {status} {ms}ms"),
+        serde_json::json!({ "method": method, "path": path, "status": status, "ms": ms, "user_agent": ua }),
+    );
+    let sql_path = path.starts_with(fb_rest::PREFIX) || path == format!("{PREFIX}/sql") || path == format!("{PREFIX}/migrations");
+    // (only a small body of known length is read: an error's JSON)
+    let small = res.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n <= 256 * 1024);
+    if status < 400 || !sql_path || !small || !app.observe.drains().wants("database") {
+        return res;
+    }
+    let (parts, body) = res.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 256 * 1024).await else {
+        return Response::from_parts(parts, axum::body::Body::empty());
+    };
+    if let Some((code, message)) = crate::log_drains::database_error(&bytes) {
+        app.observe.log(
+            "database",
+            if status >= 500 { "error" } else { "warn" },
+            format!("{code}: {message}"),
+            serde_json::json!({ "code": code, "message": message, "method": method, "path": path, "status": status }),
+        );
+    }
+    Response::from_parts(parts, axum::body::Body::from(bytes))
 }
 
 fn mime(path: &str) -> &'static str {

@@ -98,6 +98,36 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io OTEL_EXPORTER_OTLP_HEADERS=
 With an endpoint set, the same go out over OTLP as `forkbase.ledger.entries`, `forkbase.ledger.dropped`,
 `forkbase.runs` and `forkbase.agent.tool.duration`. Counters start at zero when the server starts.
 
+## Log drains
+
+A log drain sends the server's logs, as they happen, to a tool of yours. Add them on **Settings, Log drains** or at
+`/platform/v1/log-drains` (the service key or an admin):
+
+```http
+POST /platform/v1/log-drains
+{"name": "datadog", "kind": "datadog", "site": "datadoghq.eu", "api_key": "...", "sources": ["api", "database"]}
+```
+
+| `kind` | Where | Settings |
+|---|---|---|
+| `http` | a JSON webhook: a `POST` of an array of events | `url`, `headers`, `gzip` |
+| `datadog` | Datadog's logs intake (`https://http-intake.logs.<site>/api/v2/logs`) | `site` (default `datadoghq.com`), `api_key` |
+| `loki` | Grafana Loki's push API (`<url>/loki/api/v1/push`) | `url`, `username` and `password`, or `headers` |
+| `syslog` | syslog over TCP, RFC 5424 frames | `url` as `host:port`, `tls` |
+
+Every kind takes `sources` (default all), `batch_size` (1 to 1000, default 100) and `paused`. An event is
+`{"at", "source", "level", "message", "fields"}`; the sources are `api` (every request: method, path, status, ms),
+`auth` (requests to `/auth/v1`), `functions` (each job or function run that ends), `database` (SQL errors from the REST
+API, the SQL editor and migrations, with their code) and `agents` (each run ledger entry).
+
+Events are batched (up to `batch_size`, at most a second), sent with retries (1, 2, 4 and 8 s apart for network errors,
+5xx, 408 and 429), and counted per drain: `GET /log-drains` shows `sent`, `failed`, `dropped` (a full queue of 5,000),
+`queued`, the last delivery and the last error. `POST /log-drains/<id>/test` sends one test event and answers how it
+went; `PATCH /log-drains/<id> {"paused": true}` pauses one; `DELETE` removes it.
+
+Headers, the API key and the password are sealed in the database with the server's secret and never shown again (the
+list names the headers only). A drain is never logged with its secrets.
+
 ## Configuration
 
 `[observe]` in `forkbase.toml`; see [Configuration](configuration.md#observe).

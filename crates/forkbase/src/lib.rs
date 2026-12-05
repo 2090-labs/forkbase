@@ -15,6 +15,9 @@ pub mod http;
 pub mod mcp;
 pub mod oauth;
 pub mod projects;
+pub mod branches;
+pub mod backups;
+pub mod log_drains;
 pub mod skills;
 pub mod studio;
 pub mod team;
@@ -69,6 +72,10 @@ pub struct App {
     pub settings: std::sync::Arc<fb_core::Settings>,
     /// This install's other projects, each a server of its own (`projects`).
     pub projects: std::sync::Arc<projects::Projects>,
+    /// This project's dev branches, each a server of its own (`branches`).
+    pub branches: std::sync::Arc<projects::Projects>,
+    /// Backups: made by hand or on `backups.schedule`, kept here or on S3 (`backups`).
+    pub backups: std::sync::Arc<backups::Backups>,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -103,6 +110,8 @@ impl Running {
             w.abort();
         }
         self.app.projects.stop().await;
+        self.app.branches.stop().await;
+        self.app.observe.drains().stop();
         // what the ledger holds is written before the database goes
         self.app.observe.flush().await;
         if let Some(a) = &self.app.agents {
@@ -213,6 +222,13 @@ async fn bring_up(
     if !applied.is_empty() {
         tracing::info!(?applied, "set up Forkbase's schemas");
     }
+    // a dev branch's first start: its copy of main gives up main's credentials and outward effects first
+    let fresh = cfg.data.join(branches::FRESH);
+    if fresh.exists() {
+        branches::scrub(&db).await.map_err(|e| format!("setting up this branch's copy of main: {e}"))?;
+        std::fs::remove_file(&fresh).map_err(|e| format!("{}: {e}", fresh.display()))?;
+        tracing::info!("this branch's copy of main is set up: its own keys, no sessions, schedules paused");
+    }
     let instance = instance(&db, cfg.mode).await?;
     let listener =
         tokio::net::TcpListener::bind(cfg.listen).await.map_err(|e| format!("listening on {}: {e}", cfg.listen))?;
@@ -248,6 +264,7 @@ async fn bring_up(
             secret: secrets.jwt_secret.clone(),
             data: cfg.data.clone(),
             base_url: format!("http://{}", host_port(addr)),
+            observe: Some(observe.clone()),
         },
     );
     workers.extend(jobs.start().await);
@@ -265,6 +282,16 @@ async fn bring_up(
     gateway.prepare().await.map_err(|e| format!("the gateway's prices: {e}"))?;
     workers.extend(gateway.start());
     let pruning = auth.start_pruning();
+    let backups = backups::Backups::new(cfg.backups.clone(), cfg.mode, cfg.data.clone(), &cfg.storage).map_err(|e| format!("backups: {e}"))?;
+    let child = |kind| projects::Setup {
+        enabled: cfg.projects,
+        data: cfg.data.clone(),
+        mode: cfg.mode,
+        database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
+        bin: cfg.bin.clone(),
+        chronos_bin: fb_engine::find_bin(cfg.chronos_bin.as_deref()).ok(),
+        kind,
+    };
     let app = App {
         db,
         mode: cfg.mode,
@@ -289,14 +316,9 @@ async fn bring_up(
         self_url: format!("http://{}", host_port(addr)),
         service_key: keys.service_role.clone(),
         settings: std::sync::Arc::new(cfg.settings.clone()),
-        projects: std::sync::Arc::new(projects::Projects::new(projects::Setup {
-            enabled: cfg.projects,
-            data: cfg.data.clone(),
-            mode: cfg.mode,
-            database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),
-            bin: cfg.bin.clone(),
-            chronos_bin: fb_engine::find_bin(cfg.chronos_bin.as_deref()).ok(),
-        })),
+        projects: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Project))),
+        branches: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Branch))),
+        backups: std::sync::Arc::new(backups),
     };
     team::first_owner(&app, cfg.owner.as_ref()).await.map_err(|e| format!("the dashboard sign-in: {e}"))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -310,6 +332,11 @@ async fn bring_up(
         }
     });
     app.projects.start(&app.external);
+    app.branches.start(&app.external);
+    if let Err(e) = log_drains::load(&app).await {
+        tracing::error!("log drains: {e}");
+    }
+    workers.extend(backups::Backups::start(&app));
     tracing::info!(%addr, mode = cfg.mode.as_str(), keys = %path.display(), "forkbase is serving");
     Ok(Up { app, addr, keys, shutdown: tx, server, pruning, listening, workers })
 }

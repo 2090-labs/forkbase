@@ -12,9 +12,13 @@
 //! - **Metrics:** counters of entries by kind and status, runs by outcome, and how long agents' SQL and tool calls
 //!   take, for `/metrics` (Prometheus text) and, with an endpoint, OTLP every `observe.metrics_every_s`.
 //!
+//! - **Log drains** ([`drains`]): requests, auth, functions and jobs, database errors and agents' steps, sent on to
+//!   HTTP endpoints, Datadog, Loki or syslog as they happen ([`Observe::log`]).
+//!
 //! An entry that can't be kept (the database is down, the queue is full) is counted
 //! (`forkbase_ledger_dropped_total`) and logged; it never fails the step it describes.
 
+pub mod drains;
 mod metrics;
 mod otlp;
 
@@ -87,6 +91,7 @@ struct Inner {
     dropped: AtomicU64,
     metrics: Metrics,
     otlp: Option<otlp::Otlp>,
+    drains: drains::Drains,
 }
 
 tokio::task_local! {
@@ -116,12 +121,13 @@ impl Observe {
         Ok(Observe {
             inner: Arc::new(Inner {
                 db,
-                cfg,
+                cfg: cfg.clone(),
                 tx,
                 rx: tokio::sync::Mutex::new(Some(rx)),
                 seq: AtomicI64::new(0),
                 dropped: AtomicU64::new(0),
                 metrics: Metrics::default(),
+                drains: drains::Drains::new(&cfg.service_name),
                 otlp,
             }),
         })
@@ -152,6 +158,18 @@ impl Observe {
         &self.inner.metrics
     }
 
+    /// The log drains.
+    pub fn drains(&self) -> &drains::Drains {
+        &self.inner.drains
+    }
+
+    /// Sends a log line to the drains that take `source` (see `drains::SOURCES`). Never waits.
+    pub fn log(&self, source: &str, level: &str, message: impl Into<String>, fields: Value) {
+        if self.inner.drains.wants(source) {
+            self.inner.drains.log(drains::LogEvent::new(source, level, message, fields));
+        }
+    }
+
     /// Records a step of run `run`. Never waits and never fails: an entry that can't be queued is counted.
     pub fn record(&self, run: &str, kind: &str, ok: bool, took: Option<Duration>, actor: Option<&str>, summary: impl Into<String>, mut detail: Value) {
         if let Some(v) = current_via()
@@ -173,6 +191,15 @@ impl Observe {
             detail,
         };
         self.inner.metrics.count(&e);
+        if self.inner.drains.wants("agents") {
+            let level = if ok { "info" } else { "warn" };
+            self.inner.drains.log(drains::LogEvent::new(
+                "agents",
+                level,
+                format!("{} {}: {}", e.run_id, e.kind, e.summary),
+                json!({ "run_id": e.run_id, "kind": e.kind, "status": e.status, "actor": e.actor, "duration_ms": e.duration_ms, "detail": e.detail }),
+            ));
+        }
         if self.inner.tx.try_send(Msg::Entry(e)).is_err() {
             let n = self.inner.dropped.fetch_add(1, Ordering::Relaxed);
             if n.is_power_of_two() {

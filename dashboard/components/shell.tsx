@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, apiBase, currentProject, getKey, Me, openProject, Project, setApiBase, setKey, setProject, Table } from "@/lib/api";
+import { api, ApiError, apiBase, currentBranch, currentProject, getKey, openBranch, Me, openProject, Project, setApiBase, setKey, setProject, Table } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
 import { RotatingText, RotatingTextContainer } from "@animate-ui/react/primitives/texts/rotating";
@@ -433,6 +433,45 @@ function ProjectSwitch({ host, mode }: { host: string; mode: string }) {
   );
 }
 
+type BranchList = { enabled: boolean; branches: { name: string; from?: string | null; status: string }[] };
+
+/** The top bar's branch: main or one of its dev branches (each a server of its own, with its own keys). */
+function BranchSwitch() {
+  const router = useRouter();
+  const { admin } = useCan();
+  const list = useApi<BranchList>("/platform/v1/branches");
+  const here = currentBranch() ?? "main";
+  if (!list.data?.enabled) return null;
+  const all = [{ name: "main", from: null, status: "running" }, ...list.data.branches];
+  return (
+    <Menu
+      label="Branches"
+      align="start"
+      trigger={
+        <button type="button" className="proj" aria-label={`Branch: ${here}. Switch branch`}>
+          <Icon name="branch" size={14} style={{ color: "var(--fg-lighter)" }} />
+          <span className="proj-name">{here}</span>
+          {here !== "main" && <Pill tone="info-p">branch</Pill>}
+          <Icon name="down" size={14} style={{ color: "var(--fg-lighter)" }} />
+        </button>
+      }
+      items={[
+        { group: "Branches" },
+        ...all.map((b) => ({
+          label: b.name,
+          icon: b.name === here ? "check" : "branch",
+          hint: b.status === "running" ? b.from || undefined : b.status,
+          disabled: b.status !== "running" || b.name === here,
+          onSelect: () => openBranch(b.name),
+        })),
+        "sep" as const,
+        { label: "All branches", icon: "folder", onSelect: () => router.push("/settings/branches/") },
+        ...(admin ? [{ label: "New branch", icon: "plus", onSelect: () => router.push("/settings/branches/?new=1") }] : []),
+      ]}
+    />
+  );
+}
+
 function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab) => void; onSearch: () => void; nav: boolean; onNav: () => void }) {
   const router = useRouter();
   const { project, signOut } = useProject();
@@ -455,6 +494,12 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
       <nav className="crumb" aria-label="Project">
         <ProjectSwitch host={host} mode={project.mode} />
+        {!currentProject() && (
+          <>
+            <span className="slash hide-sm" aria-hidden="true">/</span>
+            <BranchSwitch />
+          </>
+        )}
         <span className="slash hide-sm" aria-hidden="true">/</span>
         <Link href="/agents/worlds/" aria-label="World: main">
           <Icon name="branch" style={{ color: "var(--fg-lighter)" }} />
@@ -627,6 +672,8 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Enums", href: "/database/?tab=enums", g: "Database" },
   { label: "Database roles", href: "/database/?tab=roles", g: "Database" },
   { label: "Backups and restore", href: "/database/backups/", g: "Database" },
+  { label: "Branches", href: "/settings/branches/", g: "Settings" },
+  { label: "Log drains", href: "/settings/log-drains/", g: "Settings" },
   { label: "Connection string", href: "/database/connection/", g: "Database" },
   { label: "Realtime clients and channels", href: "/realtime/", g: "Realtime" },
   { label: "Team members", href: "/settings/team/", g: "Settings" },

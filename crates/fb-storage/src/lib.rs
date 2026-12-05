@@ -92,6 +92,25 @@ impl IntoResponse for StorageError {
     }
 }
 
+/// A client for `bucket` with storage's S3 settings (`storage.s3_region`, `s3_endpoint`, its keys, and the usual
+/// `AWS_*` variables): the bucket files are kept in, or another (backups).
+pub fn s3_store(cfg: &StorageConfig, bucket: &str) -> Result<Arc<dyn ObjectStore>, String> {
+    let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(bucket);
+    if let Some(r) = &cfg.s3_region {
+        b = b.with_region(r);
+    }
+    if let Some(e) = &cfg.s3_endpoint {
+        b = b.with_endpoint(e).with_virtual_hosted_style_request(false).with_allow_http(e.starts_with("http://"));
+    }
+    if let Some(k) = &cfg.s3_access_key_id {
+        b = b.with_access_key_id(k);
+    }
+    if let Some(s) = &cfg.s3_secret_access_key {
+        b = b.with_secret_access_key(s.as_str());
+    }
+    Ok(Arc::new(b.build().map_err(|e| e.to_string())?))
+}
+
 impl Storage {
     /// The backend from `cfg` (a local folder is made if missing).
     pub fn new(db: Db, auth: Auth, rest: Rest, cfg: StorageConfig) -> Result<Storage, String> {
@@ -104,22 +123,7 @@ impl Storage {
                         .map_err(|e| format!("{}: {e}", dir.display()))?,
                 )
             }
-            StorageBackend::S3 => {
-                let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(&cfg.s3_bucket);
-                if let Some(r) = &cfg.s3_region {
-                    b = b.with_region(r);
-                }
-                if let Some(e) = &cfg.s3_endpoint {
-                    b = b.with_endpoint(e).with_virtual_hosted_style_request(false).with_allow_http(e.starts_with("http://"));
-                }
-                if let Some(k) = &cfg.s3_access_key_id {
-                    b = b.with_access_key_id(k);
-                }
-                if let Some(s) = &cfg.s3_secret_access_key {
-                    b = b.with_secret_access_key(s.as_str());
-                }
-                Arc::new(b.build().map_err(|e| format!("storage on S3: {e}"))?)
-            }
+            StorageBackend::S3 => s3_store(&cfg, &cfg.s3_bucket).map_err(|e| format!("storage on S3: {e}"))?,
         };
         Ok(Storage { inner: Arc::new(Inner { db, auth, rest, store, cfg }) })
     }

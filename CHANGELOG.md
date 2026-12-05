@@ -33,6 +33,24 @@
   JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
   settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
   `session_expired`.
+- REST embeds go to any depth, as PostgREST's do: nested embeds, many-to-many through a junction table, `!fk_name`
+  and `!column` hints (a `300` `PGRST201` when two keys are possible and none is named), `!inner`, filters, order and
+  paging inside an embed (`books.year=gte.2002`, `books.order=year.desc`, `books.limit=2`), ordering by a to-one
+  embed's column (`order=author(name).desc`), `embed=is.null`, spread embeds (`...authors(name)`), and embeds on what
+  a write returns and on a function's rows. Each read is still one SQL statement.
+- Backups in postgres mode: `pg_dump` backups made by hand or on a schedule (`[backups] schedule`, cron), kept in the
+  data folder or an S3 bucket with a retention count, listed, downloaded, deleted and restored in place from the
+  dashboard and `/platform/v1/backups`. A restore asks for confirmation and makes a pre-restore backup first. The
+  Postgres client tools are found on PATH or in the usual install folders, must match the server's major version or
+  newer, and are named when missing. Chronos mode gets the same schedule, S3 destination and downloads.
+- Log drains: send API requests, auth, functions and jobs, database errors and agents' ledger entries to an HTTP
+  webhook, Datadog, Grafana Loki or syslog over TCP or TLS, batched, gzipped if asked, and retried with backoff.
+  Managed at `/platform/v1/log-drains` and on Settings, Log drains (add, send a test event, pause, delete, delivery
+  status); their headers, API keys and passwords are sealed.
+- Dev branches: `forkbase branch create|list|delete|reset|merge` and `/platform/v1/branches` make a copy of the
+  project (main's data, or main's migrations on an empty database) with its own database, API keys and URL at
+  `/b/<name>`. Merging applies the branch's new migrations to main. The dashboard has a branch switcher and a
+  Branches page. App migrations now keep their SQL so branches can be set up and merged.
 
 ## 0.5.0 (2026-12-05)
 

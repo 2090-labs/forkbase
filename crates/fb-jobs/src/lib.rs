@@ -78,6 +78,8 @@ struct Inner {
     trial_slots: Arc<tokio::sync::Semaphore>,
     wake: tokio::sync::Notify,
     triggers: tokio::sync::RwLock<Vec<store::Trigger>>,
+    /// Log drains: each attempt's end goes to the ones that take `functions`.
+    observe: Option<fb_observe::Observe>,
 }
 
 /// What `Jobs::new` needs beside the database and the other services.
@@ -89,6 +91,8 @@ pub struct Setup {
     pub data: PathBuf,
     /// This server's address as a job's process reaches it (`http://127.0.0.1:8000`).
     pub base_url: String,
+    /// For the log drains (None: no attempt is logged there).
+    pub observe: Option<fb_observe::Observe>,
 }
 
 impl Jobs {
@@ -126,6 +130,7 @@ impl Jobs {
                 trial_slots,
                 wake: tokio::sync::Notify::new(),
                 triggers: tokio::sync::RwLock::new(vec![]),
+                observe: s.observe,
                 cfg: s.cfg,
             }),
         }
@@ -139,6 +144,9 @@ impl Jobs {
     }
     pub(crate) fn agents(&self) -> Option<&Agents> {
         self.inner.agents.as_ref()
+    }
+    pub(crate) fn observe(&self) -> Option<&fb_observe::Observe> {
+        self.inner.observe.as_ref()
     }
     pub(crate) fn sealer(&self) -> &Sealer {
         &self.inner.sealer

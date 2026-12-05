@@ -201,8 +201,17 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | GET | `/project`, `/tables`, `/logs`, `/stats?range=1h\|24h\|7d`, `/me` | S, T |
 | POST | `/sql` | S, T admin |
 | GET | `/database?schema=`, `/connection`, `/backups` | S, T |
-| POST | `/backups`, `/backups/checkpoints`, `/backups/restore` (chronos mode) | S, T admin |
-| GET | `/backups/dump` (postgres mode) | S, T admin |
+| POST | `/backups` (both modes), `/backups/checkpoints` (chronos), `/backups/restore` (`{backup, confirm}` postgres; `{checkpoint \| at, confirm}` chronos) | S, T admin |
+| DELETE | `/backups/{name}` | S, T admin |
+| GET | `/backups/{name}/download`, `/backups/dump` (postgres mode) | S, T admin |
+| GET, POST | `/log-drains` ([observability](observability.md#log-drains)) | S, T (POST admin) |
+| PATCH, DELETE | `/log-drains/{id}` | S, T admin |
+| POST | `/log-drains/{id}/test` | S, T admin |
+| GET, POST | `/branches` ([branches](branches.md)) | S, T (POST admin) |
+| GET, DELETE | `/branches/{name}` | S, T (DELETE admin) |
+| POST | `/branches/{name}/reset` (`{confirm: true}`), `/branches/{name}/merge` (`{dry_run}`) | S, T admin |
+| GET | `/branches/{name}/keys` | S, T admin |
+| any | `/b/{name}/...`: the branch's own API (its keys; this server's service key or a member is passed as the branch's) | the branch's |
 | GET, POST | `/members` | S, T admin |
 | PATCH, DELETE | `/members/{id}` | S, T admin |
 | POST | `/members/{id}/key` | S, T admin |

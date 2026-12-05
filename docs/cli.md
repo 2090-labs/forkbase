@@ -68,6 +68,19 @@ storage, and is reached at `<server>/p/<name>`. Against a running server (`--url
 A project's own keys are in `<data>/projects/<name>/api-keys.json`, and `forkbase --config <data>/projects/<name>/forkbase.toml keys`
 prints them.
 
+## `forkbase branch list|create|delete|reset|merge`
+
+Dev branches of this project (see [Branches](branches.md)): each its own database, keys and URL `<server>/b/<name>`.
+Against a running server (`--url`, `--service-key`).
+
+| | |
+|---|---|
+| `forkbase branch list` | every branch, how it started, its state and URL |
+| `forkbase branch create <name> [--from copy\|migrations]` | make one from a copy of main's data (default) or from main's migrations on an empty database, and wait until it runs |
+| `forkbase branch delete <name> [--yes]` | stop it and delete its database, folder and keys |
+| `forkbase branch reset <name> [--yes]` | make its database again from main, the way it was made; its data, users and keys are replaced |
+| `forkbase branch merge <name> [--dry-run]` | apply the branch's migrations main doesn't have to main, in order; `--dry-run` runs each and rolls it back |
+
 ## `forkbase status`
 
 `GET /health` on a running server; exits non-zero unless it's healthy.

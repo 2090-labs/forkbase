@@ -157,6 +157,18 @@ A provider is on when it has both an id and a secret.
 | `allow_private_urls` | `FORKBASE_ALLOW_PRIVATE_URLS` | `false` | connections may reach private, loopback and link-local addresses (one connection can allow it alone: `allow_private`) |
 | `retry_waits_s` | | `[60, 300, 1800, 7200, 21600]` | seconds before each try again of an action that may go through later; one try more than the list is long |
 
+## `[backups]`
+
+[Backups](self-hosting.md#backups), in both modes. Log drains are set in the dashboard or the API, not here.
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `schedule` | `FORKBASE_BACKUP_SCHEDULE` | | cron (5 fields, UTC) for scheduled backups; unset: none |
+| `retain` | `FORKBASE_BACKUP_RETAIN` | `7` | scheduled backups kept (at least 1); manual and pre-restore ones are never deleted by it |
+| `destination` | `FORKBASE_BACKUP_DESTINATION` | `local` | `local` (`<data>/backups/`) or `s3` |
+| `s3_bucket` | `FORKBASE_BACKUP_S3_BUCKET` | `storage.s3_bucket` | the bucket, with `[storage]`'s S3 region, endpoint and credentials |
+| `s3_prefix` | `FORKBASE_BACKUP_S3_PREFIX` | `forkbase-backups/` | the folder in the bucket |
+
 ## `[observe]`
 
 The [run ledger and OpenTelemetry export](observability.md).
@@ -179,7 +191,7 @@ The [run ledger and OpenTelemetry export](observability.md).
 | `FORKBASE_PROJECTS` | `off` stops this server making or running other projects (default on; set off inside a project's own server) |
 | `FORKBASE_BIN` | the forkbase program projects run (default: the one running) |
 | `FORKBASE_LOG` | log filter, as `RUST_LOG`: `info` (default), `debug`, `forkbase=debug,fb_agents=trace` |
-| `FORKBASE_PG_DUMP` | the `pg_dump` the dashboard's dump download runs (postgres mode); default: the one on `PATH` |
+| `FORKBASE_PG_DUMP`, `FORKBASE_PG_RESTORE` | the `pg_dump` and `pg_restore` backups, restores and branch copies run (postgres mode); default: the newest of the server's major version or later on `PATH` or in the usual install folders |
 | `FORKBASE_URL`, `FORKBASE_SERVICE_KEY` | the CLI's `status`, `deploy` and `invoke`: which server, with which key |
 
 ## A production file
