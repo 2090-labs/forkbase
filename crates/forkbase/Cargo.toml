@@ -22,6 +22,7 @@ anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 sha2.workspace = true
+hex.workspace = true
 url.workspace = true
 fb-agents.workspace = true
 fb-jobs.workspace = true

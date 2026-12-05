@@ -18,6 +18,7 @@ mod gateway;
 mod jobs;
 mod llm;
 mod mcp;
+mod migrations;
 mod ops;
 mod observe;
 mod projects;

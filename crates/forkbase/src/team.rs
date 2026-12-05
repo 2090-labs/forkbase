@@ -176,6 +176,7 @@ fn audited(path: &str) -> bool {
     path.starts_with(&format!("{PREFIX}/members"))
         || path.starts_with(&format!("{PREFIX}/projects"))
         || path.starts_with(&format!("{PREFIX}/backups"))
+        || path.starts_with(&format!("{PREFIX}/migrations"))
         || path.starts_with("/vectors/v1/collections") && path.matches('/').count() <= 4
         || path.starts_with("/agents/v1/policies/") && path != "/agents/v1/policies/check"
         || path.starts_with("/agents/v1/approvals/")
