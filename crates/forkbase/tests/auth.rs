@@ -500,6 +500,9 @@ async fn sessions(t: &T) {
     let (s, b) = t.admin(M::PATCH, "/admin/settings", Some(json!({"session_ttl_s": null, "inactivity_ttl_s": null}))).await;
     assert_eq!(s, 200, "{b}");
     assert_eq!(b["settings"]["inactivity_ttl_s"]["set"], false);
+    let sam = up["user"]["id"].as_str().unwrap();
+    let (s, _) = t.admin(M::DELETE, &format!("/admin/users/{sam}"), None).await;
+    assert!(s == 200 || s == 204, "the next flow counts its own users");
 }
 
 #[tokio::test]
