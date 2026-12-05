@@ -330,6 +330,42 @@ enum ProjectCmd {
         #[command(flatten)]
         to: Target,
     },
+    /// Give a project a domain or a port of its own (it restarts with them).
+    Set {
+        name: String,
+        /// Requests to this host name go to the project.
+        #[arg(long, conflicts_with = "no_domain")]
+        domain: Option<String>,
+        /// Take the project's domain away.
+        #[arg(long)]
+        no_domain: bool,
+        /// A port (or address:port) the project also answers on, without /p/<name>.
+        #[arg(long, conflicts_with = "no_listen")]
+        listen: Option<String>,
+        /// Take the project's own port away.
+        #[arg(long)]
+        no_listen: bool,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Pack a project into a .tar.gz (database, keys, secrets and files) to move it to another install.
+    Export {
+        name: String,
+        /// The file to write (default: forkbase-<name>.tar.gz here).
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Make a project from an export file and start it.
+    Import {
+        file: std::path::PathBuf,
+        /// Its name here (default: the name it was exported with).
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        to: Target,
+    },
 }
 
 /// Where a running Forkbase is, and its service key.
@@ -767,6 +803,87 @@ async fn project(config: &std::path::Path, what: ProjectCmd) -> Result<ExitCode,
             }
             call(&url, &key, reqwest::Method::DELETE, &format!("/platform/v1/projects/{name}"), None).await?;
             eprintln!("forkbase: {name} is deleted");
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectCmd::Set { name, domain, no_domain, listen, no_listen, to } => {
+            let mut body = serde_json::Map::new();
+            if let Some(d) = domain {
+                body.insert("domain".into(), d.into());
+            } else if no_domain {
+                body.insert("domain".into(), serde_json::Value::Null);
+            }
+            if let Some(l) = listen {
+                body.insert("listen".into(), l.into());
+            } else if no_listen {
+                body.insert("listen".into(), serde_json::Value::Null);
+            }
+            if body.is_empty() {
+                return Err("pass --domain, --no-domain, --listen or --no-listen".into());
+            }
+            let (url, key) = target(config, to)?;
+            let p = call(&url, &key, reqwest::Method::PATCH, &format!("/platform/v1/projects/{name}"), Some(body.into())).await?;
+            eprintln!("forkbase: {name} restarted");
+            if let Some(d) = p["domain"].as_str() {
+                eprintln!("forkbase: domain: {d} (point its DNS at this server)");
+            }
+            if let Some(l) = p["listen"].as_str() {
+                eprintln!("forkbase: own port: {l}");
+            }
+            eprintln!("forkbase: URL: {}", p["url"].as_str().unwrap_or(""));
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectCmd::Export { name, out, to } => {
+            use tokio::io::AsyncWriteExt;
+            let (url, key) = target(config, to)?;
+            let out = out.unwrap_or_else(|| format!("forkbase-{name}.tar.gz").into());
+            eprintln!("forkbase: packing {name} (it stops for a moment while its database is copied)");
+            let mut res = reqwest::Client::new()
+                .get(format!("{url}/platform/v1/projects/{name}/export"))
+                .header("apikey", &key)
+                .bearer_auth(&key)
+                .send()
+                .await
+                .map_err(|e| format!("{url}: {e}"))?;
+            if !res.status().is_success() {
+                let status = res.status();
+                let v: serde_json::Value = res.json().await.unwrap_or_default();
+                return Err(format!("export: {status}: {}", v["message"].as_str().unwrap_or(&v.to_string())));
+            }
+            let part = out.with_extension("part");
+            let mut f = tokio::fs::File::create(&part).await.map_err(|e| format!("{}: {e}", part.display()))?;
+            let mut n = 0u64;
+            while let Some(chunk) = res.chunk().await.map_err(|e| format!("export: {e}"))? {
+                n += chunk.len() as u64;
+                f.write_all(&chunk).await.map_err(|e| format!("{}: {e}", part.display()))?;
+            }
+            f.flush().await.map_err(|e| e.to_string())?;
+            std::fs::rename(&part, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+            eprintln!("forkbase: wrote {} ({n} bytes); it holds {name}'s keys and secrets, so keep it private", out.display());
+            eprintln!("forkbase: on the other install: forkbase project import {}", out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectCmd::Import { file, name, to } => {
+            let (url, key) = target(config, to)?;
+            let f = tokio::fs::File::open(&file).await.map_err(|e| format!("{}: {e}", file.display()))?;
+            let mut u = reqwest::Url::parse(&format!("{url}/platform/v1/projects/import")).map_err(|e| e.to_string())?;
+            if let Some(n) = &name {
+                u.query_pairs_mut().append_pair("name", n);
+            }
+            let res = reqwest::Client::new()
+                .post(u)
+                .header("apikey", &key)
+                .bearer_auth(&key)
+                .header("content-type", "application/gzip")
+                .body(reqwest::Body::from(f))
+                .send()
+                .await
+                .map_err(|e| format!("{url}: {e}"))?;
+            let status = res.status();
+            let v: serde_json::Value = res.json().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("import: {status}: {}", v["message"].as_str().unwrap_or(&v.to_string())));
+            }
+            eprintln!("forkbase: {} imported and starting: {}", v["name"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""));
             Ok(ExitCode::SUCCESS)
         }
     }

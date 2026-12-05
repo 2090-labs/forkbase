@@ -75,6 +75,8 @@ pub struct App {
     /// This server's own address and service key: eval runs call its API as `forkbase eval` would.
     pub(crate) self_url: String,
     pub(crate) service_key: String,
+    /// The address this server listens on (a project's own port, given bare, listens on its address too).
+    pub(crate) listen: SocketAddr,
     /// Every setting the server runs with and where it came from (`GET /platform/v1/settings`).
     pub settings: std::sync::Arc<fb_core::Settings>,
     /// This install's other projects, each a server of its own (`projects`).
@@ -325,6 +327,7 @@ async fn bring_up(
         connection: ops::connection(cfg, url, addr),
         observe,
         self_url: format!("http://{}", host_port(addr)),
+        listen: addr,
         service_key: keys.service_role.clone(),
         settings: std::sync::Arc::new(cfg.settings.clone()),
         projects: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Project))),

@@ -56,7 +56,7 @@ A new address becomes a team member (`--role admin` by default; `viewer` or `ope
 gets the new password, and its other sign-ins end. Needs a running Forkbase (`--url`, `--service-key` as for
 `deploy`).
 
-## `forkbase project list|create|delete`
+## `forkbase project`
 
 This install's projects (see [Dashboard, Projects](dashboard.md#projects)). Each has its own database, keys, users and
 storage, and is reached at `<server>/p/<name>`. Against a running server (`--url`, `--service-key` as for `deploy`).
@@ -66,6 +66,9 @@ storage, and is reached at `<server>/p/<name>`. Against a running server (`--url
 | `forkbase project list` | every project, its database, state and URL |
 | `forkbase project create <name> [--db chronos\|postgres]` | make one (default: this server's mode) and wait until it runs; prints where its keys are |
 | `forkbase project delete <name> [--yes]` | stop it and delete its folder, keys and database; asks you to type the name unless `--yes` |
+| `forkbase project set <name> [--domain <host> \| --no-domain] [--listen <port> \| --no-listen]` | a domain the main server sends to the project, and a port it also answers on directly; restarts it |
+| `forkbase project export <name> [-o <file>]` | write it as a `.tar.gz` (default `forkbase-<name>.tar.gz`): its folder and, on Postgres, a `pg_dump` of its database. It holds the project's keys and secrets |
+| `forkbase project import <file> [--name <name>]` | make a project from an export, here or on another install, and start it |
 
 A project's own keys are in `<data>/projects/<name>/api-keys.json`, and `forkbase --config <data>/projects/<name>/forkbase.toml keys`
 prints them.

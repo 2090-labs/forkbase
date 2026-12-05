@@ -45,7 +45,7 @@ key exactly as they use main's.
 
 Through `/b/<name>/...`, this server's service key and a dashboard member's key are passed on as the branch's service
 key, after the member's role is checked against the path. Any other key goes through as it is, for the branch to
-check. Realtime (WebSockets) isn't passed through: connect to the branch's own port.
+check. Realtime's WebSocket is passed through the same way.
 
 ## Merge
 

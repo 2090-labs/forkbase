@@ -268,6 +268,7 @@ export default function Team() {
               ["Password", sel.password ? "set" : "none, key only"],
             ]}
           />
+          <MemberProjects key={sel.id} member={sel} self={self} />
           <MemberLog email={sel.email} />
         </>
       )}
@@ -396,5 +397,68 @@ function SetPassword({ member, onClose, onDone }: { member: Member | null; onClo
         <button type="submit" hidden />
       </form>
     </Sheet>
+  );
+}
+
+type ProjRole = Member["role"] | "none";
+const PROJECT_OPTS: { value: string; label: string }[] = [
+  { value: "", label: "Same as their role" },
+  { value: "viewer", label: "Viewer" },
+  { value: "operator", label: "Operator" },
+  { value: "admin", label: "Admin" },
+  { value: "none", label: "No access" },
+];
+
+/** The member's role in each project other than main: their own role unless set here. */
+function MemberProjects({ member, self }: { member: Member; self: boolean }) {
+  const projects = useApi<{ enabled: boolean; projects: { name: string }[] }>("/platform/v1/projects");
+  const roles = useApi<{ projects: Record<string, ProjRole> }>(`/platform/v1/members/${member.id}/projects`);
+  const [busy, setBusy] = useState<string | null>(null);
+  const toast = useToast();
+  const names = projects.data?.projects.map((p) => p.name) ?? [];
+  if (projects.data && (!projects.data.enabled || !names.length)) return null;
+  const current = roles.data?.projects ?? {};
+  const set = async (name: string, v: string) => {
+    setBusy(name);
+    const next: Record<string, ProjRole | null> = { ...current };
+    next[name] = v ? (v as ProjRole) : null;
+    try {
+      await api(`/platform/v1/members/${member.id}/projects`, { method: "PUT", body: { projects: next } });
+      toast.ok(v === "none" ? `${member.email} can't open ${name} now` : v ? `${member.email} is ${v === "admin" ? "an" : "a"} ${v} in ${name}` : `${member.email} has their own role in ${name}`);
+      void roles.reload();
+    } catch (e: any) {
+      toast.bad(e.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Card title="Projects" count={projects.data ? num(names.length + 1) : undefined} flush>
+      {projects.error || roles.error ? (
+        <p className="muted ag-pad">The projects can&apos;t be read.</p>
+      ) : !projects.data || !roles.data ? (
+        <div className="ag-pad stack"><div className="skel" /><div className="skel" /></div>
+      ) : (
+        <ul className="ag-mini">
+          <li>
+            <span className="mono">main</span>
+            <span className="muted">{member.role}</span>
+          </li>
+          {names.map((n) => (
+            <li key={n}>
+              <span className="mono">{n}</span>
+              <Select
+                label={`${member.email}'s role in ${n}`}
+                value={current[n] ?? ""}
+                disabled={self || member.disabled || busy === n}
+                width={180}
+                onChange={(v) => void set(n, v)}
+                options={PROJECT_OPTS}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }

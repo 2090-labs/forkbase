@@ -851,3 +851,6 @@ tr.muted td{opacity:.6}
   .agst a{padding:0 var(--space-2)}
   .agst-held .agst-word{display:none}
 }
+
+/* the sign-in form while the server says how it signs in: the two fields' height, empty */
+.si-wait{min-height:136px}

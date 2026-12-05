@@ -88,12 +88,65 @@ pub struct Team {
     members: Mutex<HashMap<String, (Option<Member>, Instant)>>,
     /// email -> wrong passwords in a row, and when the first of them was
     fails: Mutex<HashMap<String, (u32, Instant)>>,
+    /// (member, project) -> the member's role in that project, when one is set, and when it was looked up
+    in_projects: Mutex<HashMap<(String, String), (Option<String>, Instant)>>,
 }
 
 impl Team {
     fn forget_all(&self) {
         self.members.lock().unwrap().clear();
+        self.in_projects.lock().unwrap().clear();
     }
+}
+
+/// A role a member can have in one project: a role, or `none`.
+const PROJECT_ROLES: [&str; 4] = ["viewer", "operator", "admin", "none"];
+
+/// The project a path is in (`/p/<name>/...`).
+fn project_of(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/p/")?;
+    let name = rest.split('/').next()?;
+    (!name.is_empty()).then_some(name)
+}
+
+/// A member's role in one project when one is set (`none`: no access), looked up at most every `CACHE`.
+async fn project_role(app: &App, member: &str, project: &str) -> Res<Option<String>> {
+    let k = (member.to_string(), project.to_string());
+    if let Some((r, at)) = app.team.in_projects.lock().unwrap().get(&k).cloned()
+        && at.elapsed() < CACHE
+    {
+        return Ok(r);
+    }
+    let c = app.db.conn().await.map_err(|e| Fail::internal(e.to_string()))?;
+    let r = c
+        .query_opt("select role from forkbase.member_projects where member_id = $1 and project = $2", &[&member, &project])
+        .await
+        .map_err(|e| Fail::internal(e.to_string()))?
+        .map(|r| r.get::<_, String>(0));
+    let mut cache = app.team.in_projects.lock().unwrap();
+    if cache.len() > 10_000 {
+        cache.clear();
+    }
+    cache.insert(k, (r.clone(), Instant::now()));
+    Ok(r)
+}
+
+/// A member's roles in the projects where one is set.
+pub async fn project_roles(app: &App, member: &str) -> Res<HashMap<String, String>> {
+    let c = app.db.conn().await.map_err(|e| Fail::internal(e.to_string()))?;
+    let rows = c
+        .query("select project, role from forkbase.member_projects where member_id = $1", &[&member])
+        .await
+        .map_err(|e| Fail::internal(e.to_string()))?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
+/// A deleted project's roles go with it.
+pub async fn forget_project(app: &App, project: &str) {
+    if let Ok(c) = app.db.conn().await {
+        let _ = c.execute("delete from forkbase.member_projects where project = $1", &[&project]).await;
+    }
+    app.team.forget_all();
 }
 
 fn now_ms() -> i64 {
@@ -113,6 +166,9 @@ fn admin_only(path: &str) -> bool {
         // the vault's keys and their rotation
         || path == format!("{PREFIX}/vault/keys")
         || path.starts_with(&format!("{PREFIX}/vault/keys/"))
+        // an export holds a project's keys and secrets; an import makes one from such a file
+        || path.starts_with(&format!("{PREFIX}/projects/")) && path.ends_with("/export")
+        || path == format!("{PREFIX}/projects/import")
         || path.starts_with("/auth/v1/admin/keys")
         || path.starts_with("/storage/v1/s3-credentials")
         || path.starts_with("/mcp")
@@ -318,12 +374,23 @@ pub async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Respo
         }
         return res;
     };
-    let m = match find(&app, &key).await {
+    let mut m = match find(&app, &key).await {
         Ok(Some(m)) => m,
         Ok(None) if key.starts_with(SESSION_PREFIX) => return Fail::unauthorized("your sign-in has ended: sign in again").into_response(),
         Ok(None) => return Fail::unauthorized("that member key is not valid, or was taken back").into_response(),
         Err(e) => return e.into_response(),
     };
+    // inside a project, the member's role there when one is set
+    if let Some(project) = project_of(&full) {
+        match project_role(&app, &m.id, project).await {
+            Ok(Some(r)) if r == "none" => {
+                return Fail::new(StatusCode::FORBIDDEN, "role", format!("you have no access to the project {project}: ask an admin")).into_response();
+            }
+            Ok(Some(r)) => m.role = Role::parse(&r).unwrap_or(Role::Viewer),
+            Ok(None) => {}
+            Err(e) => return e.into_response(),
+        }
+    }
     if let Err(why) = allowed(m.role, &method, &path) {
         if writes || admin_only(&path) {
             audit(&app, &m.email, m.role.as_str(), &method, &full, 403).await;
@@ -388,6 +455,7 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/members/{{id}}"), axum::routing::patch(change).delete(remove))
         .route(&format!("{PREFIX}/members/{{id}}/key"), post(new_key))
         .route(&format!("{PREFIX}/members/{{id}}/password"), axum::routing::put(set_password))
+        .route(&format!("{PREFIX}/members/{{id}}/projects"), get(member_projects).put(set_member_projects))
         .route(&format!("{PREFIX}/login"), get(login_kind).post(login))
         .route(&format!("{PREFIX}/logout"), post(logout))
         .route(&format!("{PREFIX}/audit"), get(log))
@@ -415,7 +483,53 @@ fn db_err(e: impl std::fmt::Display) -> Fail {
 
 async fn whoami(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     service(&app, &h).await?;
-    Ok(Json(me(&h)))
+    let mut v = me(&h);
+    if let Some(id) = v["id"].as_str().map(str::to_string) {
+        v["projects"] = json!(project_roles(&app, &id).await?);
+    }
+    Ok(Json(v))
+}
+
+async fn member_projects(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    Ok(Json(json!({ "projects": project_roles(&app, &id).await? })))
+}
+
+/// `{"projects": {"shop": "viewer", "blog": "none"}}`: the member's roles in those projects, replacing all others
+/// (a project left out uses their role everywhere).
+async fn set_member_projects(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, b: Bytes) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    if me(&h)["id"].as_str() == Some(id.as_str()) {
+        return Err(Fail::bad("you can't change your own access: ask another admin, or use the service key"));
+    }
+    let v = body(&b)?;
+    let Some(map) = v["projects"].as_object() else {
+        return Err(Fail::bad("send {\"projects\": {\"<project>\": \"viewer\" | \"operator\" | \"admin\" | \"none\"}}"));
+    };
+    let mut roles = vec![];
+    for (p, r) in map {
+        if r.is_null() {
+            continue;
+        }
+        let r = r.as_str().filter(|r| PROJECT_ROLES.contains(r)).ok_or_else(|| Fail::bad(format!("{p}: viewer, operator, admin or none")))?;
+        if p == "main" {
+            return Err(Fail::bad("main: a member's role in the main project is their role (change it on the member)"));
+        }
+        crate::projects::check_name(p).map_err(Fail::bad)?;
+        roles.push((p.clone(), r.to_string()));
+    }
+    let mut c = app.db.conn().await.map_err(db_err)?;
+    if c.query_opt("select 1 from forkbase.members where id = $1", &[&id]).await.map_err(db_err)?.is_none() {
+        return Err(Fail::not_found(format!("no member {id}")));
+    }
+    let tx = c.transaction().await.map_err(db_err)?;
+    tx.execute("delete from forkbase.member_projects where member_id = $1", &[&id]).await.map_err(db_err)?;
+    for (p, r) in &roles {
+        tx.execute("insert into forkbase.member_projects (member_id, project, role) values ($1, $2, $3)", &[&id, p, r]).await.map_err(db_err)?;
+    }
+    tx.commit().await.map_err(db_err)?;
+    app.team.forget_all();
+    Ok(Json(json!({ "projects": project_roles(&app, &id).await? })))
 }
 
 fn show(r: &fb_db::tokio_postgres::Row) -> Value {
@@ -552,6 +666,7 @@ async fn remove(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) ->
     }
     c.execute("delete from forkbase.member_sessions where member_id = $1", &[&id]).await.map_err(db_err)?;
     c.execute("delete from forkbase.member_passwords where member_id = $1", &[&id]).await.map_err(db_err)?;
+    c.execute("delete from forkbase.member_projects where member_id = $1", &[&id]).await.map_err(db_err)?;
     app.team.forget_all();
     Ok(StatusCode::NO_CONTENT)
 }

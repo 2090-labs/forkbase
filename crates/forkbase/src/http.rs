@@ -12,7 +12,7 @@ use axum::routing::get;
 use serde_json::{Value, json};
 
 pub fn router(app: App) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/", get(root))
         .route("/health", get(health))
         .route("/metrics", get(metrics))
@@ -40,7 +40,9 @@ pub fn router(app: App) -> Router {
         .merge(crate::vault::router(app.clone()))
         .merge(crate::advisors::router(app.clone()))
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::team::gate))
-        .layer(axum::middleware::from_fn_with_state(app, crate::studio::record))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), crate::studio::record));
+    // a project's own domain is turned into `/p/<name>` before the routes are matched
+    Router::new().fallback_service(routes).layer(axum::middleware::from_fn_with_state(app, crate::projects::by_domain))
 }
 
 async fn root(State(app): State<App>) -> Json<Value> {

@@ -521,6 +521,9 @@ async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<(Value, Opt
     }
     let row = if c.op == "DELETE" { old.clone() } else { new.clone() };
     let ty = c.op.clone();
+    let (record, old_record) = (new.clone().map(Value::Object), old.clone().map(Value::Object));
+    // `record` and `old_record` are what supabase-js reads (`payload.new` and `payload.old` come from them);
+    // `new` and `old` stay for clients written against them
     let data = json!({
         "schema": c.schema,
         "table": c.table,
@@ -529,6 +532,8 @@ async fn shown(rt: &Realtime, caller: &Caller, c: &Change) -> Option<(Value, Opt
         "type": ty,
         "new": new.map(Value::Object).unwrap_or_else(|| json!({})),
         "old": old.map(Value::Object).unwrap_or_else(|| json!({})),
+        "record": record,
+        "old_record": old_record,
         "columns": [],
         "errors": errors,
     });
