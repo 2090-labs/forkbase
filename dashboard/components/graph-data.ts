@@ -207,7 +207,9 @@ function build(o: {
     const start = b.created_at ?? null;
     // a name can be used again: a branch's merges are those made while it was there
     const end = b.deleted_at ?? Infinity;
-    const mine = deleted ? [] : (o.own.get(b.name) ?? []).filter((m) => start === null || m.applied_at > start);
+    // its own: made after it was, and not one of main's it was given (main's migrations seed a branch)
+    const fromMain = (m: Mig) => mainMigs.some((x) => x.version === m.version && x.checksum === m.checksum && (start === null || x.applied_at <= start));
+    const mine = deleted ? [] : (o.own.get(b.name) ?? []).filter((m) => (start === null || m.applied_at > start) && !fromMain(m));
     const merges: BranchMerge[] = mainMigs
       .filter((m) => m.merged_from === b.name && (start === null || m.applied_at >= start) && m.applied_at <= end)
       .map((m) => ({ version: m.version, name: m.name, onBranch: mine.find((x) => x.version === m.version)?.applied_at ?? null, onMain: m.applied_at }));
