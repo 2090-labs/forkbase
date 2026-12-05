@@ -332,6 +332,8 @@ async fn bring_up(
         backups: std::sync::Arc::new(backups),
     };
     workers.push(studio::start(&app));
+    // a key rotation a stop or a crash left halfway carries on
+    workers.push(vault::start(&app));
     team::first_owner(&app, cfg.owner.as_ref()).await.map_err(|e| format!("the dashboard sign-in: {e}"))?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let router = http::router(app.clone());

@@ -68,12 +68,78 @@ end $$;
 | PATCH | `/vault/secrets/{id}` `{secret?, name?, description?}` | admins | what is sent changes |
 | DELETE | `/vault/secrets/{id}` | admins | `204` |
 | POST | `/vault/secrets/{id}/reveal` | admins | `{id, name, decrypted_secret}` |
+| GET | `/vault/keys` | admins | the keys and the rotation's progress (see [Rotating the key](#rotating-the-key)) |
+| POST | `/vault/keys/rotate` | admins | `202`: begins a rotation, or carries on with one that stopped; `409` while one runs |
 
 A value is at most 64 KB over HTTP; a name at most 256 bytes, a description 1 KB. Every change and every reveal goes in
 the [audit log](dashboard.md#team) with who made it (a reveal by a viewer or operator is refused, and logged too).
 Values are never written to Forkbase's log or put in an error message.
 
-The dashboard's **Database, Vault** page lists the secrets and lets admins add, edit, reveal and delete them.
+The dashboard's **Database, Vault** page lists the secrets and lets admins add, edit, reveal and delete them. Admins
+also see the keys there, and **Rotate key** starts a rotation and shows its progress.
+
+## Rotating the key
+
+Each key has an id and a status, and each secret records the id of the key that sealed it (`vault.secrets.key_id`):
+
+| Status | Meaning |
+|---|---|
+| `active` | New values are sealed with it. There is one. |
+| `retiring` | A rotation is moving its secrets to the active key. They still decrypt with it meanwhile. |
+| `retired` | No secret uses it any more, and its material (the subkeys' pads) has been overwritten with nothing. |
+
+A rotation makes a new key and makes it active, in one transaction, and the old one becomes retiring. A worker in
+Forkbase then seals every secret on a retiring key again with the active key, 100 at a time, each in a statement of
+its own with a fresh nonce; a secret's value, name and `updated_at` don't change. When no secret is left on the old
+key, it is retired. While this runs:
+
+- **Reads keep working.** `vault.decrypted_secrets` opens each secret with its own `key_id`, old or new.
+- **Writes go to the new key.** `vault.create_secret`, and `vault.update_secret` with a new value, seal with the
+  active key, so a secret written during the rotation is already moved.
+- **A stop is not a problem.** All the progress is in the rows: a secret on the new key is skipped. If Forkbase stops
+  or crashes halfway, it carries on at its next start. `POST /vault/keys/rotate` carries on with a stopped rotation
+  too.
+
+Start one from the dashboard, over HTTP, or from the command line:
+
+```sh
+forkbase vault rotate          # waits until the old key is retired; --no-wait returns at once
+forkbase vault keys            # each key's status and secrets, and the rotation's progress
+curl -X POST "$FORKBASE_URL/platform/v1/vault/keys/rotate" -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY"
+```
+
+`GET /platform/v1/vault/keys` answers:
+
+```json
+{
+  "keys": [
+    { "id": "…", "status": "retiring", "secrets": 120, "created_at": 1765000000000, "retired_at": null },
+    { "id": "…", "status": "active", "secrets": 130, "created_at": 1765090000000, "retired_at": null }
+  ],
+  "rotation": { "state": "running", "remaining": 120, "resealed": 130, "unreadable": [], "error": null,
+                "started_at": 1765090000000, "finished_at": null }
+}
+```
+
+`state` is `running` (this server's worker is moving secrets), `stopped` (begun and not finished: it was stopped, it
+runs on another server, or a secret can't be opened) or `idle`. A secret whose row was changed outside the vault's
+functions can't be opened by its key, so it can't be moved: its id is in `unreadable`, `error` says so, and its key
+stays retiring. Delete that secret or give it a new value (`vault.update_secret`), then rotate again to finish.
+
+Only admins and the service key see the keys or rotate them; the request is in the audit log. Nothing in the progress
+is a value.
+
+**Like Supabase Vault.** Supabase's `pgsodium` keys have ids and a status (`default`, `valid`, `invalid`, `expired`),
+and each secret records its `key_id`; you rotate by making a key and moving secrets to it with
+`vault.update_secret(id, new_key_id => ...)`. Here `active` plays `default`, `retiring` a key still `valid`, and
+`retired` an `expired` key, and Forkbase does the moving for you. `update_secret`'s `new_key_id` still works, but only
+with the active key.
+
+**What retiring removes.** A retired key's row keeps its id and times, and its pads are overwritten. A backup or dump
+made before then, Postgres's old row versions until they are vacuumed, and the Chronos engine's history of the
+database still hold the old key along with the secrets it sealed then. Rotating protects what is written from now on;
+it doesn't change what a copy taken earlier can read. A dev branch has its own copy of the vault's keys, and rotating
+on main doesn't change it.
 
 ## How it is encrypted
 
@@ -121,7 +187,9 @@ second on the Chronos engine and a tenth of that on Postgres. Keep values to key
 ## Notes
 
 - **Several Forkbase servers on one Postgres** share the database's vault key. If two start on a new database at the
-  same moment, each may make a key: both are kept, each secret records which one sealed it, and both decrypt.
+  same moment, one key is made (the other server uses it). A database where two were made before 0.9.0 keeps the
+  oldest active and moves the other's secrets to it at the next start. A rotation runs on the server it was started
+  on; the others see it as `stopped` until it ends.
 - **Agents' worlds** in chronos mode are copies of the database: the vault is in them too, readable by the same roles
   (agents' roles are not granted it).
 - **Coming from Supabase.** A database restored from Supabase may already have a `vault` schema from the

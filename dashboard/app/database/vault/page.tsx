@@ -4,7 +4,7 @@ import "../../admin.css";
 import { useState } from "react";
 import { Frame, useCan } from "@/components/shell";
 import { DatabaseMenu } from "@/components/menus";
-import { Btn, Callout, Cli, Empty, Failed, LoadingRows, Menu, Secret, Sheet, Tip, useConfirm, useToast } from "@/components/ui";
+import { Btn, Callout, Cli, Empty, Failed, LoadingRows, Menu, Pill, Secret, Sheet, Tip, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact } from "@/components/console";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
@@ -12,6 +12,10 @@ import { ago, num, when } from "@/lib/format";
 
 type S = { id: string; name: string | null; description: string; key_id: string | null; created_at: number; updated_at: number };
 type Body = { secrets: S[] };
+type K = { id: string; status: "active" | "retiring" | "retired"; created_at: number; retired_at: number | null; secrets: number };
+type Rotation = { state: "idle" | "running" | "stopped"; remaining: number; resealed: number; unreadable: string[]; error: string | null; started_at: number | null; finished_at: number | null };
+type Keys = { keys: K[]; rotation: Rotation; resumed?: boolean };
+const TONE: Record<K["status"], string> = { active: "ok-p", retiring: "info-p", retired: "" };
 
 /** The largest value the server takes. */
 const MAX = 64 * 1024;
@@ -24,6 +28,36 @@ export default function Vault() {
   const [editing, setEditing] = useState<S | "new" | null>(null);
   const [shown, setShown] = useState<{ s: S; value: string } | null>(null);
   const list = st.data?.secrets ?? [];
+  const [polling, setPolling] = useState(false);
+  const ks = useApi<Keys>(admin ? "/platform/v1/vault/keys" : null, polling ? 1000 : undefined);
+  const rot = ks.data?.rotation;
+  const running = rot?.state === "running";
+  // poll while a rotation runs, and once more after it ends
+  if (ks.data && polling !== running) setPolling(running);
+  const [rotating, setRotating] = useState(false);
+
+  const rotate = async () => {
+    const resume = rot?.state === "stopped";
+    if (!resume) {
+      const ok = await confirm({
+        title: "Rotate the vault key?",
+        body: "A new key becomes active and every secret is sealed again with it, in the background. Reads keep working throughout. The old key is retired, its material removed, once no secret uses it.",
+        ok: "Rotate key",
+      });
+      if (!ok) return;
+    }
+    setRotating(true);
+    try {
+      await api<Keys>("/platform/v1/vault/keys/rotate", { method: "POST" });
+      toast.ok(resume ? "Rotation resumed" : "Rotation started");
+      setPolling(true);
+      void ks.reload();
+    } catch (e: any) {
+      toast.bad(e.message);
+    } finally {
+      setRotating(false);
+    }
+  };
 
   const reveal = async (s: S) => {
     try {
@@ -64,9 +98,15 @@ export default function Vault() {
         facts={st.data && <Fact label="Secrets">{num(list.length)}</Fact>}
       >
         <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void st.reload()} />
+        {admin && (
+          <Btn icon="key" disabled={rotating || running || !ks.data} onClick={() => void rotate()}>
+            {running ? "Rotating" : rot?.state === "stopped" ? "Resume rotation" : "Rotate key"}
+          </Btn>
+        )}
         {admin && <Btn kind="primary" icon="plus" onClick={() => setEditing("new")}>New secret</Btn>}
       </ConsoleHead>
       <Failed error={st.error} what="the vault" />
+      {admin && <KeysCard k={ks.data} error={ks.error} />}
       <Card title="Secrets" count={st.data ? num(list.length) : undefined} flush>
         <div className="scroll" tabIndex={0} role="region" aria-label="Secrets">
           <table className="ov-table ad-table">
@@ -140,6 +180,70 @@ export default function Vault() {
         </Sheet>
       )}
     </Frame>
+  );
+}
+
+function KeysCard({ k, error }: { k: Keys | undefined; error: any }) {
+  const rot = k?.rotation;
+  const active = k?.keys.find((x) => x.status === "active");
+  const moved = active?.secrets ?? 0;
+  const total = moved + (rot?.remaining ?? 0);
+  const live = rot && rot.state !== "idle";
+  return (
+    <>
+      <Failed error={error} what="the vault's keys" />
+      <Card
+        title="Keys"
+        count={k ? num(k.keys.length) : undefined}
+        info={<>New values are sealed with the active key. Rotating makes a new one active, seals every secret again with it in the background, then retires the old key and removes its material. Reads keep working throughout.</>}
+        flush
+      >
+        {live && rot && (
+          <div className="ov-card-b vk-rot">
+            {rot.state === "running" ? (
+              <>
+                <div className="vk-line">
+                  <span>Sealing secrets with the new key</span>
+                  <b className="num">{num(moved)} of {num(total)}</b>
+                </div>
+                <div className="vk-prog" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={moved} aria-label="Secrets moved to the new key">
+                  <i style={{ width: `${total ? (moved / total) * 100 : 100}%` }} />
+                </div>
+              </>
+            ) : (
+              <Callout tone={rot.error ? "bad" : "warn"} title={`Rotation stopped with ${num(rot.remaining)} secret${rot.remaining === 1 ? "" : "s"} left on the old key`}>
+                {rot.error ?? "It was interrupted, or is running on another server. Resume it to finish."}
+                {rot.unreadable.length > 0 && (
+                  <div className="sub mono">{rot.unreadable.slice(0, 5).join(", ")}{rot.unreadable.length > 5 ? ` and ${num(rot.unreadable.length - 5)} more` : ""}</div>
+                )}
+              </Callout>
+            )}
+          </div>
+        )}
+        <div className="scroll" tabIndex={0} role="region" aria-label="Keys">
+          <table className="ov-table ad-table">
+            <thead>
+              <tr><th>Key</th><th>Status</th><th>Secrets</th><th>Made</th><th>Retired</th></tr>
+            </thead>
+            {!k && !error ? (
+              <LoadingRows cols={5} rows={1} />
+            ) : (
+              <tbody>
+                {(k?.keys ?? []).slice().reverse().map((x) => (
+                  <tr key={x.id}>
+                    <td className="mono">{x.id}</td>
+                    <td><Pill tone={TONE[x.status]}>{x.status}</Pill></td>
+                    <td className="num">{num(x.secrets)}</td>
+                    <td className="muted" title={when(x.created_at)}>{ago(x.created_at)}</td>
+                    <td className="muted" title={x.retired_at ? when(x.retired_at) : undefined}>{x.retired_at ? ago(x.retired_at) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            )}
+          </table>
+        </div>
+      </Card>
+    </>
   );
 }
 

@@ -183,6 +183,11 @@ enum Command {
         #[command(subcommand)]
         what: MigrationCmd,
     },
+    /// The vault's keys: list them, or rotate to a new one (admins; needs the server running).
+    Vault {
+        #[command(subcommand)]
+        what: VaultCmd,
+    },
     /// Generate code from the database: `forkbase gen types > database.types.ts`.
     Gen {
         #[command(subcommand)]
@@ -214,6 +219,24 @@ enum MigrationCmd {
         /// Run each pending migration and roll it back: what would fail, without changing anything.
         #[arg(long)]
         dry_run: bool,
+        #[command(flatten)]
+        to: Target,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum VaultCmd {
+    /// Each key's id, status (active, retiring, retired) and how many secrets it seals, and the rotation's progress.
+    Keys {
+        #[command(flatten)]
+        to: Target,
+    },
+    /// Make a new active key and seal every secret again with it, in the background; the old key is retired once no
+    /// secret uses it. Run it again to carry on with a rotation that stopped.
+    Rotate {
+        /// Return at once instead of waiting for it to finish.
+        #[arg(long)]
+        no_wait: bool,
         #[command(flatten)]
         to: Target,
     },
@@ -432,6 +455,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Project { what } => project(&cli.config, what).await,
         Command::Branch { what } => branch(&cli.config, what).await,
         Command::Migration { what } => migration(&cli.config, what).await,
+        Command::Vault { what } => vault(&cli.config, what).await,
         Command::Gen { what: GenCmd::Types { lang, schema, out, to } } => gen_types(&cli.config, &lang, schema, out, to).await,
         Command::Try { name, payload, setup_sql, version, wait, to } => {
             let (url, key) = target(&cli.config, to)?;
@@ -595,6 +619,54 @@ async fn call(url: &str, key: &str, m: reqwest::Method, path: &str, body: Option
         return Err(format!("{path}: {status}: {}", v["message"].as_str().unwrap_or(&v.to_string())));
     }
     Ok(v)
+}
+
+fn print_keys(v: &serde_json::Value) {
+    println!("{:<38} {:<9} {:>8}", "KEY", "STATUS", "SECRETS");
+    for k in v["keys"].as_array().into_iter().flatten() {
+        println!("{:<38} {:<9} {:>8}", k["id"].as_str().unwrap_or(""), k["status"].as_str().unwrap_or(""), k["secrets"]);
+    }
+    let r = &v["rotation"];
+    println!("rotation: {} ({} to move)", r["state"].as_str().unwrap_or(""), r["remaining"]);
+    if let Some(e) = r["error"].as_str() {
+        println!("  {e}");
+    }
+}
+
+async fn vault(config: &std::path::Path, what: VaultCmd) -> Result<ExitCode, String> {
+    match what {
+        VaultCmd::Keys { to } => {
+            let (url, key) = target(config, to)?;
+            print_keys(&call(&url, &key, reqwest::Method::GET, "/platform/v1/vault/keys", None).await?);
+            Ok(ExitCode::SUCCESS)
+        }
+        VaultCmd::Rotate { no_wait, to } => {
+            let (url, key) = target(config, to)?;
+            let v = call(&url, &key, reqwest::Method::POST, "/platform/v1/vault/keys/rotate", None).await?;
+            let resumed = v["resumed"].as_bool().unwrap_or(false);
+            eprintln!("forkbase: {}", if resumed { "carrying on with the rotation that stopped" } else { "a new active key; moving the secrets to it" });
+            if no_wait {
+                print_keys(&v);
+                return Ok(ExitCode::SUCCESS);
+            }
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let v = call(&url, &key, reqwest::Method::GET, "/platform/v1/vault/keys", None).await?;
+                match v["rotation"]["state"].as_str() {
+                    Some("running") => continue,
+                    Some("idle") => {
+                        print_keys(&v);
+                        eprintln!("forkbase: done; the old key is retired");
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                    _ => {
+                        print_keys(&v);
+                        return Err("the rotation stopped before it finished (see above); run `forkbase vault rotate` again".into());
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn owner(config: &std::path::Path, email: String, role: String, to: Target) -> Result<ExitCode, String> {

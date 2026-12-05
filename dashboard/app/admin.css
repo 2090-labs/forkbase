@@ -101,3 +101,9 @@ tr:hover .ad-idc .btn,.ad-idc .btn:focus-visible{opacity:1}
 .sv-table td{height:auto;padding-top:var(--space-3);padding-bottom:var(--space-3);vertical-align:top}
 .sv-table td{white-space:normal}
 .sv-v,.sv-v .mono{overflow-wrap:anywhere;word-break:break-all}
+
+/* vault key rotation */
+.vk-rot{display:flex;flex-direction:column;gap:var(--space-2)}
+.vk-line{display:flex;justify-content:space-between;gap:var(--space-3)}
+.vk-prog{height:4px;border-radius:var(--radius-full);background:var(--bg-surface-300);overflow:hidden}
+.vk-prog i{display:block;height:100%;background:var(--brand-fill);transition:width var(--dur-slow) var(--ease)}
