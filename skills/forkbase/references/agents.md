@@ -288,6 +288,8 @@ holds: agents cannot change sign-ins, files or other agents behind your back.
 
 ## Guardrails
 
+The full guide, with every detector, recipes and the API: [Guardrails](guardrails.md).
+
 Policy rules judge what a run merges. Guardrails judge what it says and does on the way: what it sends models and
 what comes back, the arguments of the tools it calls, and checks run in its world before the merge. They live in the
 same policy file, under `[forkbase.guardrails]`, and apply to every agent on that policy. Nothing is sent to the
