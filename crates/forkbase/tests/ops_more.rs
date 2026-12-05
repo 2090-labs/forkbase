@@ -298,6 +298,10 @@ async fn branches(r: &forkbase::Running) {
     assert_eq!(s, 200, "{v}");
     let (s, _) = t.call(M::GET, "/rest/v1/items?select=id", &bs, None).await;
     assert_eq!(s, 401, "a branch's key is refused on main");
+    // realtime through /b/<name> too: the branch's anon key opens its socket, main's doesn't
+    let socket = |key: &str| tokio_tungstenite::connect_async(format!("{}{at}/realtime/v1/websocket?apikey={key}&vsn=1.0.0", t.base.replacen("http://", "ws://", 1)));
+    assert!(socket(&ba).await.is_ok(), "the branch's realtime, through /b/{name}");
+    assert!(socket(&r.keys.anon).await.is_err(), "main's anon key is not the branch's");
     let (s, _) = t.call(M::GET, &format!("{at}/rest/v1/items?select=id"), &r.keys.anon, None).await;
     assert_eq!(s, 401, "main's anon key is refused on a branch");
     let (s, _) = t.call(M::GET, "/rest/v1/items?select=id", &ba, None).await;

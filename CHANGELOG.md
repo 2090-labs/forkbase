@@ -44,6 +44,19 @@
   with `deleted_at` and `deleted_by`. Main keeps its branches' history in `forkbase.branch_log` (migration 0034).
   The graph reads these instead of scanning up to 20,000 events and matching migrations by checksum, and shows
   deleted branches, crossed out where they were deleted, and trial runs as trials.
+- Projects, the rest. Realtime's WebSocket works through `/p/<name>` (and a dev branch's `/b/<name>`), with the
+  host's service key or the project's own keys, so supabase-js subscribes to a project at its URL. A member can have
+  another role in a project, or no access to it, which also hides it from their list (**Settings, Team**, or
+  `PUT /platform/v1/members/{id}/projects`); `/platform/v1/me` lists those roles. A project can have a domain of its
+  own, which the main server routes to it, and a port of its own (a project's **Settings** on **Settings, Projects**,
+  `PATCH /platform/v1/projects/{name}`, or `forkbase project set`). A project moves between installs with **Export**
+  and **Import** (`forkbase project export|import`, admins only): a `.tar.gz` of its folder (data, storage, keys,
+  secrets) and, on Postgres, a `pg_dump` of its database; its tables, files and auth users come with it, and its API
+  keys are new at its new URL. Migration 35 adds `forkbase.member_projects`.
+- Realtime's `postgres_changes` messages also carry `record` and `old_record`, which supabase-js reads: its
+  callbacks' `payload.new` held `{}` before. (`new` and `old` stay.) supabase-js 2.120 and later ask for realtime
+  protocol 2.0.0 unless given `realtime: { vsn: "1.0.0" }`; Forkbase speaks 1.0.0.
+- The sign-in page no longer shows the key form for a moment before the email and password form.
 
 ## 0.8.1 (2026-12-05)
 

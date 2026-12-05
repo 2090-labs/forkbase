@@ -412,7 +412,7 @@ fn tar_gz(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// A file's bytes as a stream, 64 KB at a time.
-fn file_stream(file: tokio::fs::File) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
+pub(crate) fn file_stream(file: tokio::fs::File) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
     futures_util::stream::unfold(Some(file), |f| async move {
         use tokio::io::AsyncReadExt;
         let mut f = f?;
@@ -569,11 +569,16 @@ async fn run_pg(bin: &Path, args: &[std::ffi::OsString], url: &str, file: Option
 /// `pg_dump` of the whole database into `file` (custom format, owners left out; grants and policies kept), written
 /// to a `.part` file first so a failed dump never looks like a backup.
 pub(crate) async fn pg_dump(app: &App, file: &Path) -> Res<()> {
-    let (bin, _) = tool("pg_dump", app.db.version()).await?;
     let url = app.database_url.clone().ok_or_else(|| Fail::internal("postgres mode without database.url"))?;
+    pg_dump_url(app.db.version(), &url, file).await
+}
+
+/// `pg_dump` of the database at `url` (on a server at `server_version`) into `file`, as `pg_dump` does.
+pub(crate) async fn pg_dump_url(server_version: &str, url: &str, file: &Path) -> Res<()> {
+    let (bin, _) = tool("pg_dump", server_version).await?;
     let tmp = file.with_extension("dump.part");
     let args: Vec<std::ffi::OsString> = vec!["--format=custom".into(), "--no-owner".into(), "--file".into(), tmp.clone().into_os_string()];
-    if let Err(e) = run_pg(&bin, &args, &url, None, Duration::from_secs(6 * 3600)).await {
+    if let Err(e) = run_pg(&bin, &args, url, None, Duration::from_secs(6 * 3600)).await {
         let _ = std::fs::remove_file(&tmp);
         return Err(Fail::upstream(format!("pg_dump: {e}")));
     }
@@ -583,7 +588,12 @@ pub(crate) async fn pg_dump(app: &App, file: &Path) -> Res<()> {
 
 /// `pg_restore` of a dump into the (empty) database at `url`, in one transaction.
 pub(crate) async fn pg_restore_into(app: &App, url: &str, file: &Path) -> Res<()> {
-    let (bin, _) = tool("pg_restore", app.db.version()).await?;
+    pg_restore_url(app.db.version(), url, file).await
+}
+
+/// `pg_restore_into` with a tool for a server at `server_version`.
+pub(crate) async fn pg_restore_url(server_version: &str, url: &str, file: &Path) -> Res<()> {
+    let (bin, _) = tool("pg_restore", server_version).await?;
     let args: Vec<std::ffi::OsString> = ["--no-owner", "--single-transaction", "--exit-on-error"].iter().map(Into::into).collect();
     run_pg(&bin, &args, url, Some(file), Duration::from_secs(6 * 3600)).await.map_err(|e| Fail::upstream(format!("pg_restore: {e}")))
 }

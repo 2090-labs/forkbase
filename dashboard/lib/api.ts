@@ -169,7 +169,7 @@ export type Project = {
 };
 
 export type Role = "owner" | "admin" | "operator" | "viewer";
-export type Me = { kind: "service" | "member"; role: Role; email?: string; id?: string };
+export type Me = { kind: "service" | "member"; role: Role; email?: string; id?: string; projects?: Record<string, Role | "none"> };
 
 /** `generated`: a generated column (`generated always as (...) stored`), which no write may set. */
 export type Column = { name: string; type: string; nullable: boolean; has_default: boolean; pk: boolean; generated?: boolean };

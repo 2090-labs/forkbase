@@ -40,12 +40,19 @@ export function Gate({ children }: { children: ReactNode }) {
       } catch (e) {
         // the project shown last is gone or not running: show the main one
         const st = (e as ApiError).status;
-        if (!currentProject() || ![404, 502, 503].includes(st)) throw e;
+        if (!currentProject() || ![403, 404, 502, 503].includes(st)) throw e;
         setProject(null);
         p = await api<Project>("/platform/v1/project", key ? { key } : {});
       }
       // inside a project, who is signed in is the install's answer, not the project's (which sees its own key)
-      if (currentProject()) p.me = await api<Me>("/platform/v1/me", key ? { key } : {});
+      const here = currentProject();
+      if (here) {
+        const me = await api<Me>("/platform/v1/me", key ? { key } : {});
+        // a member's role in this project, when an admin set one there
+        const r = me.projects?.[here];
+        if (me.kind === "member" && r && r !== "none") me.role = r;
+        p.me = me;
+      }
       setLoaded(p);
       setState("in");
       setError(null);
@@ -173,7 +180,7 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
           <h1>
             Sign in to <span className="g">Forkbase.</span>
           </h1>
-          {mode === "password" ? (
+          {mode === "checking" ? null : mode === "password" ? (
             <p>With the email and password you chose when you set up Forkbase, or the ones an admin gave you.</p>
           ) : (
             <p>
@@ -181,7 +188,10 @@ function SignIn({ error, onKey }: { error: string | null; onKey: (k: string, rem
             </p>
           )}
         </div>
-        {mode === "password" ? (
+        {mode === "checking" ? (
+          // the server hasn't said yet how it signs in: no key form shown and then swapped for the email one
+          <div className="si-wait" />
+        ) : mode === "password" ? (
           <>
             <label className="fl">
               <span>Email</span>

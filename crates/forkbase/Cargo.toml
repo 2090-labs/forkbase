@@ -53,6 +53,7 @@ flate2.workspace = true
 tar.workspace = true
 object_store.workspace = true
 bytes.workspace = true
+tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 hmac.workspace = true

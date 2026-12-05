@@ -4347,16 +4347,28 @@ its own with its own database, keys, auth users, storage, agents and jobs, run b
 
 - **Database**: a Chronos engine of its own, or, when the main server runs on Postgres, a database `fb_<name>` made on
   that Postgres server with the same credentials.
-- **URL**: `<server>/p/<name>` (its REST, auth, storage and agents APIs, and `auth.external_url`). The project's server
-  listens on 127.0.0.1 only. Realtime's WebSocket isn't forwarded yet: connect to the project's own port
-  (`forkbase.toml` in its folder) for it.
-- **Sign-in and team** are the install's: one login sees every project, and a member's role holds in each one. The
-  audit log records the project's path (`/p/shop/...`).
+- **URL**: `<server>/p/<name>`: its REST, auth, storage, agents and realtime APIs (the WebSocket too), and
+  `auth.external_url`. The host's service key works there, and so do the project's own keys.
+- **Domain and port** (a project's **Settings** in its row menu, or `forkbase project set`): with a domain, requests
+  for that host name go to the project at `/`, so `https://api.shop.example.com/rest/v1/...` works once its DNS points
+  at this server (behind your TLS proxy). The project's keys and `auth.external_url` stay as they were. With a port (`8100`, or
+  `0.0.0.0:8100`), the project's own server also listens there, without the main server in front: use the project's
+  own keys on it. A bare port listens on the main server's address. Either change restarts the project.
+- **Sign-in and team** are the install's: one login sees every project. A member's role holds in each one unless
+  **Settings, Team** sets another for a project (viewer, operator, admin, or no access, which also hides it from
+  their project list). The audit log records the project's path (`/p/shop/...`).
+- **Moving a project** to another install: **Export** in its row menu (or `forkbase project export`) downloads a
+  `.tar.gz` of its folder (data, keys, secrets, files) and, on Postgres, a `pg_dump` of its database; the project stops
+  for the moment it takes. **Import** on the other install (or `forkbase project import`) makes the project from it,
+  under its own name or another, with its data, users, secrets and files. Its API keys name its URL, so a project at
+  a new URL has new keys (**Settings, API keys** in it, or `forkbase keys`): give apps those with the new URL. Postgres
+  projects need `pg_dump` and `pg_restore` on both servers; the archive's database type must be one the importing
+  server can run. Admins only: the archive holds the project's secrets.
 - A project that stops is started again (waiting 1 s, then up to a minute between tries); all of them stop with the
   main server. Deleting one stops it and deletes its folder and, on Postgres, drops its database.
 
 Names are 2 to 32 lowercase letters, digits and dashes; at most 50 projects. Making, restarting and deleting are for
-admins. The CLI: [`forkbase project`](cli.md#forkbase-project-listcreatedelete).
+admins. The CLI: [`forkbase project`](cli.md#forkbase-project).
 
 ## SQL snippets
 
@@ -4446,7 +4458,7 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `POST /platform/v1/backups/checkpoints` | chronos: `{"name"}` marks main as it is |
 | `POST /platform/v1/backups/restore` | chronos: `{"checkpoint"}` or `{"at": "10 minutes ago"}`, with `"confirm": true`. main and Forkbase's own tables go back; history keeps what it replaced |
 | `GET /platform/v1/backups/dump` | postgres: a `pg_dump --format=custom` of the database, streamed (admin) |
-| `GET /platform/v1/me` | who is calling: a member (id, email, role) or the service key |
+| `GET /platform/v1/me` | who is calling: a member (id, email, role, `projects`: their role per project where it differs) or the service key |
 | `GET`, `POST /platform/v1/members`; `PATCH`, `DELETE /members/{id}`; `POST /members/{id}/key` | the team (admin). A new key is shown once |
 | `GET /platform/v1/audit?limit=&before=&actor=` | the audit log, newest first |
 | `GET /platform/v1/projects` | the main project and every other: database, state, size, URL |
@@ -4455,6 +4467,10 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `/platform/v1/snippets`, `/platform/v1/sql/assist`, `/platform/v1/reports/{kind}` | [snippets](#sql-snippets), [the assistant](#sql-assistant), [reports](#reports) |
 | `GET /platform/v1/vault/secrets`; `POST`; `GET`, `PATCH`, `DELETE /vault/secrets/{id}`; `POST /vault/secrets/{id}/reveal`; `GET /vault/keys`, `POST /vault/keys/rotate` | the [vault](vault.md): secrets without their values; changes, reveals and key rotation for admins, audited |
 | `GET /platform/v1/advisors?type=security\|performance` | the [advisors](advisors.md)' lints, each with SQL that fixes it |
+| `PATCH /platform/v1/projects/{name}` | `{"domain", "listen"}`: a string sets one, `null` takes it away, a key left out stays; restarts the project (admin) |
+| `GET /platform/v1/projects/{name}/export` | the project as a `.tar.gz` (admin) |
+| `POST /platform/v1/projects/import?name=` | the body is an export archive; makes the project and starts it (admin) |
+| `GET`, `PUT /platform/v1/members/{id}/projects` | `{"projects": {"shop": "viewer" \| "operator" \| "admin" \| "none"}}`: a member's role per project; `PUT` replaces them all, a project left out uses their own role (admin) |
 | `GET /realtime/v1/inspect` | connected clients, channels, recent messages (metadata only), tables sending changes |
 
 ## Safety
@@ -4844,7 +4860,7 @@ A new address becomes a team member (`--role admin` by default; `viewer` or `ope
 gets the new password, and its other sign-ins end. Needs a running Forkbase (`--url`, `--service-key` as for
 `deploy`).
 
-## `forkbase project list|create|delete`
+## `forkbase project`
 
 This install's projects (see [Dashboard, Projects](dashboard.md#projects)). Each has its own database, keys, users and
 storage, and is reached at `<server>/p/<name>`. Against a running server (`--url`, `--service-key` as for `deploy`).
@@ -4854,6 +4870,9 @@ storage, and is reached at `<server>/p/<name>`. Against a running server (`--url
 | `forkbase project list` | every project, its database, state and URL |
 | `forkbase project create <name> [--db chronos\|postgres]` | make one (default: this server's mode) and wait until it runs; prints where its keys are |
 | `forkbase project delete <name> [--yes]` | stop it and delete its folder, keys and database; asks you to type the name unless `--yes` |
+| `forkbase project set <name> [--domain <host> \| --no-domain] [--listen <port> \| --no-listen]` | a domain the main server sends to the project, and a port it also answers on directly; restarts it |
+| `forkbase project export <name> [-o <file>]` | write it as a `.tar.gz` (default `forkbase-<name>.tar.gz`): its folder and, on Postgres, a `pg_dump` of its database. It holds the project's keys and secrets |
+| `forkbase project import <file> [--name <name>]` | make a project from an export, here or on another install, and start it |
 
 A project's own keys are in `<data>/projects/<name>/api-keys.json`, and `forkbase --config <data>/projects/<name>/forkbase.toml keys`
 prints them.
@@ -6094,7 +6113,7 @@ key exactly as they use main's.
 
 Through `/b/<name>/...`, this server's service key and a dashboard member's key are passed on as the branch's service
 key, after the member's role is checked against the path. Any other key goes through as it is, for the branch to
-check. Realtime (WebSockets) isn't passed through: connect to the branch's own port.
+check. Realtime's WebSocket is passed through the same way.
 
 ## Merge
 
