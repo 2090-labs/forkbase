@@ -65,6 +65,7 @@ them in a terminal instead, and the installer asks during setup.
 | `access_ttl_s` | `FORKBASE_ACCESS_TTL_S` | `3600` | access token (JWT) lifetime in seconds, 60 to 604800 |
 | `session_ttl_s` | `FORKBASE_SESSION_TTL_S` | `0` | session lifetime from sign-in, in seconds; `0` or `"never"`: until sign-out (up to ten years) |
 | `inactivity_ttl_s` | `FORKBASE_INACTIVITY_TTL_S` | `0` | a session not refreshed for this long ends; `0` or `"never"`: no timeout |
+| `anonymous_sign_ins` | `FORKBASE_ANONYMOUS_SIGN_INS` | `false` | `POST /signup` with no email makes an anonymous user (supabase-js `signInAnonymously`) |
 
 ### `[auth.email]`
 
@@ -88,6 +89,32 @@ them in a terminal instead, and the installer asks during setup.
 | `auth_url`, `token_url`, `api_url` | | override the provider's endpoints (tests, compatible providers) |
 
 A provider is on when it has both an id and a secret.
+
+### `[auth.mfa]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `totp` | `FORKBASE_MFA_TOTP` | `true` | people may add an authenticator app (`/auth/v1/factors`) and verify its codes |
+| `max_factors` | | `10` | most factors one person may have, 1 to 50 |
+
+### `[auth.captcha]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `provider` | `FORKBASE_CAPTCHA_PROVIDER` | | `hcaptcha` or `turnstile`; empty: no captcha |
+| `secret` | `FORKBASE_CAPTCHA_SECRET` | | the provider's secret key; required with a provider |
+| `verify_url` | | the provider's | its verify endpoint (tests, proxies) |
+
+### `[auth.hooks.custom_access_token]`, `[auth.hooks.send_email]`, `[auth.hooks.before_user_created]`
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `url` | `FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_URL`, `FORKBASE_HOOK_SEND_EMAIL_URL`, `FORKBASE_HOOK_BEFORE_USER_CREATED_URL` | | your endpoint; empty: the hook is off |
+| `secret` | `FORKBASE_HOOK_CUSTOM_ACCESS_TOKEN_SECRET`, `FORKBASE_HOOK_SEND_EMAIL_SECRET`, `FORKBASE_HOOK_BEFORE_USER_CREATED_SECRET` | | `v1,whsec_<base64>`, signs each call; required with a URL |
+| `timeout_ms` | | `5000` | how long to wait for the answer, 100 to 30000 |
+
+Every setting in these sections can also be changed in the dashboard (**Authentication, Settings**); secrets are
+sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
 
 ## `[rest]`
 

@@ -231,16 +231,19 @@ async fn person(auth: &Auth, p: &str, prof: &Profile, h: &HeaderMap) -> Res<User
                 }
                 None if auth.cfg().signups => {
                     let name = prof.name.as_deref().map(|n| n.trim().chars().take(MAX_NAME).collect::<String>()).filter(|n| !n.is_empty());
-                    let made = store::create_user(
-                        auth.db(),
+                    let made = crate::routes::make_user(
+                        auth,
                         NewUser {
-                            email: &e,
+                            id: None,
+                            email: Some(&e),
                             password_hash: None,
                             name,
                             verified: prof.verified,
-                            app_metadata: json!({"provider": p}),
+                            app_metadata: json!({"provider": p, "providers": [p]}),
                             user_metadata: json!({}),
+                            anonymous: false,
                         },
+                        h,
                     )
                     .await?;
                     // Lost a race to another sign-up for this address: start over, so the account that won goes
