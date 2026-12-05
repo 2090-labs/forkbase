@@ -62,7 +62,7 @@ async fn list(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<Stri
         Err(e) => return Fail::new(StatusCode::SERVICE_UNAVAILABLE, "database", e.to_string()).into_response(),
     };
     match c
-        .query("select version, name, checksum, applied_at, applied_by, ms, sql from forkbase.app_migrations", &[])
+        .query("select version, name, checksum, applied_at, applied_by, ms, sql, merged_from from forkbase.app_migrations", &[])
         .await
     {
         Ok(rows) => {
@@ -73,6 +73,7 @@ async fn list(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<Stri
                     let mut m = json!({
                         "version": r.get::<_, String>(0), "name": r.get::<_, String>(1), "checksum": r.get::<_, String>(2),
                         "applied_at": r.get::<_, i64>(3), "applied_by": r.get::<_, Option<String>>(4), "ms": r.get::<_, i32>(5),
+                        "merged_from": r.get::<_, Option<String>>(7),
                     });
                     if with_sql {
                         m["sql"] = json!(r.get::<_, Option<String>>(6));
@@ -86,6 +87,11 @@ async fn list(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<Stri
         }
         Err(e) => Fail::internal(fb_db::sql_words(&e)).into_response(),
     }
+}
+
+/// Who applies a migration, as `applied_by` keeps it: a member's email, or `service_role` for the service key.
+pub fn applied_by(h: &HeaderMap) -> String {
+    crate::team::me(h)["email"].as_str().unwrap_or("service_role").to_string()
 }
 
 /// Versions in numeric order (digits only, so a longer one is a larger number once leading zeros are gone).
@@ -129,7 +135,7 @@ async fn apply(State(app): State<App>, h: HeaderMap, b: Bytes) -> Response {
     }
     let dry = req["dry_run"].as_bool().unwrap_or(false);
     let sum = checksum(sql);
-    let by = h.get("x-forkbase-member").and_then(|v| v.to_str().ok()).unwrap_or("service_role").to_string();
+    let by = applied_by(&h);
 
     let c = match app.db.own().await {
         Ok(c) => c,

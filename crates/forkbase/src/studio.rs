@@ -99,6 +99,20 @@ pub(crate) async fn count(app: &App, sql: &str) -> Value {
     }
 }
 
+/// When this project's database was set up (its instance row), in ms since the epoch; null if it can't be read.
+async fn created_at(app: &App) -> Value {
+    let Ok(c) = app.db.conn().await else {
+        return Value::Null;
+    };
+    let Ok(r) = c.query_one("select created_at from forkbase.instance", &[]).await else {
+        return Value::Null;
+    };
+    r.try_get::<_, std::time::SystemTime>(0)
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(Value::Null, |d| json!(d.as_millis() as i64))
+}
+
 /// Every run by status, and how many merges a policy made on its own (`by_policy`), for counts no page of runs can
 /// give. Null when the agents schema is not there.
 async fn run_counts(app: &App) -> Value {
@@ -148,6 +162,7 @@ async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
         "version": fb_core::VERSION,
         "mode": app.mode.as_str(),
         "instance": app.instance,
+        "created_at": created_at(&app).await,
         "uptime_s": app.started.elapsed().as_secs(),
         "database": { "kind": app.db.kind().as_str(), "version": app.db.version(), "ok": app.db.ping().await.is_ok() },
         "engine": engine,

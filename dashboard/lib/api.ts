@@ -250,6 +250,12 @@ export type Run = {
   created_at: number;
   updated_at: number;
   expires_at: number;
+  /** live, or a trial's mode: dry, eval or replay. */
+  mode?: string;
+  /** From its events: the first hold, the last merge, the last undo; null if it has none. */
+  held_at?: number | null;
+  merged_at?: number | null;
+  undone_at?: number | null;
   /** Before the merge: the actions it queued, checked; after: what Forkbase sent. */
   actions?: RunAction[];
   /** What its model calls through /llm/v1 (and those it reported) used and cost. */

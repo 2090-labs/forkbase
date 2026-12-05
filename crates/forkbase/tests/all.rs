@@ -44,3 +44,4 @@ mod trials;
 mod vault_advisors;
 mod vault_rotation;
 mod vectors;
+mod version_graph;

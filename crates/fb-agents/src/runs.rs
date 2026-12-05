@@ -340,7 +340,7 @@ impl Agents {
         let full = rows.len() as i64 >= limit && !matches!(who, Who::Run(_));
         let runs: Vec<Run> = rows.iter().map(row).collect();
         let modes = self.modes(&runs.iter().map(|r| r.id.clone()).collect::<Vec<_>>()).await?;
-        let list: Vec<Value> = runs
+        let mut list: Vec<Value> = runs
             .iter()
             .map(|r| {
                 let mut v = self.show(r);
@@ -348,6 +348,7 @@ impl Agents {
                 v
             })
             .collect();
+        self.put_times(&mut list).await?;
         // a full page: there may be more before its last run
         let next = if full { runs.last().map(|r| r.id.clone()) } else { None };
         Ok(json!({ "runs": list, "next": next }))

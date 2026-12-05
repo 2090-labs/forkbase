@@ -125,6 +125,9 @@ those settings, under the same rules.
 | `GET /compare?a=&b=&ignore=` | service, agent | two runs' snapshots, row by row |
 | `GET /spend?days=7` | service | each agent's model spend a UTC day at a time (at most 90 days), beside its policy's `max_cost_usd`, `max_tokens`, `agent_daily_cost_usd` and `over_budget`; calls billed to no agent are `unattributed` |
 
+Every run, listed or alone, has its `mode` (`live`, or a trial's `dry`, `eval`, `replay`) and, from its events,
+`held_at` (its first hold), `merged_at` (its last merge) and `undone_at` (its last undo), in ms; null when it has none.
+
 A run started with `"mode": "dry"` (or `eval`, `replay`) is a **trial**: it can't merge, sends nothing and records no
 events; proposing it keeps its snapshot, asks its policy what it would decide and discards it. It may have `setup`
 and `checks`. See [Dry runs, evals and replay](evals.md).

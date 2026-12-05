@@ -306,6 +306,43 @@ impl Agents {
         Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
     }
 
+    /// Runs' `held_at` (the first hold), `merged_at` and `undone_at` (the last), from their events: set on each run's
+    /// JSON, null where the run has no such event.
+    pub(crate) async fn put_times(&self, runs: &mut [Value]) -> Res<()> {
+        let ids: Vec<String> = runs.iter().filter_map(|r| r["id"].as_str().map(crate::lit)).collect();
+        for r in runs.iter_mut() {
+            for k in ["held_at", "merged_at", "undone_at"] {
+                r[k] = Value::Null;
+            }
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let c = self.db().conn().await?;
+        let rows = c
+            .query(
+                &format!(
+                    "select run_id, type, min(created_at), max(created_at) from agents.events \
+                     where run_id in ({}) and type in ('run.held', 'run.merged', 'run.undone') group by run_id, type",
+                    ids.join(", ")
+                ),
+                &[],
+            )
+            .await?;
+        let mut at: std::collections::HashMap<(String, String), (i64, i64)> = Default::default();
+        for r in &rows {
+            at.insert((r.get(0), r.get(1)), (r.get(2), r.get(3)));
+        }
+        for r in runs.iter_mut() {
+            let id = r["id"].as_str().unwrap_or_default().to_string();
+            let get = |t: &str| at.get(&(id.clone(), t.to_string())).copied();
+            r["held_at"] = json!(get("run.held").map(|x| x.0));
+            r["merged_at"] = json!(get("run.merged").map(|x| x.1));
+            r["undone_at"] = json!(get("run.undone").map(|x| x.1));
+        }
+        Ok(())
+    }
+
     /// Makes a trial's worlds: with setup, a setup world (its SQL and rows written there) and the run's world forked
     /// from it; without, the run's world alone. Returns the setup world, if any.
     pub(crate) async fn trial_worlds(&self, spec: &TrialSpec, world: &str, token: &str, meta: &Value) -> Res<Option<String>> {

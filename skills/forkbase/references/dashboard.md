@@ -150,7 +150,9 @@ never reach Forkbase's callback aren't counted.
 
 `/dashboard/graph/` draws the project's history on one time axis: main as the trunk, dev branches below it, agent
 runs above it as short forks (merged, held for review, open, rejected, undone or discarded), and app migrations and
-backups as marks on main. Zoom with the wheel or `+`/`-`, pan by dragging or with the arrow keys, step through events
+backups as marks on main. A deleted branch stays in the graph, crossed out where it was deleted. Every time and link
+comes from the server: a run's held, merged and undone times, which branch a migration was merged from, when the
+project was made. Zoom with the wheel or `+`/`-`, pan by dragging or with the arrow keys, step through events
 with `J`/`K`, and filter by kind, outcome or agent. Click a run to review its rows, approve, reject or undo it; click
 a branch to switch to it. The top bar's project / branch switcher and the agents chip link here.
 
@@ -160,7 +162,7 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 
 | Route | |
 |---|---|
-| `GET /platform/v1/project` | mode, versions, instance, uptime, counts |
+| `GET /platform/v1/project` | mode, versions, instance, `created_at` (when its database was set up, ms), uptime, counts |
 | `GET /platform/v1/tables` | served tables, columns, primary and foreign keys |
 | `POST /platform/v1/sql` | `{"query": "..."}`: runs as the database owner, up to 1,000 rows a statement, 60 s, on its own connection; errors keep Postgres's code and position |
 | `GET /platform/v1/logs?after=&limit=` | the last 5,000 requests, from memory: method, path, status, time, size, user agent (no query strings, no bodies) |

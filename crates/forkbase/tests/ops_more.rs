@@ -314,6 +314,15 @@ async fn branches(r: &forkbase::Running) {
     assert_eq!(t.count("", "select count(*) from information_schema.columns where table_name = 'items' and column_name = 'price'").await, 1);
     let again = t.ok(M::POST, &format!("/platform/v1/branches/{name}/merge"), None).await;
     assert_eq!(again["merged"], json!([]), "{again}");
+    // the merge is kept: on the migration (from which branch, by whom) and on the branch (when, how many times)
+    let migs = t.ok(M::GET, "/platform/v1/migrations", None).await;
+    let m = |v: &str| migs["migrations"].as_array().unwrap().iter().find(|m| m["version"] == v).cloned().unwrap_or_else(|| panic!("{migs}"));
+    assert_eq!((m("2")["merged_from"].as_str(), m("2")["applied_by"].as_str()), (Some(name.as_str()), Some("service_role")), "{migs}");
+    assert!(m("1")["merged_from"].is_null(), "pushed to main, not merged: {migs}");
+    let b = t.ok(M::GET, &format!("/platform/v1/branches/{name}"), None).await;
+    let merged_at = b["merged_at"].as_i64().unwrap_or_else(|| panic!("no merged_at: {b}"));
+    assert!(merged_at >= m("2")["applied_at"].as_i64().unwrap(), "{b}");
+    assert_eq!(b["merges"], 1, "a merge with nothing to merge isn't counted: {b}");
 
     // reset: made again from main
     let (s, e) = t.svc(M::POST, &format!("/platform/v1/branches/{name}/reset"), None).await;
@@ -327,6 +336,13 @@ async fn branches(r: &forkbase::Running) {
     assert_eq!(s, 204);
     let (s, _) = t.svc(M::GET, &format!("/platform/v1/branches/{name}"), None).await;
     assert_eq!(s, 404);
+    // still in the history: deleted, when and by whom, with when it was made and merged
+    let list = t.ok(M::GET, "/platform/v1/branches", None).await;
+    assert!(!list["branches"].as_array().unwrap().iter().any(|x| x["name"] == name.as_str()), "{list}");
+    let gone = list["deleted"].as_array().unwrap().iter().find(|x| x["name"] == name.as_str()).cloned().unwrap_or_else(|| panic!("{list}"));
+    assert_eq!((gone["status"].as_str(), gone["from"].as_str(), gone["deleted_by"].as_str()), (Some("deleted"), Some(from), Some("service key")), "{gone}");
+    assert_eq!(gone["merged_at"].as_i64(), Some(merged_at), "{gone}");
+    assert!(gone["deleted_at"].as_i64().unwrap() >= merged_at && gone["created_at"].as_i64().unwrap() <= merged_at, "{gone}");
     let (s, _) = t.svc(M::GET, &format!("{at}/rest/v1/items"), None).await;
     assert_eq!(s, 404);
 }
