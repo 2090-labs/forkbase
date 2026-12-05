@@ -42,4 +42,5 @@ mod studio_more;
 mod tools;
 mod trials;
 mod vault_advisors;
+mod vault_rotation;
 mod vectors;

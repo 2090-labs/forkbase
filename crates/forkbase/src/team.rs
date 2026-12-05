@@ -110,6 +110,9 @@ fn admin_only(path: &str) -> bool {
         || path.starts_with(&format!("{PREFIX}/branches/")) && path.ends_with("/keys")
         // a vault secret's value
         || path.starts_with(&format!("{PREFIX}/vault/")) && path.ends_with("/reveal")
+        // the vault's keys and their rotation
+        || path == format!("{PREFIX}/vault/keys")
+        || path.starts_with(&format!("{PREFIX}/vault/keys/"))
         || path.starts_with("/auth/v1/admin/keys")
         || path.starts_with("/storage/v1/s3-credentials")
         || path.starts_with("/mcp")
@@ -732,11 +735,22 @@ mod tests {
         assert!(allowed(Role::Operator, &d, "/agents/v1/policies/careful").is_err());
         assert!(allowed(Role::Operator, &p, "/agents/v1/runs/run_1/approve/x").is_err(), "only the action itself");
         // admin-only, even to read
-        for no in ["/platform/v1/members", "/platform/v1/sql", "/platform/v1/sql/assist", "/platform/v1/backups/dump", "/auth/v1/admin/keys", "/mcp"] {
+        for no in [
+            "/platform/v1/members",
+            "/platform/v1/sql",
+            "/platform/v1/sql/assist",
+            "/platform/v1/backups/dump",
+            "/auth/v1/admin/keys",
+            "/mcp",
+            "/platform/v1/vault/keys",
+            "/platform/v1/vault/keys/rotate",
+        ] {
             assert!(allowed(Role::Operator, &g, no).is_err(), "{no}");
             assert!(allowed(Role::Admin, &g, no).is_ok(), "{no}");
         }
         assert!(allowed(Role::Admin, &d, "/rest/v1/orders").is_ok());
+        assert!(allowed(Role::Operator, &p, "/platform/v1/vault/keys/rotate").is_err());
+        assert!(allowed(Role::Viewer, &g, "/platform/v1/vault/secrets").is_ok(), "the list stays open to the team");
     }
 
     #[test]

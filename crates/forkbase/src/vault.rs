@@ -14,9 +14,22 @@
 //! - `GET /vault/secrets/<id>`: one, without its value;
 //! - `PATCH /vault/secrets/<id> {secret?, name?, description?}`: what is sent changes; a new value gets a new nonce;
 //! - `DELETE /vault/secrets/<id>`;
-//! - `POST /vault/secrets/<id>/reveal`: its value (admins only, always in the audit log).
+//! - `POST /vault/secrets/<id>/reveal`: its value (admins only, always in the audit log);
+//! - `GET /vault/keys`: the keys (id, status, how many secrets each seals) and the rotation's progress (admins only);
+//! - `POST /vault/keys/rotate`: a new active key; a worker here seals every secret again with it, then retires the old
+//!   one (admins only). See "Rotation" below.
 //!
 //! Values are never logged and never in an error message.
+//!
+//! ## Rotation
+//!
+//! Keys are `active` (one: new values are sealed with it), `retiring` (its secrets are being moved) or `retired` (no
+//! secret uses it, and its pads are overwritten with nothing). `begin` makes the active key retiring and a new one
+//! active, in one transaction. `run` then pages through the secrets on retiring keys by id, `BATCH` at a time, and
+//! calls `vault._reseal(id, active)` for each: one row, one statement, a no-op for a row already on the active key. So
+//! all the progress is in the rows themselves: a worker stopped halfway (a crash, a restart) loses nothing, and `start`
+//! carries on with it at the next start. When no secret is left on a retiring key, `retire` retires it. Reads keep
+//! working all along: `vault.decrypted_secrets` opens each row with its own `key_id`.
 
 use crate::App;
 use crate::studio::service;
@@ -26,6 +39,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use fb_auth::{Fail, Res};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -44,6 +59,8 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/vault/secrets"), get(list).post(create))
         .route(&format!("{PREFIX}/vault/secrets/{{id}}"), get(one).patch(change).delete(remove))
         .route(&format!("{PREFIX}/vault/secrets/{{id}}/reveal"), post(reveal))
+        .route(&format!("{PREFIX}/vault/keys"), get(keys))
+        .route(&format!("{PREFIX}/vault/keys/rotate"), post(rotate))
         .with_state(app.clone())
         .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
@@ -98,17 +115,17 @@ fn uuid4() -> String {
 /// database's own user.
 pub async fn prepare(db: &fb_db::Db) -> Result<(), String> {
     let c = db.conn().await.map_err(|e| e.to_string())?;
-    let have = c.query_opt("select 1 from vault.keys limit 1", &[]).await.map_err(|e| fb_db::sql_words(&e))?.is_some();
+    let have =
+        c.query_opt("select 1 from vault.keys where status = 'active'", &[]).await.map_err(|e| fb_db::sql_words(&e))?.is_some();
     if !have {
         let [ei, eo, ai, ao] = new_key();
         let (ei, eo, ai, ao) = (ei.to_vec(), eo.to_vec(), ai.to_vec(), ao.to_vec());
-        c.execute(
-            "insert into vault.keys (id, enc_ipad, enc_opad, mac_ipad, mac_opad, created_at) values ($1::text::uuid, $2, $3, $4, $5, now())",
-            &[&uuid4(), &ei, &eo, &ai, &ao],
-        )
-        .await
-        .map_err(|e| format!("the vault's key: {}", fb_db::sql_words(&e)))?;
-        tracing::info!("made the vault's key");
+        match c.execute(INSERT_KEY, &[&uuid4(), &ei, &eo, &ai, &ao]).await {
+            Ok(_) => tracing::info!("made the vault's key"),
+            // another server starting on this database made it first: theirs is the one
+            Err(e) if e.code().map(|c| c.code()) == Some("23505") => {}
+            Err(e) => return Err(format!("the vault's key: {}", fb_db::sql_words(&e))),
+        }
     }
     for q in [
         "grant usage on schema vault to service_role",
@@ -122,6 +139,227 @@ pub async fn prepare(db: &fb_db::Db) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+const INSERT_KEY: &str = "insert into vault.keys (id, enc_ipad, enc_opad, mac_ipad, mac_opad, created_at, status) \
+                          values ($1::text::uuid, $2, $3, $4, $5, now(), 'active')";
+
+// ---- rotation -----------------------------------------------------------------------------------------------------
+
+/// Secrets sealed again per page of the rotation.
+pub const BATCH: i64 = 100;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// What this process's rotation worker for one instance has done (the rows say the rest).
+#[derive(Clone, Default, Debug, serde::Serialize)]
+pub struct Work {
+    pub running: bool,
+    /// Secrets sealed again since this worker started.
+    pub resealed: u64,
+    /// Secrets their own key can't open (changed outside the vault's functions): they keep their old key retiring.
+    pub unreadable: Vec<String>,
+    pub error: Option<String>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+/// Each instance's worker, by instance id (several servers in one process, as the tests run, each have their own).
+static WORK: LazyLock<Mutex<HashMap<String, Work>>> = LazyLock::new(Default::default);
+
+pub fn work(instance: &str) -> Work {
+    WORK.lock().unwrap().get(instance).cloned().unwrap_or_default()
+}
+
+/// Marks this instance's worker running; false when one is already.
+fn claim(instance: &str) -> bool {
+    let mut all = WORK.lock().unwrap();
+    let w = all.entry(instance.to_string()).or_default();
+    if w.running {
+        return false;
+    }
+    *w = Work { running: true, started_at: Some(now_ms()), ..Default::default() };
+    true
+}
+
+fn update(instance: &str, f: impl FnOnce(&mut Work)) {
+    f(WORK.lock().unwrap().entry(instance.to_string()).or_default());
+}
+
+/// Why a rotation didn't begin.
+#[derive(Debug)]
+pub enum Refused {
+    /// Another rotation is moving secrets still.
+    Busy,
+    Db(String),
+}
+
+/// Makes the active key retiring and a new key active, at once. The new key's id.
+pub async fn begin(db: &fb_db::Db) -> Result<String, Refused> {
+    let words = |e: fb_db::tokio_postgres::Error| match e.code().map(|c| c.code()) {
+        // another rotation began at the same moment and made its key active first
+        Some("23505") => Refused::Busy,
+        _ => Refused::Db(fb_db::sql_words(&e)),
+    };
+    let mut c = db.conn().await.map_err(|e| Refused::Db(e.to_string()))?;
+    let tx = c.transaction().await.map_err(words)?;
+    if tx.query_opt("select 1 from vault.keys where status = 'retiring' limit 1", &[]).await.map_err(words)?.is_some() {
+        return Err(Refused::Busy);
+    }
+    tx.execute("update vault.keys set status = 'retiring' where status = 'active'", &[]).await.map_err(words)?;
+    let id = uuid4();
+    let [ei, eo, ai, ao] = new_key();
+    let (ei, eo, ai, ao) = (ei.to_vec(), eo.to_vec(), ai.to_vec(), ao.to_vec());
+    tx.execute(INSERT_KEY, &[&id, &ei, &eo, &ai, &ao]).await.map_err(words)?;
+    tx.commit().await.map_err(words)?;
+    tracing::info!(key = %id, "vault: a new active key; moving the secrets to it");
+    Ok(id)
+}
+
+/// One page of a rotation's work.
+#[derive(Debug, Default)]
+pub struct Batch {
+    pub resealed: u64,
+    /// Ids of the secrets their key couldn't open.
+    pub unreadable: Vec<String>,
+    /// The last id looked at: the next page starts after it. None: no secret after `after` is on a retiring key.
+    pub last: Option<String>,
+}
+
+/// Seals again with the active key up to `n` of the secrets on retiring keys whose id (as text) is after `after`.
+pub async fn reseal_batch(db: &fb_db::Db, after: &str, n: i64) -> Result<Batch, String> {
+    let c = db.conn().await.map_err(|e| e.to_string())?;
+    let active: String = c
+        .query_opt("select id::text from vault.keys where status = 'active'", &[])
+        .await
+        .map_err(|e| fb_db::sql_words(&e))?
+        .ok_or("the vault has no active key")?
+        .get(0);
+    let rows = c
+        .query(
+            "select s.id::text from vault.secrets as s join vault.keys as k on k.id = s.key_id \
+             where k.status = 'retiring' and s.id::text > $1 order by 1 limit $2",
+            &[&after, &n],
+        )
+        .await
+        .map_err(|e| fb_db::sql_words(&e))?;
+    let mut b = Batch::default();
+    for r in &rows {
+        let id: String = r.get(0);
+        match c.query_one("select vault._reseal($1::text::uuid, $2::text::uuid)", &[&id, &active]).await {
+            Ok(r) => b.resealed += u64::from(r.get::<_, bool>(0)),
+            // the function's own refusal: this row's key can't open it (its words name the id, never a value)
+            Err(e) if e.code().map(|c| c.code()) == Some("P0001") && fb_db::sql_words(&e).contains("can't be decrypted") => {
+                b.unreadable.push(id.clone())
+            }
+            Err(e) => return Err(fb_db::sql_words(&e)),
+        }
+        b.last = Some(id);
+    }
+    Ok(b)
+}
+
+/// Retires every retiring key no secret uses any more: status retired, its pads overwritten with nothing. Their ids.
+pub async fn retire(db: &fb_db::Db) -> Result<Vec<String>, String> {
+    let c = db.conn().await.map_err(|e| e.to_string())?;
+    let ids: Vec<String> = c
+        .query("select id::text from vault.keys where status = 'retiring' order by created_at, id", &[])
+        .await
+        .map_err(|e| fb_db::sql_words(&e))?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let mut done = vec![];
+    for id in ids {
+        let n = c
+            .execute(
+                "update vault.keys set status = 'retired', retired_at = now(), enc_ipad = ''::bytea, enc_opad = ''::bytea, \
+                 mac_ipad = ''::bytea, mac_opad = ''::bytea \
+                 where id = $1::text::uuid and status = 'retiring' \
+                 and not exists (select 1 from vault.secrets where key_id = $1::text::uuid)",
+                &[&id],
+            )
+            .await
+            .map_err(|e| fb_db::sql_words(&e))?;
+        if n > 0 {
+            tracing::info!(key = %id, "vault: retired a key no secret uses");
+            done.push(id);
+        }
+    }
+    Ok(done)
+}
+
+/// Moves every secret on a retiring key to the active key, then retires the keys left with none. One pass; what is
+/// done is in the rows, so this is safe to run again (and at once with another server's: each row is locked).
+async fn pass(db: &fb_db::Db, instance: &str) -> Result<(), String> {
+    let mut after = String::new();
+    loop {
+        let b = reseal_batch(db, &after, BATCH).await?;
+        update(instance, |w| {
+            w.resealed += b.resealed;
+            w.unreadable.extend(b.unreadable.iter().cloned());
+        });
+        match b.last {
+            Some(last) => after = last,
+            None => break,
+        }
+    }
+    retire(db).await?;
+    let stuck = work(instance).unreadable.len();
+    if stuck > 0 {
+        return Err(format!(
+            "{stuck} secret(s) can't be decrypted with their key, so it stays retiring: delete or rewrite them \
+             (vault.update_secret with a new value), then rotate again to finish"
+        ));
+    }
+    Ok(())
+}
+
+/// This instance's rotation worker, when there is work and none runs here yet: one pass, its progress in `work`.
+pub fn spawn(db: fb_db::Db, instance: String) -> Option<tokio::task::JoinHandle<()>> {
+    if !claim(&instance) {
+        return None;
+    }
+    Some(tokio::spawn(async move {
+        // marked finished however this ends, even aborted (a stop): the next start or request may begin again
+        struct Done(String);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                update(&self.0, |w| {
+                    w.running = false;
+                    w.finished_at = Some(now_ms());
+                });
+            }
+        }
+        let _done = Done(instance.clone());
+        if let Err(e) = pass(&db, &instance).await {
+            tracing::warn!("vault rotation: {e}");
+            update(&instance, |w| w.error = Some(e));
+        }
+    }))
+}
+
+/// At start: carries on with a rotation a stop or a crash left halfway. Its handle, so stopping the server stops it.
+pub fn start(app: &App) -> tokio::task::JoinHandle<()> {
+    let (db, instance) = (app.db.clone(), app.instance.clone());
+    tokio::spawn(async move {
+        let busy = match db.conn().await {
+            Ok(c) => c.query_opt("select 1 from vault.keys where status = 'retiring' limit 1", &[]).await.map(|r| r.is_some()),
+            Err(_) => return,
+        };
+        match busy {
+            Ok(true) => {
+                tracing::info!("vault: carrying on with the key rotation the last run left");
+                if let Some(h) = spawn(db, instance) {
+                    let _ = h.await;
+                }
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("vault rotation: {}", fb_db::sql_words(&e)),
+        }
+    })
 }
 
 // ---- the API ------------------------------------------------------------------------------------------------------
@@ -286,6 +524,85 @@ async fn reveal(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) ->
         ));
     };
     Ok(Json(json!({ "id": row.get::<_, String>(0), "name": row.get::<_, Option<String>>(1), "decrypted_secret": value })))
+}
+
+/// The keys, how many secrets each seals, and the rotation's progress.
+pub async fn status(app: &App) -> Res<Value> {
+    let c = app.db.conn().await?;
+    let rows = c
+        .query(
+            "select k.id::text, k.status, floor(extract(epoch from k.created_at) * 1000)::bigint, \
+             floor(extract(epoch from k.retired_at) * 1000)::bigint, count(s.id) \
+             from vault.keys as k left join vault.secrets as s on s.key_id = k.id \
+             group by k.id, k.status, k.created_at, k.retired_at order by k.created_at, k.id",
+            &[],
+        )
+        .await
+        .map_err(|e| sql_fail(&e))?;
+    let keys: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<_, String>(0), "status": r.get::<_, String>(1), "created_at": r.get::<_, i64>(2),
+                "retired_at": r.get::<_, Option<i64>>(3), "secrets": r.get::<_, i64>(4),
+            })
+        })
+        .collect();
+    let remaining: i64 = keys.iter().filter(|k| k["status"] == "retiring").map(|k| k["secrets"].as_i64().unwrap_or(0)).sum();
+    let retiring = keys.iter().any(|k| k["status"] == "retiring");
+    let w = work(&app.instance);
+    // running here; or begun and not finished (a worker that stopped, or one on another server); or nothing to do
+    let state = if w.running {
+        "running"
+    } else if retiring {
+        "stopped"
+    } else {
+        "idle"
+    };
+    Ok(json!({
+        "keys": keys,
+        "rotation": {
+            "state": state, "remaining": remaining, "resealed": w.resealed, "unreadable": w.unreadable,
+            "error": w.error, "started_at": w.started_at, "finished_at": w.finished_at,
+        },
+    }))
+}
+
+async fn keys(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    Ok(Json(status(&app).await?))
+}
+
+/// Begins a rotation (or carries on with one that stopped) and answers 202 with the progress; 409 while one runs.
+async fn rotate(State(app): State<App>, h: HeaderMap) -> Response {
+    let go = async {
+        service(&app, &h).await?;
+        let resumed = match begin(&app.db).await {
+            Ok(_) => false,
+            Err(Refused::Busy) if work(&app.instance).running => {
+                return Err(Fail::conflict("a key rotation is running: see GET /platform/v1/vault/keys for its progress"));
+            }
+            // begun before (a stop, a crash, secrets that couldn't be opened): carry on with it
+            Err(Refused::Busy) => true,
+            Err(Refused::Db(e)) => return Err(Fail::new(StatusCode::INTERNAL_SERVER_ERROR, "vault", e)),
+        };
+        // a worker here may be ending (it has retired the last key and not yet said so): give it a moment
+        let mut tries = 0;
+        while spawn(app.db.clone(), app.instance.clone()).is_none() {
+            tries += 1;
+            if resumed || tries > 20 {
+                return Err(Fail::conflict("a key rotation is running: see GET /platform/v1/vault/keys for its progress"));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let mut v = status(&app).await?;
+        v["resumed"] = resumed.into();
+        Ok::<_, Fail>(v)
+    };
+    match go.await {
+        Ok(v) => (StatusCode::ACCEPTED, Json(v)).into_response(),
+        Err(f) => f.into_response(),
+    }
 }
 
 #[cfg(test)]

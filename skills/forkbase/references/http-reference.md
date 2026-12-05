@@ -266,6 +266,8 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | POST | `/vault/secrets` | S, T admin |
 | PATCH, DELETE | `/vault/secrets/{id}` | S, T admin |
 | POST | `/vault/secrets/{id}/reveal` (audited) | S, T admin |
+| GET | `/vault/keys` (the keys, and the [rotation](vault.md#rotating-the-key)'s progress) | S, T admin |
+| POST | `/vault/keys/rotate` (202; audited) | S, T admin |
 | GET | `/advisors?type=security\|performance`, `/advisors/security`, `/advisors/performance` ([advisors](advisors.md)) | S, T |
 
 T is a [team member's key](dashboard.md#team) (`fbtm_`): viewers read, operators also decide runs and jobs, admins do

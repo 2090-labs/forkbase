@@ -30,6 +30,14 @@
   advancing `after` cursor (the events API's `(created_at, id)` `next`), then the new ones every 5 s. Storage drops a folder listing that answers after another
   folder opened, so a slow listing no longer replaces the folder on screen.
 
+- Vault key rotation. Keys have an id and a status (active, retiring, retired; migration 33), and
+  `POST /platform/v1/vault/keys/rotate` (admins and the service key), the dashboard's **Rotate key** button on the
+  Vault page, or `forkbase vault rotate` make a new active key and seal every secret again with it in the background,
+  100 at a time, then retire the old key and overwrite its material. Reads keep working throughout (each secret opens
+  with its own key), new values go to the new key, and a rotation stopped by a crash carries on at the next start.
+  `GET /platform/v1/vault/keys` and `forkbase vault keys` show each key's secrets and the progress. Tested in both
+  database modes.
+
 ## 0.8.1 (2026-12-05)
 
 - REST answers as PostgREST does in three more cases, on Postgres and on the Chronos engine: writes with
