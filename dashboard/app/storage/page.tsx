@@ -11,6 +11,7 @@ import { int, useAggregates } from "@/components/platform-a";
 import { enc, FileSheet, isImage, linkTo, publicUrl, signMany, Thumb, Upload, uploadWithProgress, UploadTray } from "@/components/storage-rt-files";
 import { api, apiBase, Bucket, call, StorageItem } from "@/lib/api";
 import { useApi, useKey, useQuery, useStored } from "@/lib/hooks";
+import { latest } from "@/lib/paging";
 import { ago, bytes, num, when } from "@/lib/format";
 
 const PAGE = 1000;
@@ -267,33 +268,45 @@ function BucketView({ bucket, usage, prefix, go, onGone, onChanged }: { bucket: 
   // pages of PAGE entries; "Load more" fetches the next until a page comes back short
   const [more, setMore] = useState(false);
   const [loaded, setLoaded] = useState(0);
+  // every listing is keyed by bucket and folder: one that answers after another folder opened is dropped, so a slow
+  // listing of the folder left behind never replaces the one open now
+  const openKey = useRef("");
+  openKey.current = `${bucket.id}\u0000${prefix}`;
+  const req = useRef(latest(() => openKey.current));
   const page = async (offset: number) =>
     api<StorageItem[]>(`/storage/v1/object/list/${bucket.id}`, { method: "POST", body: { prefix, limit: PAGE, offset, sortBy: { column: "name", order: "asc" } } });
   // a reload keeps as many pages as were open; a new folder starts at one
   const load = async (want = Math.max(PAGE, loaded)) => {
+    const t = req.current.begin(`${bucket.id}\u0000${prefix}`);
     setErr(null);
     try {
       let all: StorageItem[] = [];
       for (let off = 0; off < want; off += PAGE) {
         const r = await page(off);
+        if (!req.current.current(t)) return;
         all = all.concat(r);
         if (r.length < PAGE) break;
       }
+      if (!req.current.current(t)) return;
       setLoaded(all.length);
       setMore(all.length >= want && all.length % PAGE === 0 && all.length > 0);
       setItems(all.filter((x) => x.name !== ".emptyFolderPlaceholder"));
     } catch (e: any) {
+      if (!req.current.current(t)) return;
       setErr(e.message);
       setItems([]);
     }
   };
   const loadMore = async () => {
+    const t = req.current.begin(`${bucket.id}\u0000${prefix}`);
     try {
       const r = await page(loaded);
+      if (!req.current.current(t)) return;
       setLoaded(loaded + r.length);
       setMore(r.length === PAGE);
       setItems((x) => [...(x ?? []), ...r.filter((y) => y.name !== ".emptyFolderPlaceholder")]);
     } catch (e: any) {
+      if (!req.current.current(t)) return;
       setErr(e.message);
     }
   };

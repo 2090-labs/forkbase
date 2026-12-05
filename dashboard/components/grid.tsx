@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { call, Column, Table } from "@/lib/api";
+import { call, Column, jsonText, Table } from "@/lib/api";
 import { highlightJson } from "@/lib/format";
 import { Btn, Callout, Cli, Copy, Sheet, useToast } from "./ui";
 
@@ -42,7 +42,7 @@ export function parseCsv(text: string): string[][] {
 
 function csvField(v: any): string {
   if (v === null || v === undefined) return "";
-  const t = typeof v === "object" ? JSON.stringify(v) : String(v);
+  const t = typeof v === "object" ? jsonText(v) : String(v);
   return /[",\n\r]/.test(t) || /^\s|\s$/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 }
 
@@ -63,7 +63,7 @@ export function download(name: string, text: string, type = "text/csv;charset=ut
 
 /** A JSON value, pretty and highlighted, in a sheet. */
 export function JsonSheet({ value, title, onClose }: { value: any; title: string; onClose: () => void }) {
-  const text = useMemo(() => (value === undefined ? "" : JSON.stringify(value, null, 2)), [value]);
+  const text = useMemo(() => (value === undefined ? "" : jsonText(value, 2)), [value]);
   return (
     <Sheet open={value !== undefined} onClose={onClose} title={title} foot={<><span className="sp" /><Copy text={text} label="JSON" show="Copy JSON" /><Btn onClick={onClose}>Close</Btn></>}>
       <pre className="code json" tabIndex={0} dangerouslySetInnerHTML={{ __html: highlightJson(text) }} />
@@ -95,9 +95,14 @@ export function CsvImportSheet({ open, table, typed, prof, path, onClose, onDone
   const head = grid?.[0] ?? [];
   const body = grid?.slice(1) ?? [];
   const byName = new Map(table.columns.map((c) => [c.name, c]));
-  const used = head.map((h) => byName.get(h.trim()) ?? null);
-  const unknown = head.filter((h, i) => !used[i]);
-  const missing = table.columns.filter((c) => !c.nullable && !c.has_default && !head.some((h) => h.trim() === c.name));
+  // a generated column is the database's to fill: its values in the file are skipped, as an export of the table has them
+  const used = head.map((h) => {
+    const c = byName.get(h.trim());
+    return c && !c.generated ? c : null;
+  });
+  const unknown = head.filter((h, i) => !used[i] && !byName.get(h.trim())?.generated);
+  const gen = head.filter((h) => byName.get(h.trim())?.generated);
+  const missing = table.columns.filter((c) => !c.nullable && !c.has_default && !c.generated && !head.some((h) => h.trim() === c.name));
   const ragged = body.findIndex((r) => r.length !== head.length);
 
   const read = async (f: File | undefined) => {
@@ -173,6 +178,7 @@ export function CsvImportSheet({ open, table, typed, prof, path, onClose, onDone
       {grid && (
         <>
           {!!unknown.length && <Callout tone="info" title={`${unknown.length} ${unknown.length === 1 ? "column isn't" : "columns aren't"} in ${table.name}, so ${unknown.length === 1 ? "it is" : "they are"} skipped`}><span className="mono">{unknown.join(", ")}</span></Callout>}
+          {!!gen.length && <Callout tone="info" title={`${gen.length === 1 ? "A generated column is" : `${gen.length} generated columns are`} skipped`}>The database computes <span className="mono">{gen.join(", ")}</span> from the other columns.</Callout>}
           {!!missing.length && <Callout tone="bad" title="Required columns are missing">{missing.map((c) => c.name).join(", ")} can&apos;t be empty and have no default. Add them to the file.</Callout>}
           {ragged >= 0 && <Callout tone="bad" title={`Row ${ragged + 2} has ${body[ragged].length} fields, the header ${head.length}`}>Every row needs as many fields as the header. A comma inside a value needs quotes.</Callout>}
           <span className="label">The first rows</span>

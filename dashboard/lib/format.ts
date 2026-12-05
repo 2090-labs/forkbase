@@ -1,3 +1,5 @@
+import { jsonText } from "./exact-json";
+
 export function ago(t: number | string | null | undefined): string {
   if (t === null || t === undefined || t === "") return "—";
   const ms = typeof t === "number" ? t : Date.parse(t);
@@ -42,7 +44,7 @@ export function plural(n: number, one: string, many = one + "s") {
 /** A cell as text: null, objects as JSON. */
 export function cell(v: any): string {
   if (v === null || v === undefined) return "NULL";
-  if (typeof v === "object") return JSON.stringify(v);
+  if (typeof v === "object") return jsonText(v);
   return String(v);
 }
 
@@ -87,7 +89,7 @@ export function highlightJson(text: string): string {
 export function lit(v: any): string {
   if (v === null || v === undefined) return "null";
   if (typeof v === "number" || typeof v === "boolean") return String(v);
-  if (typeof v === "object") return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
+  if (typeof v === "object") return `'${jsonText(v).replace(/'/g, "''")}'`;
   return `'${String(v).replace(/'/g, "''")}'`;
 }
 

@@ -99,6 +99,26 @@ pub(crate) async fn count(app: &App, sql: &str) -> Value {
     }
 }
 
+/// Every run by status, and how many merges a policy made on its own (`by_policy`), for counts no page of runs can
+/// give. Null when the agents schema is not there.
+async fn run_counts(app: &App) -> Value {
+    let Ok(c) = app.db.conn().await else {
+        return Value::Null;
+    };
+    let Ok(rows) = c.query("select status, count(*) from agents.runs group by status", &[]).await else {
+        return Value::Null;
+    };
+    let mut out = serde_json::Map::new();
+    for r in &rows {
+        out.insert(r.get::<_, String>(0), json!(r.get::<_, i64>(1)));
+    }
+    out.insert(
+        "by_policy".into(),
+        count(app, "select count(*) from agents.runs where status in ('merged', 'undone') and decided_by = 'policy'").await,
+    );
+    Value::Object(out)
+}
+
 async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     service(&app, &h).await?;
     let schema = app
@@ -119,6 +139,7 @@ async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     } else {
         Value::Null
     };
+    let runs = if app.agents.is_some() { run_counts(&app).await } else { Value::Null };
     let keys = app.auth.keys().api_keys().await?;
     Ok(Json(json!({
         "name": "forkbase",
@@ -138,6 +159,7 @@ async fn project(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
             "buckets": count(&app, "select count(*) from storage.buckets").await,
             "agents": if app.agents.is_some() { count(&app, "select count(*) from agents.agents").await } else { Value::Null },
             "held": held,
+            "runs": runs,
             "functions": app.jobs.function_count().await,
         },
     })))
@@ -187,7 +209,7 @@ pub(crate) async fn tables_json(app: &App) -> Res<Value> {
                 "schema": t.schema, "name": t.name, "view": t.view, "pk": t.pk, "fks": fks,
                 "columns": t.columns.iter().map(|c| json!({
                     "name": c.name, "type": c.ty, "nullable": c.nullable, "has_default": c.has_default,
-                    "pk": t.pk.contains(&c.name),
+                    "generated": c.generated, "pk": t.pk.contains(&c.name),
                 })).collect::<Vec<_>>(),
             })
         })

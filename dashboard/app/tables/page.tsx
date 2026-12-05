@@ -10,7 +10,7 @@ import { Btn, Callout, Cli, Empty, Icon, Info, Pill, SearchField, Sheet, Tabs, u
 import { ConsoleHead, Fact, Kpi, Kpis, Card, KeyList } from "@/components/console";
 import { accessText, ColInfo, exposed, ColumnSheet, NewTableSheet, Structure, structure } from "@/components/schema";
 import { ColStatsSheet, duplicates, Index, insertSql, loadIndexes, loadStats, Stats } from "@/components/tables-kit";
-import { api, call, Column, parseLossless, runSql, Table } from "@/lib/api";
+import { api, call, Column, jsonText, parseExact, parseLossless, runSql, Table } from "@/lib/api";
 import { ago, bytes, highlight, highlightJson, ident, lit } from "@/lib/format";
 import { useApi, useQuery, useStored } from "@/lib/hooks";
 import { CsvImportSheet, download, JsonSheet, toCsv } from "@/components/grid";
@@ -124,7 +124,7 @@ function filtersFrom(f: string | null | undefined, cols: Column[]): Filter[] {
 const OPS: Record<string, string> = { eq: "=", neq: "≠", gt: ">", lt: "<", gte: "≥", lte: "≤", ilike: "contains", is: "is null" };
 
 /** A column's value as text in an input: NULL is empty. */
-const asText = (v: any) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const asText = (v: any) => (v === null || v === undefined ? "" : typeof v === "object" ? jsonText(v) : String(v));
 
 /** JSON and array columns open in the row sheet, not inline. */
 const structured = (c: Column) => /json|\[\]|^array$/.test(c.type.toLowerCase());
@@ -266,7 +266,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
     if (refocus) focusGrid();
     const r = rows[e.i];
     const c = table.columns.find((x) => x.name === e.col);
-    if (!c || asText(r[c.name]) === e.val) return;
+    if (!c || c.generated || asText(r[c.name]) === e.val) return;
     // emptied: NULL where it may be, else "" for text
     const v = e.val === "" && (c.nullable || !TEXTY.test(c.type.toLowerCase())) ? null : typed(c, e.val);
     try {
@@ -284,7 +284,8 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
   const startEdit = (i: number, c: Column | undefined) => {
     if (!rows || !c) return;
     const v = rows[i]?.[c.name];
-    if (ro || !table.pk.length || structured(c) || (v !== null && typeof v === "object")) return setOpen(i);
+    // a generated column is the database's to compute: it opens read-only in the row, never as an inline edit
+    if (ro || !table.pk.length || c.generated || structured(c) || (v !== null && typeof v === "object")) return setOpen(i);
     setCellEdit({ i, col: c.name, val: asText(v) });
   };
 
@@ -317,7 +318,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
   };
   const copySelected = () => {
     const p = picked();
-    copyText(JSON.stringify(p, null, 2), `${num(p.length)} ${p.length === 1 ? "row" : "rows"} as JSON`);
+    copyText(jsonText(p, 2), `${num(p.length)} ${p.length === 1 ? "row" : "rows"} as JSON`);
   };
   const copySelectedSql = () => {
     const p = picked();
@@ -631,7 +632,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
                   <th className="sel"><span className="sr">Open row</span></th>
                   {cols.map((c) => {
                     const fk = fkOf(c.name);
-                    const tip = [c.type, c.pk ? "primary key" : c.nullable ? "nullable" : "not null", c.has_default ? "has a default" : "", fk ? `references ${fk.schema}.${fk.table}(${fk.ref_column})` : ""].filter(Boolean).join(" · ");
+                    const tip = [c.type, c.pk ? "primary key" : c.nullable ? "nullable" : "not null", c.generated ? "generated, read-only" : c.has_default ? "has a default" : "", fk ? `references ${fk.schema}.${fk.table}(${fk.ref_column})` : ""].filter(Boolean).join(" · ");
                     return (
                       <th key={c.name} style={widths[c.name] ? { width: widths[c.name], minWidth: widths[c.name], maxWidth: widths[c.name] } : undefined}>
                         <div className="tb-th">
@@ -752,7 +753,7 @@ function Editor({ table, tables, onSchema, onGone, onRenamed, initial }: { table
                         >
                           {isObj ? (
                             <button className="json-chip" onClick={() => setJson({ title: `${c.name} · row ${from + i}`, value: v })} aria-label={`Show ${c.name} as JSON`}>
-                              {Array.isArray(v) ? `[${v.length}]` : "{…}"} <span className="ellip">{JSON.stringify(v)}</span>
+                              {Array.isArray(v) ? `[${v.length}]` : "{…}"} <span className="ellip">{jsonText(v)}</span>
                             </button>
                           ) : fk ? (
                             <span className="fk-cell">
@@ -912,7 +913,8 @@ function typed(c: Column, v: string): any {
   // arrays and JSON first: `integer[]` must not take the scalar number branch
   if (t === "json" || t === "jsonb" || t.endsWith("[]") || t === "array") {
     try {
-      return JSON.parse(v);
+      // exactly: a number past 2^53 inside the value is sent back as typed, not rounded
+      return parseExact(v);
     } catch {
       return v;
     }
@@ -967,7 +969,7 @@ function RowSheet({
     const n: Record<string, boolean> = {};
     for (const c of table.columns) {
       const x = row === "new" ? null : row[c.name];
-      v[c.name] = x === null || x === undefined ? "" : typeof x === "object" ? JSON.stringify(x) : String(x);
+      v[c.name] = x === null || x === undefined ? "" : typeof x === "object" ? jsonText(x) : String(x);
       n[c.name] = row !== "new" && x === null;
     }
     setVals(v);
@@ -985,6 +987,7 @@ function RowSheet({
     setErr(null);
     const body: Row = {};
     for (const c of table.columns) {
+      if (c.generated) continue;
       if (!isNew && vals[c.name] === orig.vals[c.name] && !!nulls[c.name] === !!orig.nulls[c.name]) continue;
       if (nulls[c.name]) body[c.name] = null;
       // a blank field on a new row is left to the database (its default, identity or NULL) when it has one, or when
@@ -1010,7 +1013,7 @@ function RowSheet({
     }
   };
   const verb = isNew ? "insert" : "update";
-  const text = row && row !== "new" ? JSON.stringify(row, null, 2) : "";
+  const text = row && row !== "new" ? jsonText(row, 2) : "";
   const copy = (s: string, what: string) => {
     void navigator.clipboard?.writeText(s);
     toast.ok(`Copied ${what}`);
@@ -1083,8 +1086,8 @@ function RowSheet({
                 <span className="tb-fl">
                   <span className="mono" style={{ color: "var(--fg)" }}>{c.name}</span> <span className="mono muted">{c.type}</span>
                   {c.pk && <span className="tb-tag key">primary key</span>}
-                  {!c.pk && !c.nullable && <span className="tb-tag">not null</span>}
-                  {c.has_default && <span className="tb-tag">default</span>}
+                  {!c.pk && !c.nullable && !c.generated && <span className="tb-tag">not null</span>}
+                  {c.generated ? <span className="tb-tag" title="The database computes it from the other columns">generated</span> : c.has_default && <span className="tb-tag">default</span>}
                   {fk && (
                     <span className="tb-tag fk" title={`References ${fk.schema}.${fk.table}(${fk.ref_column})`}>
                       {fk.table}.{fk.ref_column}
@@ -1097,18 +1100,18 @@ function RowSheet({
                   )}
                 </span>
                 {/json|\[\]/.test(c.type) || c.type === "text" && (vals[c.name]?.length ?? 0) > 60 ? (
-                  <textarea className="in" value={vals[c.name] ?? ""} readOnly={!canSave} disabled={nulls[c.name]} onChange={(e) => setVals({ ...vals, [c.name]: e.target.value })} />
+                  <textarea className="in" value={vals[c.name] ?? ""} readOnly={!canSave || c.generated} disabled={nulls[c.name]} onChange={(e) => setVals({ ...vals, [c.name]: e.target.value })} />
                 ) : (
                   <input
                     className="in mono"
                     value={vals[c.name] ?? ""}
-                    readOnly={!canSave}
-                    disabled={nulls[c.name]}
-                    placeholder={isNew && c.has_default ? "default" : c.nullable ? "NULL" : ""}
+                    readOnly={!canSave || c.generated}
+                    disabled={nulls[c.name] || (isNew && c.generated)}
+                    placeholder={isNew && c.generated ? "generated" : isNew && c.has_default ? "default" : c.nullable ? "NULL" : ""}
                     onChange={(e) => setVals({ ...vals, [c.name]: e.target.value })}
                   />
                 )}
-                {c.nullable && canSave && (
+                {c.nullable && canSave && !c.generated && (
                   <label className="check" style={{ fontSize: 13 }}>
                     <Check checked={!!nulls[c.name]} onChange={(v) => setNulls({ ...nulls, [c.name]: v })} label={`${c.name} is NULL`} />
                     NULL
@@ -1203,7 +1206,7 @@ function Definition({
   const open = !!info && (exposed(info.anon) || exposed(info.authenticated));
   const ddl = useMemo(() => {
     if (!info) return "";
-    const cols = info.cols.map((c) => `  ${ident(c.name)} ${c.type}${c.identity ? " generated by default as identity" : c.def ? ` default ${c.def}` : ""}${c.notnull ? " not null" : ""}`);
+    const cols = info.cols.map((c) => `  ${ident(c.name)} ${c.type}${c.identity ? " generated by default as identity" : c.generated && c.def ? ` generated always as (${c.def}) stored` : c.def ? ` default ${c.def}` : ""}${c.notnull ? " not null" : ""}`);
     for (const k of info.cons) cols.push(`  constraint ${ident(k.name)} ${k.def}`);
     const idx = (indexes ?? []).filter((i) => !i.primary && !info.cons.some((k) => k.name === i.name)).map((i) => `${i.def};`);
     return `${table.view ? "-- a view: its columns\n" : ""}create table ${t} (\n${cols.join(",\n")}\n);${info.rls ? `\nalter table ${t} enable row level security;` : ""}${info.comment ? `\ncomment on table ${t} is ${lit(info.comment)};` : ""}${idx.length ? `\n${idx.join("\n")}` : ""}`;
@@ -1268,7 +1271,7 @@ function Definition({
                       <tr key={c.name}>
                         <td className="mono">{c.name}{c.comment && <div className="muted tb-sub">{c.comment}</div>}</td>
                         <td className="mono muted">{c.type}</td>
-                        <td className="mono muted tb-def-v">{c.identity ? "identity" : c.def ?? "—"}</td>
+                        <td className="mono muted tb-def-v">{c.identity ? "identity" : c.generated ? <>generated as {c.def}</> : c.def ?? "—"}</td>
                         <td>
                           <div className="gap2" style={{ gap: 4 }}>
                             {c.notnull && <Pill>not null</Pill>}

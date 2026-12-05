@@ -12,8 +12,8 @@ import { Btn, Empty, Failed, Icon, Pill, SearchField, StatusPill, Tabs, useConfi
 import { ConsoleHead, Fact, pct } from "@/components/console";
 import { Age, median, span } from "@/components/agents-core-kit";
 import { downloadCsv, eachOf, Left, SelBar, SelBox, useSelection } from "@/components/agents-adv";
-import { api, Run } from "@/lib/api";
-import { useApi, useKey, useQuery } from "@/lib/hooks";
+import { api, Project, Run } from "@/lib/api";
+import { useApi, useKey, usePaged, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
 type Tab = "held" | "merged" | "rejected" | "undone";
@@ -44,17 +44,22 @@ function useWide(px = 1100) {
 export default function Approvals() {
   const { project, reload: reloadProject } = useProject();
   const agents = useAgents();
-  // held runs on their own (the server filters), so newer runs can never push one out of the inbox
-  const heldRuns = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?status=held&limit=500" : null, 10000);
-  const recent = useApi<{ runs: Run[] }>(project.agents ? "/agents/v1/runs?limit=500" : null, 15000);
-  const loaded = !!(heldRuns.data && recent.data);
+  const [q, setQ] = useQuery();
+  const tab = ((q.get("tab") as Tab) || "held") as Tab;
+  // held runs on their own (the server filters), every page of them, so newer runs can never push one out of the
+  // inbox; the open tab's runs a page of 500 at a time ("Load more")
+  const heldRuns = usePaged<Run>(project.agents ? "/agents/v1/runs?status=held" : null, "runs", { every: 10000, all: true });
+  const recent = usePaged<Run>(project.agents && tab !== "held" ? `/agents/v1/runs?status=${tab}` : null, "runs", { every: 15000 });
+  // the counts, over every run: no page of runs can give them
+  const stats = useApi<Project>(project.agents ? "/platform/v1/project" : null, 15000);
+  const totals = stats.data?.counts.runs ?? null;
+  const loaded = !!heldRuns.data && (tab === "held" || !!recent.data);
   const reload = () => {
     void heldRuns.reload();
     void recent.reload();
+    void stats.reload();
     void reloadProject();
   };
-  const [q, setQ] = useQuery();
-  const tab = ((q.get("tab") as Tab) || "held") as Tab;
   const ruleQ = q.get("rule");
   const agentQ = q.get("agent");
   const [find, setFind] = useState("");
@@ -72,9 +77,10 @@ export default function Approvals() {
     }
   });
 
-  const all = useMemo(() => [...(heldRuns.data?.runs ?? []), ...(recent.data?.runs ?? []).filter((r) => r.status !== "held")], [heldRuns.data, recent.data]);
+  const all = useMemo(() => [...(heldRuns.data ?? []), ...(tab === "held" ? [] : recent.data ?? []).filter((r) => r.status !== "held")], [heldRuns.data, recent.data, tab]);
   const agentOf = (r: Run) => agents.get(r.agent_id ?? "")?.name ?? "service";
-  const count = (s: string) => all.filter((r) => r.status === s).length;
+  // a status's count: the server's, over every run; held runs are all loaded, so the list is the truth for them
+  const count = (s: string) => (s === "held" ? all.filter((r) => r.status === s).length : totals ? totals[s] ?? 0 : null);
   const held = useMemo(() => all.filter((r) => r.status === "held"), [all]);
   const list = useMemo(() => {
     const f = find.trim().toLowerCase();
@@ -103,8 +109,8 @@ export default function Approvals() {
 
   const oldest = held.reduce((m, r) => Math.min(m, r.updated_at), Infinity);
   const medWait = median(held.map((r) => Date.now() - r.updated_at));
-  const merged = all.filter((r) => r.status === "merged" || r.status === "undone");
-  const byPolicy = merged.filter((r) => (r.outcome?.by ?? r.decided_by) === "policy").length;
+  const merges = totals ? (totals.merged ?? 0) + (totals.undone ?? 0) : 0;
+  const byPolicy = totals?.by_policy ?? 0;
   const rules = useMemo(() => {
     const m = new Map<string, number>();
     for (const r of held) m.set(ruleKey(r), (m.get(ruleKey(r)) ?? 0) + 1);
@@ -176,10 +182,10 @@ export default function Approvals() {
             setQ({ tab: t === "held" ? null : t, id: null, rule: null, agent: null });
           }}
           tabs={[
-            { id: "held", label: "Held", n: loaded ? count("held") : null },
-            { id: "merged", label: "Merged", n: loaded ? count("merged") : null },
-            { id: "rejected", label: "Rejected", n: loaded ? count("rejected") : null },
-            { id: "undone", label: "Undone", n: loaded ? count("undone") : null },
+            { id: "held", label: "Held", n: heldRuns.data ? count("held") : null },
+            { id: "merged", label: "Merged", n: count("merged") },
+            { id: "rejected", label: "Rejected", n: count("rejected") },
+            { id: "undone", label: "Undone", n: count("undone") },
           ]}
         />
         <div className="apv-tools">
@@ -259,7 +265,13 @@ export default function Approvals() {
         )}
       </div>
       <div className="apv-foot">
-        <span>{num(list.length)} {list.length === 1 ? "run" : "runs"}{tab === "held" ? ", oldest first" : ""}</span>
+        <span>
+          {num(list.length)} {list.length === 1 ? "run" : "runs"}
+          {tab === "held" ? ", oldest first" : count(tab) !== null && (count(tab) ?? 0) > list.length && !find && !ruleQ && !agentQ ? ` of ${num(count(tab) ?? 0)}` : ""}
+        </span>
+        {tab !== "held" && recent.more && (
+          <Btn small disabled={recent.loading} onClick={() => void recent.more?.()}>{recent.loading ? "Loading…" : "Load more"}</Btn>
+        )}
         <span className="sp" />
         <span><kbd>J</kbd> <kbd>K</kbd> move, <kbd>Space</kbd> select, <kbd>/</kbd> search</span>
       </div>
@@ -272,7 +284,7 @@ export default function Approvals() {
         <Empty icon="check" title={`${num(pick.sel.size)} ${pick.sel.size === 1 ? "run" : "runs"} selected`}>Merge or reject them together from the list, or clear the selection to review one at a time.</Empty>
       ) : held.length === 0 && tab === "held" ? (
         <Empty icon="check" title="Nothing waits for you">
-          {merged.length ? <>{pct((byPolicy / merged.length) * 100)} of merges went through on policy alone.</> : "When a policy holds a run, it opens here."}{" "}
+          {merges ? <>{pct((byPolicy / merges) * 100)} of merges went through on policy alone.</> : "When a policy holds a run, it opens here."}{" "}
           <Link href="/agents/policies/" className="ul">Policies</Link>
         </Empty>
       ) : (
@@ -294,7 +306,7 @@ export default function Approvals() {
                   <Fact label="Waiting" tone={held.length ? "warn" : "ok"}>{num(held.length)}</Fact>
                   {held.length > 0 && <Fact label="Oldest" tone={Date.now() - oldest > 86_400_000 ? "warn" : undefined}>{ago(oldest).replace(" ago", "")}</Fact>}
                   {held.length > 1 && <Fact label="Median wait">{span(medWait)}</Fact>}
-                  {merged.length > 0 && <Fact label="Merged on policy alone">{pct((byPolicy / merged.length) * 100)}</Fact>}
+                  {merges > 0 && <Fact label="Merged on policy alone">{pct((byPolicy / merges) * 100)}</Fact>}
                 </>
               ) : undefined
             }

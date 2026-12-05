@@ -1100,7 +1100,7 @@ pub(crate) mod tests {
     use fb_rest::schema::{Column, Fk, Table as RTable};
 
     pub fn schema() -> (Schema, Extras) {
-        let col = |n: &str, ty: &str, nullable: bool| Column { name: n.into(), ty: ty.into(), nullable, has_default: false };
+        let col = |n: &str, ty: &str, nullable: bool| Column { name: n.into(), ty: ty.into(), nullable, has_default: false, generated: false };
         let mut s = Schema::default();
         s.tables.insert(
             ("public".into(), "blog".into()),

@@ -11,6 +11,7 @@ import { Card, ConsoleHead, Fact, Kpi, Kpis, pct, Spark } from "@/components/con
 import { bucket, countBy, CopyBtn, Density, DensityPick, Facet, flip, Kbd, quantile, useNow } from "@/components/ops-kit";
 import { AgentEvent, api, AuthEvent, Req } from "@/lib/api";
 import { useKey, useQuery, useStored, useApi } from "@/lib/hooks";
+import { drainEvents } from "@/lib/paging";
 import { ago, bytes, num, when } from "@/lib/format";
 
 export default function Logs() {
@@ -479,17 +480,76 @@ const AGENT_CLASSES = [
 const agentClass = (t: string) => (t === "run.merged" ? 0 : t === "run.held" ? 1 : /reject|conflict|fail/.test(t) ? 2 : 3);
 const agentTone = (t: string) => ["status-2", "status-4", "status-5", undefined][agentClass(t)];
 
+/** At most this many agent events are kept in the page: the newest. */
+const AGENT_MAX = 20_000;
+const AGENT_PAGE = 1000;
+
+/**
+ * Agent events since `since` (ms), oldest first: a page of 1,000 at a time with an `after` cursor that advances (the
+ * server's `<created_at>:<id>` when it gives one), then every 5 s the ones after the last. `reset` starts over.
+ */
+function useAgentEvents(on: boolean, since: number) {
+  const [events, setEvents] = useState<AgentEvent[]>([]);
+  const [error, setError] = useState<Error | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [gen, setGen] = useState(0);
+  const run = useRef(0);
+  const busy = useRef(-1);
+  const cursor = useRef("0");
+  useEffect(() => {
+    if (!on) return;
+    const me = ++run.current;
+    cursor.current = String(Math.max(0, since));
+    setEvents([]);
+    setLoaded(false);
+    const tick = async () => {
+      if (busy.current === me) return;
+      busy.current = me;
+      try {
+        const got = await drainEvents<AgentEvent>(
+          (after) => api(`/agents/v1/events?limit=${AGENT_PAGE}&after=${encodeURIComponent(after)}`),
+          cursor.current,
+          AGENT_PAGE,
+        );
+        if (me !== run.current) return;
+        cursor.current = got.cursor;
+        if (got.events.length)
+          setEvents((x) => {
+            const all = x.concat(got.events);
+            return all.length > AGENT_MAX ? all.slice(all.length - AGENT_MAX) : all;
+          });
+        setError(null);
+      } catch (e) {
+        if (me === run.current) setError(e as Error);
+      } finally {
+        if (busy.current === me) busy.current = -1;
+        if (me === run.current) setLoaded(true);
+      }
+    };
+    void tick();
+    const t = setInterval(() => document.visibilityState === "visible" && void tick(), 5000);
+    return () => clearInterval(t);
+  }, [on, since, gen]);
+  return { events, error, loaded, reset: () => setGen((g) => g + 1) };
+}
+
 function AgentLog() {
   const { project } = useProject();
-  const ev = useApi<{ events: AgentEvent[] }>(project.agents ? "/agents/v1/events?limit=1000" : null, 5000);
   const [find, setFind] = useState("");
   const [range, setRange] = useStored<RangeId>("fb.logs.range", "1h");
+  // from where the range starts (all: from the first kept event); the tail follows on from there
+  const since = useMemo(() => {
+    const r = RANGES.find((x) => x.id === range) ?? RANGES[1];
+    return r.back === Infinity ? 0 : Date.now() - r.back;
+  }, [range]);
+  const tail = useAgentEvents(!!project.agents, since);
+  const ev = { data: tail.loaded ? tail : undefined, error: tail.error };
   const [density, setDensity] = useStored<Density>("fb.logs.density", "comfortable");
   const [types, setTypes] = useState<Set<string>>(new Set());
   const [runs, setRuns] = useState<Set<string>>(new Set());
   const now = useNow();
   useSearchKey();
-  const events = useMemo(() => [...(ev.data?.events ?? [])].reverse(), [ev.data]);
+  const events = useMemo(() => [...tail.events].reverse(), [tail.events]);
   const oldest = events.reduce((m, e) => Math.min(m, e.created_at), now);
   const w = windowOf(range, oldest, now);
   const base = useMemo(() => {
@@ -524,7 +584,7 @@ function AgentLog() {
         }
       >
         <RangePick value={range} onChange={setRange} />
-        <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={() => void ev.reload()} />
+        <Btn iconOnly icon="refresh" aria-label="Refresh" onClick={tail.reset} />
       </ConsoleHead>
       <Failed error={ev.error} what="agent events" />
       <Kpis label="Agent events in range">
@@ -585,7 +645,7 @@ function AgentLog() {
             <div className="tfoot">
               <span>{num(shown.length)} in range{shown.length > 1000 ? ", the newest 1,000 listed" : ""}</span>
               <span className="sp" />
-              <span className="hide-sm">The newest 1,000 events, refreshed every 5 s</span>
+              <span className="hide-sm">{events.length >= AGENT_MAX ? "The newest 20,000 events" : "Every event in the range"}, refreshed every 5 s</span>
             </div>
           </section>
         }

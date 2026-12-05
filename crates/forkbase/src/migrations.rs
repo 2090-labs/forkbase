@@ -428,7 +428,7 @@ mod tests {
     use fb_rest::schema::{Arg, Column, Fk, Function, Returns, Schema, Table};
 
     fn col(name: &str, ty: &str, nullable: bool, has_default: bool) -> Column {
-        Column { name: name.into(), ty: ty.into(), nullable, has_default }
+        Column { name: name.into(), ty: ty.into(), nullable, has_default, generated: false }
     }
 
     #[test]
