@@ -109,7 +109,7 @@ struct LiveTests {
             #expect(try await fb.agents.spend(days: 2)["agents"].arrayValue != nil)
         } catch {
             _ = try? await fb.agents.disable(agent)
-            try? await Live.sql(fb, "drop table if exists public.\(table)")
+            _ = try? await Live.sql(fb, "drop table if exists public.\(table)")
             throw error
         }
         _ = try? await fb.agents.disable(agent)
