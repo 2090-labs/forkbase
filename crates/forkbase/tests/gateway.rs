@@ -62,17 +62,19 @@ impl T {
     }
     /// The run's actions once there are `n` and none is pending or running.
     async fn settled(&self, run: &str, n: usize) -> Vec<Value> {
-        // up to a minute: on a busy machine (the whole suite at once) an action's first try can take a while
-        for _ in 0..300 {
+        // up to 90 s: on a busy machine (the whole suite at once) a try can outlive its 60 s lease and be tried again
+        let mut last = Value::Null;
+        for _ in 0..450 {
             let (s, v) = self.svc(M::GET, &format!("/gateway/v1/actions?run={run}"), None).await;
             assert_eq!(s, 200, "{v}");
             let list = v["actions"].as_array().cloned().unwrap_or_default();
+            last = v.clone();
             if list.len() >= n && list.iter().all(|a| !matches!(a["status"].as_str(), Some("pending" | "running"))) {
                 return list;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        panic!("run {run}'s actions didn't settle");
+        panic!("run {run}'s actions didn't settle: {last}");
     }
     /// The run's actions once there are `n`.
     async fn queued(&self, run: &str, n: usize) -> Vec<Value> {

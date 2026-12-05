@@ -15,6 +15,8 @@
   (OpenAI or OpenAI-compatible `/embeddings`); a search takes an embedding or text, `k`, a metadata `filter` and
   `max_distance`; cosine, L2 or inner product. pgvector's type and an HNSW index in chronos mode and on a Postgres
   with pgvector; `real[]` searched exactly otherwise. Each collection is the table `vectors.<name>`.
+- Actions: when writing a try's outcome fails (the database busy or away for a moment), the write is tried again for a
+  few seconds instead of leaving the action `running` until its lease ran out and sending it a second time.
 
 ## 0.5.0 (2026-12-05)
 
