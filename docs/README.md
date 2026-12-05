@@ -1,6 +1,6 @@
 # Forkbase documentation
 
-Forkbase is a backend for apps where AI agents write data. It gives you what Supabase gives you (Postgres
+Forkbase is the backend for products that run themselves: AI agents act on real data, safely. It gives you what Supabase gives you (Postgres
 tables over REST, sign-in, storage, realtime, functions) and adds the part agents need: **every agent run works on
 its own fork of your data, a merge policy decides what reaches the real data, a person reviews the rest, and any
 merged change can be undone.**
