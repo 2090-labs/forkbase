@@ -1,38 +1,7 @@
 # Changelog
 
-## 0.6.0 (2026-12-05)
+## Unreleased
 
-- Functions over REST: `GET`/`POST /rest/v1/rpc/<function>` calls a function of a served schema by its argument names,
-  as PostgREST does, so `supabase.rpc()` works. Rows come back filtered, ordered and paged like a table's; one value as
-  JSON; void as 204. Overloads, defaults, JSON, array and `vector` arguments; `GET` for stable functions only; it runs
-  as the caller, under their grants and row-level security. `GET /rest/v1/` lists the functions too.
-- Deleting from the dashboard: backups (**Database, Backups**, or `DELETE /platform/v1/backups/<name>`), views,
-  indexes, functions, triggers and enum types (**Database**, from an object's sheet), declared agents (from the
-  editor) and projects (**Settings, Projects**, or **Settings, General** on the project shown). Admins only; each
-  asks first, and a project or agent asks for its name.
-- Vectors: collections of items (id, text, JSON metadata, embedding) searched by nearness, for agents' memory and
-  retrieval (`/vectors/v1`). Text sent without an embedding is embedded by the collection's model connection
-  (OpenAI or OpenAI-compatible `/embeddings`); a search takes an embedding or text, `k`, a metadata `filter` and
-  `max_distance`; cosine, L2 or inner product. pgvector's type and an HNSW index in chronos mode and on a Postgres
-  with pgvector; `real[]` searched exactly otherwise. Each collection is the table `vectors.<name>`.
-- Actions: when writing a try's outcome fails (the database busy or away for a moment), the write is tried again for a
-  few seconds instead of leaving the action `running` until its lease ran out and sending it a second time.
-- Functions over HTTP: a job function deployed with `http: public` or `http: user` (`forkbase deploy --http`) is
-  called by apps at `/functions/v1/<name>`, like a Supabase Edge Function (`supabase.functions.invoke` works). It
-  gets the body as its payload and `ctx.request` and `ctx.caller`; `ctx.call()` reads and writes as the caller under
-  their row-level security; it answers with what it returns or `respond(body, {status, headers})`. Tried once,
-  waited for up to its time limit (at most 150 s); the caller's token lives only as long as the attempt.
-- Migrations and types: `forkbase migration new|list|push` keeps your app's schema as SQL files in `migrations/`
-  and applies the new ones in order, each in a transaction, recorded with a checksum, so a file edited after it ran
-  is refused (`--dry-run` tries them and rolls back; `-- forkbase:no-transaction` for `create index concurrently`).
-  `forkbase gen types` writes the served schemas as a supabase-js `Database` type. Over HTTP:
-  `/platform/v1/migrations` and `/platform/v1/types`.
-- Session lifetime: `auth.session_ttl_s` (how long a session lasts from sign-in) and `auth.inactivity_ttl_s` (how
-  long it may go unrefreshed), both `0` or `"never"` by default, as in Supabase: a session now lasts until sign-out
-  instead of ending after 30 days without a refresh. Both, and the access token lifetime (`auth.access_ttl_s`, the
-  JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
-  settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
-  `session_expired`.
 - GraphQL at `/graphql/v1`, compatible with Supabase's (pg_graphql's schema): a `<type>Collection` connection per
   table and view with `first`/`last`/`before`/`after`/`offset`, filters per column (`eq`, `in`, `is`, `like`,
   `ilike`, `startsWith`, `and`/`or`/`not`, ...), `orderBy`, `totalCount` and page info; relationships from foreign
@@ -42,7 +11,6 @@
   request runs as the caller, so grants and row-level security apply exactly as over REST, and each role's schema
   shows only what it was granted. A query is one SQL statement however deep it nests. The dashboard's API docs have a
   GraphQL page: query editor, variables, answer and schema explorer.
-
 - Realtime presence: supabase-js's `channel.track()` / `untrack()` and its `presence` events work. A channel's
   state comes after joining (`presence_state`) and every change after that (`presence_diff`), keyed by
   `config.presence.key`; an entry ends when its client untracks, leaves, or its socket closes or goes silent. One
@@ -143,6 +111,44 @@
 - Seventeen more social sign-in providers: Apple, Azure, GitLab, Bitbucket, Discord, Facebook, Twitter (X), Slack,
   Spotify, Twitch, LinkedIn, Notion, Zoom, Keycloak, WorkOS, Figma and Kakao, each set up in `[auth.<provider>]` or
   on the dashboard. Apple's client secret is made from its `.p8` key for each sign-in.
+- Dashboard: one project / branch switcher in the top bar (it showed three unlabelled "main"s), a chip with the
+  agents' open and held runs, and a Version graph page: main, dev branches, agent runs (merged, held, open, rejected,
+  undone, discarded), migrations and backups on one time axis, with zoom and pan, filters, keyboard steps and a side
+  panel to review, approve, reject or undo a run, or switch to a branch.
+
+## 0.6.0 (2026-12-05)
+
+- Functions over REST: `GET`/`POST /rest/v1/rpc/<function>` calls a function of a served schema by its argument names,
+  as PostgREST does, so `supabase.rpc()` works. Rows come back filtered, ordered and paged like a table's; one value as
+  JSON; void as 204. Overloads, defaults, JSON, array and `vector` arguments; `GET` for stable functions only; it runs
+  as the caller, under their grants and row-level security. `GET /rest/v1/` lists the functions too.
+- Deleting from the dashboard: backups (**Database, Backups**, or `DELETE /platform/v1/backups/<name>`), views,
+  indexes, functions, triggers and enum types (**Database**, from an object's sheet), declared agents (from the
+  editor) and projects (**Settings, Projects**, or **Settings, General** on the project shown). Admins only; each
+  asks first, and a project or agent asks for its name.
+- Vectors: collections of items (id, text, JSON metadata, embedding) searched by nearness, for agents' memory and
+  retrieval (`/vectors/v1`). Text sent without an embedding is embedded by the collection's model connection
+  (OpenAI or OpenAI-compatible `/embeddings`); a search takes an embedding or text, `k`, a metadata `filter` and
+  `max_distance`; cosine, L2 or inner product. pgvector's type and an HNSW index in chronos mode and on a Postgres
+  with pgvector; `real[]` searched exactly otherwise. Each collection is the table `vectors.<name>`.
+- Actions: when writing a try's outcome fails (the database busy or away for a moment), the write is tried again for a
+  few seconds instead of leaving the action `running` until its lease ran out and sending it a second time.
+- Functions over HTTP: a job function deployed with `http: public` or `http: user` (`forkbase deploy --http`) is
+  called by apps at `/functions/v1/<name>`, like a Supabase Edge Function (`supabase.functions.invoke` works). It
+  gets the body as its payload and `ctx.request` and `ctx.caller`; `ctx.call()` reads and writes as the caller under
+  their row-level security; it answers with what it returns or `respond(body, {status, headers})`. Tried once,
+  waited for up to its time limit (at most 150 s); the caller's token lives only as long as the attempt.
+- Migrations and types: `forkbase migration new|list|push` keeps your app's schema as SQL files in `migrations/`
+  and applies the new ones in order, each in a transaction, recorded with a checksum, so a file edited after it ran
+  is refused (`--dry-run` tries them and rolls back; `-- forkbase:no-transaction` for `create index concurrently`).
+  `forkbase gen types` writes the served schemas as a supabase-js `Database` type. Over HTTP:
+  `/platform/v1/migrations` and `/platform/v1/types`.
+- Session lifetime: `auth.session_ttl_s` (how long a session lasts from sign-in) and `auth.inactivity_ttl_s` (how
+  long it may go unrefreshed), both `0` or `"never"` by default, as in Supabase: a session now lasts until sign-out
+  instead of ending after 30 days without a refresh. Both, and the access token lifetime (`auth.access_ttl_s`, the
+  JWT's), are in `forkbase.toml`, `FORKBASE_SESSION_TTL_S` / `FORKBASE_INACTIVITY_TTL_S`, and the dashboard's Auth
+  settings (Sessions), and apply to open sessions from their next refresh. An ended session's refresh answers
+  `session_expired`.
 
 ## 0.5.0 (2026-12-05)
 

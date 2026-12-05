@@ -3754,6 +3754,14 @@ read and why. API, storage and realtime counts are kept in memory a minute at a 
 start again when it restarts; auth, database, jobs and agents come from the database. Failed social sign-ins that
 never reach Forkbase's callback aren't counted.
 
+## Version graph
+
+`/dashboard/graph/` draws the project's history on one time axis: main as the trunk, dev branches below it, agent
+runs above it as short forks (merged, held for review, open, rejected, undone or discarded), and app migrations and
+backups as marks on main. Zoom with the wheel or `+`/`-`, pan by dragging or with the arrow keys, step through events
+with `J`/`K`, and filter by kind, outcome or agent. Click a run to review its rows, approve, reject or undo it; click
+a branch to switch to it. The top bar's project / branch switcher and the agents chip link here.
+
 ## `/platform/v1`
 
 What the dashboard calls besides the public APIs. Service key or a member key.
