@@ -110,9 +110,31 @@ impl Gateway {
             },
         };
         let summary = Action::parse(channel, &payload).map(|a| a.summary()).unwrap_or_else(|_| channel.to_string());
+        // what happened is written down before anything else: a write that fails (the database busy or away) is tried
+        // again, since an action left `running` waits out its lease and is then sent a second time
+        let mut tries = 0;
+        let (kind, ok, line, detail) = loop {
+            match self.record(id, &sent, attempts, &summary, channel).await {
+                Ok(r) => break r,
+                Err(e) if tries < 5 => {
+                    tries += 1;
+                    tracing::warn!(action = %id, "writing an action's outcome (try {tries}): {}", e.message);
+                    tokio::time::sleep(Duration::from_millis(250 << tries)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        if let Some(r) = run {
+            self.observe().record(r, kind, ok, Some(started.elapsed()), Some("forkbase"), line, detail);
+        }
+        Ok(())
+    }
+
+    /// Writes a try's outcome on the action: done, pending again (with when), or failed. What to record about it.
+    async fn record(&self, id: &str, sent: &Sent, attempts: i32, summary: &str, channel: &str) -> Res<(&'static str, bool, String, Value)> {
         let c = self.db().conn().await?;
         let now = now_ms();
-        let (kind, ok, line, detail) = match &sent {
+        Ok(match sent {
             Sent::Done(result) => {
                 c.execute(
                     "update gateway.actions set status = 'done', result = $2, last_error = null, lease_until = null, updated_at = $3 \
@@ -146,11 +168,7 @@ impl Gateway {
                 self.fail(&c, id, error, now).await?;
                 ("action.failed", false, format!("Not sent: {error}"), json!({ "effect": id, "channel": channel, "attempt": attempts, "error": error }))
             }
-        };
-        if let Some(r) = run {
-            self.observe().record(r, kind, ok, Some(started.elapsed()), Some("forkbase"), line, detail);
-        }
-        Ok(())
+        })
     }
 
     async fn fail(&self, c: &fb_db::Conn, id: &str, error: &str, now: i64) -> Res<()> {

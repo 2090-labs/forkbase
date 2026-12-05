@@ -77,16 +77,19 @@ impl T {
         assert_eq!((s, v["state"].as_str(), v["enabled"].as_bool()), (200, Some("approved"), Some(true)), "{v}");
     }
     async fn action(&self, run: &str) -> Value {
-        for _ in 0..150 {
+        // up to 90 s: on a busy machine (the whole suite at once) a try can outlive its 60 s lease and be tried again
+        let mut last = Value::Null;
+        for _ in 0..450 {
             let (_, v) = self.svc(M::GET, &format!("/gateway/v1/actions?run={run}"), None).await;
             if let Some(a) = v["actions"].as_array().and_then(|a| a.first())
                 && !matches!(a["status"].as_str(), Some("pending" | "running"))
             {
                 return a.clone();
             }
+            last = v;
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        panic!("run {run}'s action didn't settle");
+        panic!("run {run}'s action didn't settle: {last}");
     }
 }
 
@@ -191,7 +194,9 @@ async fn flow(mode: DbMode) {
     std::fs::create_dir_all(data.join("policies")).unwrap();
     std::fs::write(data.join("policies/careful.toml"), "max_rows = 1\n").unwrap();
     std::fs::write(data.join("policies/narrow.toml"), "max_rows = 10\n[forkbase]\ntools = [\"mock__get_issue\"]\n").unwrap();
-    let cfg = config_with(mode, data.clone(), pg.as_ref().map(|p| p.url.clone()), None, &[]);
+    // a try that comes back "again" is tried a second later, not after the default minute
+    let toml = "[gateway]\nretry_waits_s = [1, 1]\n";
+    let cfg = config_with(mode, data.clone(), pg.as_ref().map(|p| p.url.clone()), Some(toml), &[]);
     let r = forkbase::start(cfg).await.unwrap();
     let t = T { base: format!("http://{}", r.addr), http: reqwest::Client::new(), service: r.keys.service_role.clone(), seen: Mutex::default() };
     t.sql("create table public.tickets (id text primary key, status text not null)").await;
