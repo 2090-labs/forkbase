@@ -81,7 +81,7 @@ See [GraphQL](graphql.md).
 
 | Method | Path | Key |
 |---|---|---|
-| GET (WebSocket) | `/websocket?apikey=&vsn=1.0.0` | A, U, S |
+| GET (WebSocket) | `/websocket?apikey=&vsn=2.0.0` (or `1.0.0`) | A, U, S |
 | GET, POST | `/tables` | S |
 | DELETE | `/tables/{schema.table}` | S |
 | GET | `/inspect` | S |

@@ -1,4 +1,4 @@
-//! Realtime at `/realtime/v1`: a WebSocket (`/realtime/v1/websocket?apikey=...&vsn=1.0.0`) speaking the Phoenix
+//! Realtime at `/realtime/v1`: a WebSocket (`/realtime/v1/websocket?apikey=...&vsn=2.0.0`, or `1.0.0`) speaking the Phoenix
 //! channel protocol supabase-js uses, with
 //!
 //! - `postgres_changes`: inserts, updates and deletes of the tables that send changes, filtered (`col=eq.value`),
@@ -19,6 +19,7 @@
 mod access;
 mod presence;
 mod socket;
+mod wire;
 
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -81,6 +82,8 @@ pub(crate) struct Shout {
     /// `broadcast` or `presence_diff`.
     pub event: &'static str,
     pub payload: Value,
+    /// A broadcast's payload when a client sent it as bytes (protocol 2.0.0): `payload.payload` is then null.
+    pub binary: Option<axum::body::Bytes>,
 }
 
 /// How long the `private_only` choice is kept before it is read again (another server may have changed it).
@@ -274,6 +277,7 @@ impl Realtime {
             private: ch.1,
             event: "presence_diff",
             payload: d.payload(),
+            binary: None,
         }));
     }
 
@@ -300,6 +304,7 @@ impl Realtime {
             private: v["private"].as_bool().unwrap_or(false),
             event: "broadcast",
             payload,
+            binary: None,
         });
     }
 
@@ -496,12 +501,14 @@ impl Realtime {
             private: false,
             event: "broadcast",
             payload: json!({ "type": "broadcast", "event": event, "payload": payload }),
+            binary: None,
         });
     }
 
     pub(crate) fn shout(&self, s: Shout) {
         self.note(json!({ "at": now_ms(), "kind": "broadcast", "topic": s.topic, "private": s.private,
-                          "event": s.payload["event"], "bytes": s.payload.to_string().len() }));
+                          "event": s.payload["event"],
+                          "bytes": s.payload.to_string().len() + s.binary.as_ref().map_or(0, |b| b.len()) }));
         let _ = self.inner.shouts.send(Arc::new(s));
     }
 
@@ -621,12 +628,11 @@ async fn upgrade(State(rt): State<Realtime>, Query(q): Query<HashMap<String, Str
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    if let Some(v) = q.get("vsn")
-        && !v.starts_with("1.")
-    {
-        return RestError::parse(format!("protocol version {v} is not spoken here: use vsn=1.0.0")).into_response();
-    }
-    ws.max_message_size(1 << 20).on_upgrade(move |s| socket::run(rt, s, key, caller))
+    let vsn = match wire::Vsn::parse(q.get("vsn").map(String::as_str)) {
+        Ok(v) => v,
+        Err(e) => return RestError::parse(e).into_response(),
+    };
+    ws.max_message_size(1 << 20).on_upgrade(move |s| socket::run(rt, s, key, caller, vsn))
 }
 
 async fn service(rt: &Realtime, h: &HeaderMap) -> Res<()> {

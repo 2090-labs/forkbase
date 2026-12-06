@@ -1,5 +1,6 @@
-//! One WebSocket: Phoenix messages `{"topic", "event", "payload", "ref", "join_ref"}` (protocol 1.0.0, as
-//! supabase-js sends them).
+//! One WebSocket: Phoenix messages, framed as the client's protocol version says (see `wire`): 1.0.0 objects
+//! `{"topic", "event", "payload", "ref", "join_ref"}`, or 2.0.0 arrays `[join_ref, ref, topic, event, payload]` with
+//! broadcasts as binary frames (supabase-js 2.120 and later, by default).
 //!
 //! - `heartbeat` on topic `phoenix`: answered; a socket silent for 60 s is closed.
 //! - `phx_join` on `realtime:<name>`: `config.postgres_changes` lists what to receive (`event` `*`/`INSERT`/`UPDATE`/
@@ -24,6 +25,7 @@
 
 use crate::access::{self, Access};
 use crate::presence::Channel;
+use crate::wire::{self, Vsn};
 use crate::{Change, Realtime, Shout};
 use axum::extract::ws::{Message, WebSocket};
 use fb_auth::{Caller, Role};
@@ -74,12 +76,12 @@ fn left(rt: &Realtime, me: u64, name: &str, t: &Topic) {
     }
 }
 
-fn msg(topic: &str, event: &str, payload: Value, r: &Value, join_ref: &Value) -> String {
-    json!({"topic": topic, "event": event, "payload": payload, "ref": r, "join_ref": join_ref}).to_string()
+fn msg(vsn: Vsn, topic: &str, event: &str, payload: Value, r: &Value, join_ref: &Value) -> Message {
+    wire::encode(vsn, topic, event, &payload, r, join_ref)
 }
 
-fn reply(topic: &str, r: &Value, join_ref: &Value, ok: bool, response: Value) -> String {
-    msg(topic, "phx_reply", json!({"status": if ok { "ok" } else { "error" }, "response": response}), r, join_ref)
+fn reply(vsn: Vsn, topic: &str, r: &Value, join_ref: &Value, ok: bool, response: Value) -> Message {
+    msg(vsn, topic, "phx_reply", json!({"status": if ok { "ok" } else { "error" }, "response": response}), r, join_ref)
 }
 
 /// `col=op.value`: (column, op, values). Ops: eq, neq, lt, lte, gt, gte, in.
@@ -161,13 +163,13 @@ fn expired(caller: &Caller) -> bool {
 }
 
 /// Ends the topics whose token has expired, telling the client why.
-fn end_expired(rt: &Realtime, me: u64, topics: &mut HashMap<String, Topic>, out: &tokio::sync::mpsc::Sender<String>) {
+fn end_expired(rt: &Realtime, vsn: Vsn, me: u64, topics: &mut HashMap<String, Topic>, out: &tokio::sync::mpsc::Sender<Message>) {
     topics.retain(|name, t| {
         if !expired(&t.caller) {
             return true;
         }
         let m = json!({"status": "error", "message": "the access token expired: send a new one with access_token and join again", "extension": "system"});
-        let _ = out.try_send(msg(name, "system", m, &Value::Null, &t.join_ref));
+        let _ = out.try_send(msg(vsn, name, "system", m, &Value::Null, &t.join_ref));
         left(rt, me, name, t);
         false
     });
@@ -187,14 +189,14 @@ fn described(topics: &HashMap<String, Topic>) -> Vec<Value> {
     v
 }
 
-pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Caller) {
+pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Caller, vsn: Vsn) {
     let me = rt.socket_id();
     let sent = rt.opened(me, &base);
     let (mut sink, mut stream) = ws.split();
-    let (out, mut out_rx) = tokio::sync::mpsc::channel::<String>(256);
+    let (out, mut out_rx) = tokio::sync::mpsc::channel::<Message>(256);
     let writer = tokio::spawn(async move {
         while let Some(m) = out_rx.recv().await {
-            if sink.send(Message::Text(m.into())).await.is_err() {
+            if sink.send(m).await.is_err() {
                 break;
             }
         }
@@ -211,35 +213,43 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
             m = stream.next() => {
                 let Some(Ok(m)) = m else { break };
                 heard = Instant::now();
-                let text = match m {
+                let v = match m {
                     Message::Text(t) => {
                         rt.count_received();
-                        t.to_string()
+                        wire::decode_text(&t)
+                    }
+                    Message::Binary(b) if vsn == Vsn::V2 => {
+                        rt.count_received();
+                        wire::decode_binary(&b)
                     }
                     Message::Close(_) => break,
                     _ => continue,
                 };
-                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-                let topic = v["topic"].as_str().unwrap_or("").to_string();
-                let (r, jr) = (v["ref"].clone(), v["join_ref"].clone());
-                let p = &v["payload"];
-                let send = |s: String| { let _ = out.try_send(s); };
-                match v["event"].as_str().unwrap_or("") {
-                    "heartbeat" => send(reply(&topic, &r, &jr, true, json!({}))),
+                let Some(v) = v else { continue };
+                let topic = v.topic;
+                let (r, jr) = (v.r, v.join_ref);
+                let p = &v.payload;
+                let send = |s: Message| { let _ = out.try_send(s); };
+                if v.binary.is_some() && v.event != "broadcast" {
+                    send(reply(vsn, &topic, &r, &jr, false, json!({"reason": "only broadcasts may carry a binary payload"})));
+                    continue;
+                }
+                match v.event.as_str() {
+                    "heartbeat" => send(reply(vsn, &topic, &r, &jr, true, json!({}))),
                     "phx_join" => match join(&rt, &apikey, &base, &topic, p, &mut next_id).await {
                         Ok((t, response)) => {
                             if let Some(old) = topics.remove(&topic) {
                                 left(&rt, me, &topic, &old);
                             }
-                            send(reply(&topic, &r, &jr, true, response));
+                            send(reply(vsn, &topic, &r, &jr, true, response));
                             if t.access.read_presence {
                                 let state = rt.presences().state(&t.channel(&topic));
-                                send(msg(&topic, "presence_state", state, &Value::Null, &jr));
+                                send(msg(vsn, &topic, "presence_state", state, &Value::Null, &jr));
                             }
                             topics.insert(topic, Topic { join_ref: jr, ..t });
                             rt.set_topics(me, described(&topics));
                         }
-                        Err(reason) => send(reply(&topic, &r, &jr, false, json!({"reason": reason}))),
+                        Err(reason) => send(reply(vsn, &topic, &r, &jr, false, json!({"reason": reason}))),
                     },
                     "access_token" => {
                         let token = p["access_token"].as_str();
@@ -261,7 +271,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                                     t.access = a;
                                 }
                                 Err(e) => {
-                                    send(msg(&topic, "system", json!({"status": "error", "message": e, "extension": "system"}), &Value::Null, &t.join_ref));
+                                    send(msg(vsn, &topic, "system", json!({"status": "error", "message": e, "extension": "system"}), &Value::Null, &t.join_ref));
                                     if let Some(t) = topics.remove(&topic) {
                                         left(&rt, me, &topic, &t);
                                     }
@@ -274,19 +284,19 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                         if let Some(t) = topics.get(&topic) {
                             if !t.access.write_broadcast {
                                 if t.ack {
-                                    send(reply(&topic, &r, &jr, false, json!({"reason": format!("Unauthorized: you may not send broadcasts to {}", subtopic(&topic))})));
+                                    send(reply(vsn, &topic, &r, &jr, false, json!({"reason": format!("Unauthorized: you may not send broadcasts to {}", subtopic(&topic))})));
                                 }
                                 continue;
                             }
-                            rt.shout(Shout { from: if t.echo { 0 } else { me }, topic: topic.clone(), private: t.private, event: "broadcast", payload: p.clone() });
+                            rt.shout(Shout { from: if t.echo { 0 } else { me }, topic: topic.clone(), private: t.private, event: "broadcast", payload: p.clone(), binary: v.binary.clone() });
                             if t.ack {
-                                send(reply(&topic, &r, &jr, true, json!({})));
+                                send(reply(vsn, &topic, &r, &jr, true, json!({})));
                             }
                         }
                     }
                     "presence" => {
                         let Some(t) = topics.get(&topic) else {
-                            send(reply(&topic, &r, &jr, false, json!({"reason": "join the channel before tracking presence"})));
+                            send(reply(vsn, &topic, &r, &jr, false, json!({"reason": "join the channel before tracking presence"})));
                             continue;
                         };
                         let ch = t.channel(&topic);
@@ -301,9 +311,9 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                                 if let Some(d) = d {
                                     rt.presence_diff(&ch, &d);
                                 }
-                                send(reply(&topic, &r, &jr, true, json!({})));
+                                send(reply(vsn, &topic, &r, &jr, true, json!({})));
                             }
-                            Err(reason) => send(reply(&topic, &r, &jr, false, json!({"reason": reason}))),
+                            Err(reason) => send(reply(vsn, &topic, &r, &jr, false, json!({"reason": reason}))),
                         }
                     }
                     "phx_leave" => {
@@ -311,7 +321,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                             left(&rt, me, &topic, &t);
                         }
                         rt.set_topics(me, described(&topics));
-                        send(reply(&topic, &r, &jr, true, json!({})));
+                        send(reply(vsn, &topic, &r, &jr, true, json!({})));
                     }
                     _ => {}
                 }
@@ -326,7 +336,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     Err(_) => break,
                 };
                 let before = topics.len();
-                end_expired(&rt, me, &mut topics, &out);
+                end_expired(&rt, vsn, me, &mut topics, &out);
                 if topics.len() != before {
                     rt.set_topics(me, described(&topics));
                 }
@@ -337,7 +347,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     let Some((data, row)) = shown(&rt, &t.caller, &c).await else { continue };
                     let ids: Vec<u64> =
                         t.bindings.iter().filter(|b| b.covers(&c) && b.passes(row.as_ref())).map(|b| b.id).collect();
-                    if !ids.is_empty() && out.try_send(msg(name, "postgres_changes", json!({"ids": ids, "data": data}), &Value::Null, &t.join_ref)).is_ok() {
+                    if !ids.is_empty() && out.try_send(msg(vsn, name, "postgres_changes", json!({"ids": ids, "data": data}), &Value::Null, &t.join_ref)).is_ok() {
                         sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         rt.count_sent();
                     }
@@ -359,9 +369,16 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                         "presence_diff" => t.access.read_presence,
                         _ => t.access.read_broadcast,
                     };
-                if wanted && out.try_send(msg(&s.topic, s.event, s.payload.clone(), &Value::Null, &t.join_ref)).is_ok() {
+                if !wanted {
+                    continue;
+                }
+                let m = match s.event {
+                    "broadcast" => wire::encode_broadcast(vsn, &s.topic, &s.payload, s.binary.as_ref(), &t.join_ref),
+                    _ => Some(msg(vsn, &s.topic, s.event, s.payload.clone(), &Value::Null, &t.join_ref)),
+                };
+                if let Some(m) = m && out.try_send(m).is_ok() {
                     sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        rt.count_sent();
+                    rt.count_sent();
                 }
             }
             _ = tick.tick() => {
@@ -369,7 +386,7 @@ pub(crate) async fn run(rt: Realtime, ws: WebSocket, apikey: String, base: Calle
                     break;
                 }
                 let before = topics.len();
-                end_expired(&rt, me, &mut topics, &out);
+                end_expired(&rt, vsn, me, &mut topics, &out);
                 if topics.len() != before {
                     rt.set_topics(me, described(&topics));
                 }

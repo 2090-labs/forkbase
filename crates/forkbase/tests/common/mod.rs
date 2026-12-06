@@ -154,3 +154,37 @@ pub fn engine_at_least(min: (u32, u32, u32)) -> bool {
         }
     }
 }
+
+/// A folder with supabase-js installed (`FORKBASE_TEST_SUPABASE_JS`, else installed once into
+/// `~/.cache/forkbase-test/supabase-js` with npm; 2.120 or later). None, said so, when node or npm isn't there.
+pub fn supabase_js() -> Option<std::path::PathBuf> {
+    let node = std::process::Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !node {
+        skip("node is not installed (supabase-js)");
+        return None;
+    }
+    let dir = match std::env::var_os("FORKBASE_TEST_SUPABASE_JS") {
+        Some(d) => std::path::PathBuf::from(d),
+        None => std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/forkbase-test/supabase-js"),
+    };
+    // 2.120 is the first to speak realtime protocol 2.0.0 by default: an older copy is replaced
+    let pkg = dir.join("node_modules/@supabase/supabase-js/package.json");
+    let version = std::fs::read_to_string(&pkg).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| {
+        let parts: Vec<u32> = v["version"].as_str()?.split('.').take(2).filter_map(|p| p.parse().ok()).collect();
+        Some((*parts.first()?, *parts.get(1)?))
+    });
+    if version.is_none_or(|v| v < (2, 120)) {
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = std::process::Command::new("npm")
+            .args(["install", "--no-audit", "--no-fund", "--silent", "--prefix"])
+            .arg(&dir)
+            .arg("@supabase/supabase-js@^2.120.0")
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            skip("supabase-js could not be installed with npm");
+            return None;
+        }
+    }
+    Some(dir)
+}

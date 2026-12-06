@@ -1509,7 +1509,9 @@ right, and are not served.
 
 # Realtime
 
-`/realtime/v1/websocket?apikey=<key>&vsn=1.0.0` speaks the protocol supabase-js uses. Three things travel over it:
+`/realtime/v1/websocket?apikey=<key>&vsn=2.0.0` speaks the protocol supabase-js uses, version 2.0.0 (supabase-js
+2.120 and later, by default) and 1.0.0 (older clients; also what a socket without `vsn` gets). Three things travel
+over it:
 **table changes**, **broadcast** messages and **presence**, on public channels or on private ones that row-level
 security policies guard.
 
@@ -1558,6 +1560,15 @@ supabase-js:
 const room = supabase.channel("room-1", { config: { broadcast: { self: true } } });
 room.on("broadcast", { event: "cursor" }, ({ payload }) => draw(payload)).subscribe();
 room.send({ type: "broadcast", event: "cursor", payload: { x: 10, y: 20 } });
+```
+
+A broadcast's payload can be bytes (an `ArrayBuffer` or `Uint8Array`) on protocol 2.0.0, which sends broadcasts as
+binary frames: the others on the channel get the same bytes back as an `ArrayBuffer`. A client on 1.0.0 doesn't
+receive a broadcast of bytes (JSON can't carry it), as with Supabase.
+
+```ts
+room.send({ type: "broadcast", event: "frame", payload: new Uint8Array([1, 2, 3]) });
+room.on("broadcast", { event: "frame" }, ({ payload }) => new Uint8Array(payload));
 ```
 
 A broadcast can also come from the database, or over HTTP (supabase-js does this when it sends on a channel it
@@ -5716,7 +5727,7 @@ See [GraphQL](graphql.md).
 
 | Method | Path | Key |
 |---|---|---|
-| GET (WebSocket) | `/websocket?apikey=&vsn=1.0.0` | A, U, S |
+| GET (WebSocket) | `/websocket?apikey=&vsn=2.0.0` (or `1.0.0`) | A, U, S |
 | GET, POST | `/tables` | S |
 | DELETE | `/tables/{schema.table}` | S |
 | GET | `/inspect` | S |
