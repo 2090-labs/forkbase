@@ -183,34 +183,6 @@ async fn ws(base: &str, at: &str, key: &str) -> Result<Ws, String> {
     tokio_tungstenite::connect_async(url).await.map(|(s, _)| s).map_err(|e| e.to_string())
 }
 
-/// A folder with supabase-js installed (`FORKBASE_TEST_SUPABASE_JS`, else installed once into
-/// `~/.cache/forkbase-test/supabase-js` with npm). None, said so, when node or npm isn't there.
-fn supabase_js() -> Option<std::path::PathBuf> {
-    let node = std::process::Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
-    if !node {
-        skip("node is not installed (supabase-js)");
-        return None;
-    }
-    let dir = match std::env::var_os("FORKBASE_TEST_SUPABASE_JS") {
-        Some(d) => std::path::PathBuf::from(d),
-        None => std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/forkbase-test/supabase-js"),
-    };
-    if !dir.join("node_modules/@supabase/supabase-js/package.json").is_file() {
-        std::fs::create_dir_all(&dir).unwrap();
-        let ok = std::process::Command::new("npm")
-            .args(["install", "--no-audit", "--no-fund", "--silent", "--prefix"])
-            .arg(&dir)
-            .arg("@supabase/supabase-js@2")
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            skip("supabase-js could not be installed with npm");
-            return None;
-        }
-    }
-    Some(dir)
-}
-
 /// supabase-js, as an app uses it, against a project at `url`: `service` subscribes to inserts into `items`, two
 /// clients on the project's `anon` key join a broadcast room; once all are subscribed `insert` runs, and one client
 /// sends a broadcast the other must see. Answers what arrived.
@@ -220,8 +192,8 @@ async fn supabase_js_realtime(dir: &std::path::Path, url: &str, service: &str, a
 import { createClient } from "@supabase/supabase-js";
 const [url, service, anon] = process.argv.slice(2);
 const out = (o) => console.log(JSON.stringify(o));
-// (supabase-js 2.120 asks for protocol 2.0.0 unless told; Forkbase speaks 1.0.0)
-const opts = { auth: { persistSession: false, autoRefreshToken: false }, realtime: { vsn: "1.0.0" } };
+// supabase-js's own protocol (2.0.0 from 2.120 on)
+const opts = { auth: { persistSession: false, autoRefreshToken: false } };
 const sb = createClient(url, service, opts), a = createClient(url, anon, opts), b = createClient(url, anon, opts);
 const timer = setTimeout(() => { out({ error: "timeout", got }); process.exit(2); }, 30000);
 const got = {};
