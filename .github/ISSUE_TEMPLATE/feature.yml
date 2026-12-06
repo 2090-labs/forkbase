@@ -1,0 +1,21 @@
+name: Feature request
+description: Something Forkbase should do for your app or your agents.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: The app or agent you are building, and where Forkbase gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The change you have in mind, if you have one.
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: Your workaround, or the tool you use for this now.

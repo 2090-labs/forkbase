@@ -1,10 +1,18 @@
 {
   "name": "forkbase",
   "description": "Everything a coding agent needs to build on Forkbase, the backend for products that run themselves: every doc, recipes, the agent loop and guided setup.",
-  "version": "0.2.0",
-  "author": { "name": "2090 Labs" },
-  "homepage": "https://chronos.2090.tech/forkbase",
+  "version": "0.9.1",
+  "author": {
+    "name": "2090 Labs"
+  },
+  "homepage": "https://forkbase.tech",
   "repository": "https://github.com/2090-labs/forkbase",
   "license": "FSL-1.1-ALv2",
-  "keywords": ["forkbase", "backend", "agents", "supabase", "postgres"]
+  "keywords": [
+    "forkbase",
+    "backend",
+    "agents",
+    "supabase",
+    "postgres"
+  ]
 }

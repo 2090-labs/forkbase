@@ -11,6 +11,10 @@
 </p>
 
 <p align="center">
+  <a href="https://www.producthunt.com/products/forkbase?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-forkbase-2"><img alt="Forkbase on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1345550&theme=dark"></a>
+</p>
+
+<p align="center">
   <a href="https://forkbase.tech"><b>Website</b></a> ·
   <a href="https://forkbase.tech/docs"><b>Docs</b></a> ·
   <a href="#quickstart"><b>Quickstart</b></a> ·
@@ -36,6 +40,8 @@ adds the part autonomous agents need:
 
 One binary. It runs over a Postgres you already have, or on the bundled Chronos engine. `supabase-js` works against
 it unchanged.
+
+If Forkbase looks useful, a ⭐ helps other people building with agents find it.
 
 ## How it works
 

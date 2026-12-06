@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in Forkbase does not work as the docs say.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest set of commands, requests or SQL that shows it.
+      render: bash
+  - type: input
+    id: version
+    attributes:
+      label: Forkbase version
+      description: Output of `forkbase --version`.
+      placeholder: forkbase 0.9.1
+    validations:
+      required: true
+  - type: dropdown
+    id: db
+    attributes:
+      label: Database mode
+      options:
+        - Bundled Chronos engine (--db chronos)
+        - My own Postgres (--db postgres)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and how you run it
+      placeholder: macOS 15 binary / Ubuntu 24.04 Docker
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Server output around the error. Remove keys and personal data first.
+      render: text
