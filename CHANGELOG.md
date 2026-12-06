@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-06)
 
 - API fixes: `GET /agents/v1/events` pages by `(created_at, id)`, so events made in the same millisecond are neither
   skipped nor repeated; each page returns `next`, the cursor to pass as `after` (a bare time in ms still works). A

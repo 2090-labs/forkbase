@@ -5154,14 +5154,14 @@ start and uninstall. Forkbase keeps running after the installer ends and after y
 Each option is a flag (after `sh -s --`) or an environment variable. Both of these do the same:
 
 ```bash
-curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --version v0.8.1
-curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION=v0.8.1 sh
+curl -fsSL https://forkbase.tech/install.sh | sh -s -- --engine --version v0.9.0
+curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION=v0.9.0 sh
 ```
 
 | Flag | Variable | What it does |
 |---|---|---|
 | `--engine`, `--no-engine` | `FORKBASE_ENGINE=1\|0` | install the Chronos engine too, or not (asked in a terminal) |
-| `--version <tag>` | `FORKBASE_VERSION` | a release tag such as `v0.8.1` (default: the release the script came from, the latest) |
+| `--version <tag>` | `FORKBASE_VERSION` | a release tag such as `v0.9.0` (default: the release the script came from, the latest) |
 | `--dir <folder>` | `FORKBASE_INSTALL_DIR` | where the programs go (default `~/.local/bin`) |
 | `--add-path` | `FORKBASE_ADD_PATH=1` | add that folder to your shell's `PATH` (asked in a terminal) |
 | `--force` | `FORKBASE_FORCE=1` | reinstall even when the same version is there |
@@ -5256,7 +5256,7 @@ For a machine with no internet access, or to see each step. The release files ar
 | `aarch64-unknown-linux-musl` | Linux, ARM64 |
 
 ```bash
-T=x86_64-unknown-linux-musl V=v0.8.1
+T=x86_64-unknown-linux-musl V=v0.9.0
 curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/forkbase-$T.tar.gz
 curl -fLO https://github.com/2090-labs/forkbase/releases/download/$V/SHA256SUMS
 grep " forkbase-$T.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
@@ -5264,7 +5264,7 @@ tar -xzf forkbase-$T.tar.gz && install -m 755 forkbase ~/.local/bin/
 ```
 
 The engine is the same, from [Chronos-DB's releases](https://github.com/2090-labs/Chronos-DB/releases): get the
-version the Forkbase release names (its notes say which; 0.8.1 uses `v0.9.3`) and put `chronos` beside `forkbase`,
+version the Forkbase release names (its notes say which; 0.9.0 uses `v0.9.3`) and put `chronos` beside `forkbase`,
 or anywhere and set `FORKBASE_CHRONOS_BIN`.
 
 ## Build from source
@@ -5339,7 +5339,7 @@ What the machine needs: [Requirements](requirements.md). Docker Engine 20.10+ wi
 | | |
 |---|---|
 | Name | `ghcr.io/2090-labs/forkbase` |
-| Tags | the version, such as `0.8.1`, and `latest`. Pin the version in anything you keep |
+| Tags | the version, such as `0.9.0`, and `latest`. Pin the version in anything you keep |
 | Platforms | `linux/amd64`, `linux/arm64` |
 | Holds | `forkbase`, `chronos` (the engine the release was tested with), Node 22 for TypeScript and JavaScript jobs |
 | User | non-root, uid `65532` |
@@ -5349,7 +5349,7 @@ What the machine needs: [Requirements](requirements.md). Docker Engine 20.10+ wi
 | Built from | the release's signed tarballs, each checked against its `SHA256SUMS` ([`deploy/Dockerfile.release`](https://github.com/2090-labs/forkbase/blob/main/deploy/Dockerfile.release)) |
 
 ```bash
-docker pull ghcr.io/2090-labs/forkbase:0.8.1
+docker pull ghcr.io/2090-labs/forkbase:0.9.0
 ```
 
 ## Quick start: one container
@@ -5361,7 +5361,7 @@ docker run -d --name forkbase --restart unless-stopped \
   -p 127.0.0.1:8000:8000 \
   -e FORKBASE_DB=chronos \
   -v forkbase-data:/data \
-  ghcr.io/2090-labs/forkbase:0.8.1
+  ghcr.io/2090-labs/forkbase:0.9.0
 ```
 
 Then:
@@ -5386,7 +5386,7 @@ Save one of these as `compose.yml`, beside an `.env` file, and run `docker compo
 ```yaml
 services:
   forkbase:
-    image: ghcr.io/2090-labs/forkbase:0.8.1
+    image: ghcr.io/2090-labs/forkbase:0.9.0
     restart: unless-stopped
     environment:
       FORKBASE_DB: chronos
@@ -5432,7 +5432,7 @@ services:
       retries: 30
 
   forkbase:
-    image: ghcr.io/2090-labs/forkbase:0.8.1
+    image: ghcr.io/2090-labs/forkbase:0.9.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -5560,7 +5560,7 @@ jobs:
 Change the tag, then pull and recreate. The volume keeps your data; migrations run at start and never drop data.
 
 ```bash
-# compose.yml: ghcr.io/2090-labs/forkbase:0.8.1 -> the new version
+# compose.yml: ghcr.io/2090-labs/forkbase:0.9.0 -> the new version
 docker compose pull && docker compose up -d
 docker compose exec forkbase forkbase status
 ```
@@ -5608,9 +5608,9 @@ mean to delete the data.
 From a release's tarballs (a minute, both platforms):
 
 ```bash
-git clone --branch v0.8.1 https://github.com/2090-labs/forkbase && cd forkbase
+git clone --branch v0.9.0 https://github.com/2090-labs/forkbase && cd forkbase
 docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=0.8.1 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.8.1 .
+  --build-arg VERSION=0.9.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.9.0 .
 ```
 
 Or compile it: `docker build -f deploy/Dockerfile -t forkbase .` (wants 8 GB of memory). The repository's
