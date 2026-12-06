@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-06)
 
 - Realtime speaks protocol 2.0.0, which supabase-js 2.120 and later ask for by default, beside 1.0.0: apps no longer
   need `realtime: { vsn: "1.0.0" }` in `createClient`, on the main server or a project's `/p/<name>`. A socket's
