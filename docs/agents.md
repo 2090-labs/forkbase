@@ -217,8 +217,8 @@ after each call (a 402 from the model gateway stops it too); `timeout_s`; `max_t
 fails the run). These end the job without another attempt.
 
 **Its answer.** With `output.schema` (a JSON Schema: `type`, `enum`, `const`, `properties`, `required`,
-`additionalProperties`, `items`, `minimum`/`maximum`, lengths, `anyOf`), the answer is read as JSON (a ```` ```json
-```` fence is fine), checked, and asked for once more if it doesn't fit; it is the job's result. Without one, the
+`additionalProperties`, `items`, `minimum`/`maximum`, lengths, `anyOf`), the answer is read as JSON (in a `` ```json `` fence
+or not), checked, and asked for once more if it doesn't fit; it is the job's result. Without one, the
 result is the answer's text.
 
 **Chat.** With `chat:`, your app's people can talk to it in threads, each turn run as the person and held to their
