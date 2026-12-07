@@ -161,6 +161,50 @@ struct LiveTests {
         try await fb.vectors.deleteCollection(name)
     }
 
+    @Test func memoryAddSearchCorrectForgetAndARunsStagedWrites() async throws {
+        let fb = try Live.client()
+        let sfx = Live.suffix()
+        let user = "sdk_swift_\(sfx)"
+        let agent = "sdk_swift_mem_\(sfx)"
+        let table = "sdk_swift_mem_\(sfx)"
+        try await Live.sql(fb, "create table public.\(table) (id int primary key, n text)")
+        do {
+            let scope = MemoryScope(userId: user, thread: "t1")
+            let added = try await fb.memory.add("\(user) is vegetarian", scope: scope, kind: "preference", tags: ["food"], importance: 0.8)
+            #expect(added.written)
+            let id = try #require(added.memory?.id)
+            let hits = try await fb.memory.search("vegetarian", scope: MemoryScope(userId: user))
+            #expect(hits.first?.id == id)
+            #expect(hits.first?.score != nil)
+            #expect(try await fb.memory.profile(MemoryScope(userId: user)).contains { $0.id == id })
+            #expect(try await fb.memory.update(id, content: "\(user) is vegan")?.content == "\(user) is vegan")
+            try await fb.memory.forget(id, reason: "test")
+            #expect(try await fb.memory.get(id).status == "forgotten")
+            try await fb.memory.restore(id, version: 1)
+            #expect(try await fb.memory.get(id).content == "\(user) is vegetarian")
+            let ops = Set(try await fb.memory.history(id).map(\.op))
+            #expect(ops.isSuperset(of: ["added", "updated", "forgotten", "restored"]))
+            #expect(!(try await fb.memory.list(MemoryScope(userId: user)).memories.isEmpty))
+
+            // a run's add is staged: it sees it, main doesn't, until it merges
+            _ = try await fb.agents.create(agent)
+            let run = try await fb.agents.run("remember", RunOptions(agent: agent, ttlSeconds: 600))
+            #expect(try await run.memory.add("\(user) likes tea", scope: MemoryScope(userId: user)).staged)
+            #expect(try await run.memory.search("tea", scope: MemoryScope(userId: user)).contains { $0.content == "\(user) likes tea" })
+            #expect(try await fb.memory.search("tea", scope: MemoryScope(userId: user)).isEmpty)
+            #expect(try await run.propose().isMerged)
+            #expect(try await fb.memory.search("tea", scope: MemoryScope(userId: user)).contains { $0.content == "\(user) likes tea" })
+        } catch {
+            _ = try? await fb.memory.eraseUser(user)
+            _ = try? await fb.agents.disable(agent)
+            _ = try? await Live.sql(fb, "drop table if exists public.\(table)")
+            throw error
+        }
+        try await fb.memory.eraseUser(user)
+        _ = try? await fb.agents.disable(agent)
+        try await Live.sql(fb, "drop table if exists public.\(table)")
+    }
+
     @Test func evalsAndGatewayList() async throws {
         let fb = try Live.client()
         _ = try await fb.evals.suites()

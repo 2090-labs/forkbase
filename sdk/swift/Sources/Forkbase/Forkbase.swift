@@ -29,6 +29,7 @@ public final class Forkbase: Sendable {
     public var evals: Evals { Evals(client: self) }
     public var vectors: Vectors { Vectors(client: self) }
     public var gateway: Gateway { Gateway(client: self) }
+    public var memory: Memory { Memory(client: self, run: nil) }
 
     /// - Parameters:
     ///   - url: the server's URL.

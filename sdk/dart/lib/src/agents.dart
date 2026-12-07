@@ -230,6 +230,9 @@ class Run {
   RunInfo get info => _info;
 
   _Auth? get _auth => token == null ? null : _Auth.token(token!);
+
+  /// Memory as this run: its adds, changes and forgets are staged and merge with it.
+  late final Memory memory = Memory._(_c, this);
   String get _base => '/agents/v1/runs/${_enc(id)}';
 
   /// SQL in this run's world.

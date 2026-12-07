@@ -41,6 +41,109 @@ export interface RunOptions {
   policy?: string;
 }
 
+/** Whom or what a memory is about: at least one key. */
+export interface MemoryScope {
+  user_id?: string;
+  thread?: string;
+  agent?: string;
+  app?: string;
+}
+
+export interface MemoryItem {
+  id: string;
+  content: string;
+  scope: MemoryScope;
+  kind: string | null;
+  source: string | null;
+  tags: string[];
+  entities: string[];
+  importance: number;
+  /** active or forgotten */
+  status: string;
+  reason?: string;
+  created_at: number;
+  updated_at: number;
+  /** In search results. */
+  score?: number;
+  signals?: { text_rank?: number; vector_rank?: number; similarity?: number; recency?: number; importance?: number; entities_matched?: number; staged?: boolean };
+}
+
+export interface MemoryNear {
+  id: string;
+  content: string;
+  score: number;
+  similarity?: number;
+}
+
+export interface MemoryAdded {
+  written: boolean;
+  memory: MemoryItem | null;
+  version?: number;
+  near: MemoryNear[];
+  /** add, update:<id> or duplicate:<id> */
+  suggestion: string;
+  /** In a run: the change waits for the run to merge. */
+  staged?: boolean;
+}
+
+export interface MemoryVersion {
+  version: number;
+  /** added, updated, forgotten, restored, deleted */
+  op: string;
+  memory: MemoryItem | null;
+  run: string | null;
+  actor: string | null;
+  at: number;
+}
+
+export interface MemoryAddOptions {
+  scope: MemoryScope;
+  kind?: string;
+  source?: string;
+  tags?: string[];
+  entities?: string[];
+  importance?: number;
+  embedding?: number[];
+  dedup?: "add" | "skip" | "check";
+}
+
+export interface MemorySearchOptions {
+  scope: MemoryScope;
+  k?: number;
+  tags?: string[];
+  entities?: string[];
+  kind?: string;
+  since?: number;
+  until?: number;
+  minImportance?: number;
+  includeForgotten?: boolean;
+  asOf?: number;
+  embedding?: number[];
+}
+
+/** `/memory/v1`. `client.memory` acts with the client's key; `run.memory` as the run (its writes staged until it merges). */
+export class Memory {
+  add(content: string, opts: MemoryAddOptions): Promise<MemoryAdded>;
+  search(query: string | undefined, opts: MemorySearchOptions): Promise<{ memories: MemoryItem[] }>;
+  profile(scope: MemoryScope, opts?: { kind?: string; limit?: number; asOf?: number }): Promise<{ memories: MemoryItem[] }>;
+  list(scope?: MemoryScope, opts?: { kind?: string; limit?: number; before?: number; includeForgotten?: boolean; asOf?: number }): Promise<{ memories: MemoryItem[]; next: number | null }>;
+  get(id: string, opts?: { asOf?: number }): Promise<MemoryItem>;
+  update(
+    id: string,
+    fields: { content?: string; embedding?: number[]; tags?: string[]; entities?: string[]; importance?: number; kind?: string; source?: string },
+  ): Promise<{ memory: MemoryItem | null; version?: number; vector_dropped?: boolean; staged?: boolean }>;
+  forget(id: string, opts?: { reason?: string; hard?: boolean }): Promise<{ id: string; forgotten: boolean; deleted: boolean; version?: number; staged?: boolean }>;
+  restore(id: string, opts?: { version?: number }): Promise<{ memory: MemoryItem | null; version?: number }>;
+  history(id: string, opts?: { limit?: number }): Promise<{ id: string; versions: MemoryVersion[] }>;
+  extract(
+    messages: { role: string; content: string }[],
+    opts: { scope: MemoryScope; model: string; dedup?: "add" | "skip" | "check" },
+  ): Promise<{ facts: { content: string; written: boolean; suggestion: string; memory: MemoryItem | null; staged?: boolean }[] }>;
+  eraseUser(userId: string): Promise<{ user_id: string; memories: number; versions: number }>;
+  settings(): Promise<{ model: string | null; dimension: number | null }>;
+  setSettings(s: { model: string | null; dimension?: number }): Promise<{ model: string | null; dimension: number | null }>;
+}
+
 /** A run: a world of its own where an agent reads and writes; nothing reaches the data until `propose()`. */
 export class Run {
   id: string;
@@ -48,6 +151,8 @@ export class Run {
   token?: string;
   databaseUrl?: string;
   data: RunData;
+  /** Memory as this run: its adds, changes and forgets are staged and merge with it. */
+  memory: Memory;
   sql(query: string, params?: unknown[]): Promise<SqlResult>;
   changes(opts?: { limit?: number }): Promise<any>;
   propose(): Promise<ProposeOutcome>;
@@ -137,6 +242,7 @@ export class ForkbaseClient {
   agents: Agents;
   jobs: Jobs;
   chat: Chat;
+  memory: Memory;
   constructor(url: string, key: string, options?: ClientOptions);
   request(method: string, path: string, body?: unknown): Promise<any>;
   /** A supabase-js client for tables, auth, storage and realtime (needs `@supabase/supabase-js`). */

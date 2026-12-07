@@ -1,7 +1,7 @@
 # Forkbase for Swift
 
 Forkbase's own APIs from Swift (iOS 15+, macOS 12+, tvOS 15+, watchOS 8+, Linux): agents' runs (a world per run,
-propose, review), jobs, chat with declared agents (streamed), evals, vectors and the gateway. No dependencies.
+propose, review), jobs, chat with declared agents (streamed), evals, vectors, memory and the gateway. No dependencies.
 
 Tables, auth, storage and realtime speak Supabase's APIs: use [supabase-swift](https://github.com/supabase/supabase-swift)
 for them, pointed at your Forkbase URL. This package doesn't repeat them.
@@ -63,6 +63,7 @@ if outcome.isHeld { print("a person reviews it:", outcome.reasons ?? "") }
 | `fb.chat` | `createThread`, `threads`, `thread`, `deleteThread`, `send` (at once), `stream` (`AsyncThrowingStream<ChatEvent>`), `resume`, `send(_:_:onEvent:)` |
 | `fb.evals` | `suites`, `suite`, `save`, `delete`, `start`, `runs`, `run`, `stop`, `compare`, `waitFor` |
 | `fb.vectors` | `createCollection`, `collections`, `collection`, `deleteCollection`, `upsert`, `items`, `item`, `deleteItem`, `query(_:.text(...) or .embedding([...]), k:filter:)` |
+| `fb.memory`, `run.memory` | `add(_:scope:...)`, `search(_:scope:...)`, `profile`, `list`, `get`, `update`, `forget`, `restore`, `history`, `extract`, `eraseUser`, `settings`, `setSettings`; a run's writes are staged until it merges |
 | `fb.gateway` | `connections`, `connection`, `createConnection`, `updateConnection`, `deleteConnection`, `testConnection`, `actions`, `retryAction`, `dismissAction` |
 | `fb.request` | any route: `try await fb.request("GET", "/platform/v1/project")` |
 

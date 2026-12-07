@@ -1,7 +1,7 @@
 /// Forkbase for Dart and Flutter.
 ///
 /// - `Forkbase(url, key)`: agents' runs (each a world of its own; propose; review), jobs, evals, vectors and the
-///   gateway. The key is the service key (servers only), an agent's `fba_` token, or the anon key (chat).
+///   gateway and memory. The key is the service key (servers only), an agent's `fba_` token, or the anon key (chat).
 /// - `fb.chat`: threads with a declared agent, as the signed-in person (the `accessToken` you pass, from
 ///   supabase_flutter's session) or for one (`ChatCaller.userId`, with the service key).
 ///
@@ -21,6 +21,7 @@ part 'src/chat.dart';
 part 'src/evals.dart';
 part 'src/vectors.dart';
 part 'src/gateway.dart';
+part 'src/memory.dart';
 
 /// Gives the signed-in person's access token (or null when nobody is signed in).
 typedef AccessTokenProvider = FutureOr<String?> Function();
@@ -50,6 +51,7 @@ class Forkbase {
   late final Evals evals = Evals._(this);
   late final Vectors vectors = Vectors._(this);
   late final Gateway gateway = Gateway._(this);
+  late final Memory memory = Memory._(this);
 
   /// [accessToken] is asked for on each chat call made as the signed-in person, for example
   /// `() => Supabase.instance.client.auth.currentSession?.accessToken`. [httpClient] defaults to a new
