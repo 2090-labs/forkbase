@@ -1,39 +1,3 @@
-https://github.com/2090-labs/forkbase
-
-[![As seen on Open Source Alternatives]\([https://www.opensourcealternatives.to/badge-osa.svg](https://www.opensourcealternatives.to/badge-osa.svg))]\([https://www.opensourcealternatives.to](https://www.opensourcealternatives.to))
-
-add to this to the readme and open a pr
-Worked for 17s
-I accessed the 2090-labs/forkbase repository and reviewed its README.
-
-However, GitHub blocked branch creation with a 403 — Resource not accessible by integration error.
-
-The badge placement I selected is alongside the existing Product Hunt badge, maintaining the centered layout.
-<a href="https://www.opensourcealternatives.to">
-  <img alt="As seen on Open Source Alternatives" src="https://www.opensourcealternatives.to/badge-osa.svg">
-</a>
-Permission required: Enable the following GitHub integration permissions:
-- Contents: Read and write
-- Pull requests: Read and write
-- Repository access: 2090-labs/forkbase
-Manage GitHub integration permissions
-
-No files have been modified, and no PR has been created yet.
-Pasted text(20261207-055325).txtDocument
-Modify and give me.
-Worked for 15s
-Added an Open Source Alternatives badge
-Download the modified README.md⁠
-
-I've added the Open Source Alternatives badge alongside the existing Product Hunt badge, maintaining the centered layout.
-- All original content preserved.
-- Badge linked to Open Source Alternatives.
-- Ready to replace your existing README.md on GitHub.
-No other changes have been made.
-README.mdDocument
-Is this conversation helpful so far?
-      README
- Exit full view
 <p align="center">
   <a href="https://forkbase.tech"><img src=".github/assets/banner.png" alt="Forkbase: the backend for products that run themselves. Agents act on real data; every change lands on its own fork, merges by policy, and can be undone row by row." width="100%"></a>
 </p><p align="center">
