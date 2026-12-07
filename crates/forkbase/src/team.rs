@@ -202,8 +202,11 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
     if *method == Method::POST && path == "/oauth/consent" {
         return Ok(());
     }
-    // a vector search reads
+    // a vector search reads, and so does a memory search
     if *method == Method::POST && path.starts_with("/vectors/v1/collections/") && path.ends_with("/query") {
+        return Ok(());
+    }
+    if *method == Method::POST && path == "/memory/v1/search" {
         return Ok(());
     }
     // and link their own Slack account (a viewer's link decides nothing)
@@ -223,6 +226,10 @@ pub fn allowed(role: Role, method: &Method, path: &str) -> Result<(), String> {
             return Ok(());
         }
         if matches!(action_on(path, "/gateway/v1/actions/").as_deref(), Some("retry" | "dismiss")) {
+            return Ok(());
+        }
+        // operators forget a wrong memory and bring one back
+        if matches!(action_on(path, "/memory/v1/memories/").as_deref(), Some("forget" | "restore")) {
             return Ok(());
         }
         // operators run eval suites (trials: nothing merges or is sent) and stop them; admins save them
@@ -255,6 +262,8 @@ fn audited(path: &str) -> bool {
         || matches!(action_on(path, "/agents/v1/runs/").as_deref(), Some("approve" | "reject" | "undo" | "discard"))
         || path.starts_with("/gateway/v1/")
         || path.starts_with("/evals/v1/suites/")
+        || path.starts_with("/memory/v1/users/")
+        || path == "/memory/v1/settings"
 }
 
 /// What a path is about, for the audit log: the id or name after the collection.
@@ -866,6 +875,14 @@ mod tests {
         assert!(allowed(Role::Admin, &d, "/rest/v1/orders").is_ok());
         assert!(allowed(Role::Operator, &p, "/platform/v1/vault/keys/rotate").is_err());
         assert!(allowed(Role::Viewer, &g, "/platform/v1/vault/secrets").is_ok(), "the list stays open to the team");
+        // memory: viewers search, operators forget and restore, admins change and erase
+        assert!(allowed(Role::Viewer, &p, "/memory/v1/search").is_ok());
+        assert!(allowed(Role::Viewer, &p, "/memory/v1/memories/m_1/forget").is_err());
+        assert!(allowed(Role::Operator, &p, "/memory/v1/memories/m_1/forget").is_ok());
+        assert!(allowed(Role::Operator, &p, "/memory/v1/memories/m_1/restore").is_ok());
+        assert!(allowed(Role::Operator, &p, "/memory/v1/memories").is_err());
+        assert!(allowed(Role::Operator, &d, "/memory/v1/users/alice").is_err());
+        assert!(audited("/memory/v1/users/alice") && audited("/memory/v1/settings"));
     }
 
     #[test]

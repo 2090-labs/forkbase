@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Memory (`/memory/v1`): facts agents remember about people and work, in both database modes. A memory has a scope
+  (`user_id`, `thread`, `agent`, `app`), a kind, tags, entities and an importance; adding one returns the nearest
+  memories of its scope and a suggestion (`add`, `update:<id>`, `duplicate:<id>`), with `dedup: skip | check`.
+  Search fuses full-text and embedding ranks (reciprocal rank fusion) with recency, importance and entity boosts, and
+  returns every signal; an embedding model set once in `/memory/v1/settings` embeds memories and queries through a
+  model connection. Every change is a version in `memory.versions` with who made it: history, `as_of` reads, restore
+  a version, forget (soft or hard), and erase a person. A signed-in person may search, read and forget their own
+  memories. Chronos mode uses the engine's memory layer; Postgres mode a stored `tsvector` and `real[]` embeddings.
+  `forkbase_memory_ops_total` in `/metrics`. See [docs/memory.md](docs/memory.md).
+
 ## 0.9.1 (2026-12-06)
 
 - Realtime speaks protocol 2.0.0, which supabase-js 2.120 and later ask for by default, beside 1.0.0: apps no longer

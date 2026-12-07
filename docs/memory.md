@@ -1,0 +1,109 @@
+# Memory
+
+Memory holds the facts an agent learns about the people and work it deals with ("Alice is vegetarian", "the
+refund limit for this customer is 200 EUR"), finds them again in later sessions, corrects them and forgets them.
+Every change is kept as a version with who made it, so you can read a memory's history, read memory as it was at
+a time, and restore an older version.
+
+```bash
+# remember a fact about a person, within a thread
+curl -X POST $FORKBASE/memory/v1/memories -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"content": "Alice is vegetarian", "scope": {"user_id": "alice", "thread": "t1"}, "kind": "preference", "tags": ["food"]}'
+
+# the best memories for a question, among Alice's
+curl -X POST $FORKBASE/memory/v1/search -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"query": "what does she eat?", "scope": {"user_id": "alice"}, "k": 5}'
+
+# what we know about Alice, most important first: put it in the prompt at the start of a session
+curl "$FORKBASE/memory/v1/profile?user_id=alice" -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY"
+```
+
+## Scopes
+
+Every memory has a scope of up to four keys: `user_id` (the person it is about), `thread` (a conversation or
+session), `agent` and `app`. A memory needs at least one. A search, list or profile sees the memories whose scope
+holds every key it gives: `{"user_id": "alice"}` finds Alice's memories in every thread, `{"user_id": "alice",
+"thread": "t1"}` only that thread's.
+
+## Settings: the embedding model
+
+Memory finds facts by their words (full-text search) and, with an embedding model, by their meaning. Name the model
+once, a `connection/model` of an OpenAI or OpenAI-compatible connection (Settings, Connections):
+
+```bash
+curl -X PUT $FORKBASE/memory/v1/settings -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"model": "openai/text-embedding-3-small"}'
+```
+
+Then every memory's text and every search's `query` is embedded through it. You can also send your own `embedding`
+with a memory or a search. The first embedding sets the length (`dimension`); every later one must have the same.
+The length can't change while memories hold embeddings. Without a model and without embeddings, memory searches by
+words only.
+
+## Adding
+
+`POST /memory/v1/memories` with:
+
+- `content`: one fact, at most 2,000 characters.
+- `scope`: as above.
+- `kind`, `source` (optional): what sort of fact (`preference`, `fact`, `instruction`, ...) and where it came from.
+- `tags` (at most 20) and `entities` (at most 50, the people and things it names): words, kept lowercased.
+- `importance` (optional, 0 to 1, default 0.5): profiles list the most important first, and searches lean on it.
+- `embedding` (optional): your own, instead of the model's.
+- `dedup`: `add` (the default) writes it; `skip` writes it only if it isn't the same as a near memory; `check`
+  writes nothing and only says what it would do.
+
+The answer has the memory (`memory`, `version`), whether it was written (`written`), the nearest memories of the same
+scope (`near`), and a `suggestion`: `add`, `update:<id>` (a near memory says much the same: change that one instead,
+with `PATCH`) or `duplicate:<id>` (the same words).
+
+## Searching
+
+`POST /memory/v1/search` with `scope`, and `query` (words) and/or `embedding`, plus optional `k` (default 10, at most
+50), `tags` (every one), `entities`, `kind`, `since` and `until` (milliseconds, on when it was made) and
+`min_importance`. Forgotten memories are left out unless `include_forgotten` (service key only).
+
+Each memory comes back with a `score` and its `signals`: `text_rank` and `vector_rank` (its place among the word and
+meaning matches), `similarity`, `recency`, `importance` and `entities_matched`. The score fuses the two ranks
+(reciprocal rank fusion, k = 60) with small boosts for recency (half-life 30 days), importance and the entities the
+search names.
+
+## Reading, correcting, forgetting
+
+| | |
+|---|---|
+| `GET /memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=` | a scope's memories, newest first; `next` is the `before` of the next page |
+| `GET /profile?user_id=...&kind=&limit=` | a scope's active memories, most important first |
+| `GET /memories/{id}` | one memory |
+| `PATCH /memories/{id}` | change `content`, `embedding`, `tags`, `entities`, `importance`, `kind` or `source` (the scope stays) |
+| `POST /memories/{id}/forget` | `{"reason": "...", "hard": false}`: hidden from searches, lists and profiles, kept in history and restorable; `hard: true` deletes it |
+| `POST /memories/{id}/restore` | `{"version": n}` brings back that version's content and fields; with no version, only makes a forgotten memory active again. A deleted memory can't be restored (409) |
+| `GET /memories/{id}/history` | every version, newest first: `op` (`added`, `updated`, `forgotten`, `restored`, `deleted`), the memory then, who and when |
+| `DELETE /users/{user_id}` | erases everything remembered about a person: their memories and their history |
+
+`GET /memories`, `GET /memories/{id}` and `GET /profile` take `as_of` (milliseconds since 1970) to read memory as it was
+then, from its history. Search doesn't take `as_of` yet.
+
+New content without a new embedding is embedded again through the model; with no model, its old embedding is
+dropped (`vector_dropped: true`), so it is found by its words only until you send one.
+
+## Who may do what
+
+- The `service_role` key (and dashboard members) do everything. Members: viewers read and search, operators also
+  forget and restore, admins change and erase. Erasing a person and changing settings go in the audit log.
+- A signed-in person (their access token, with the anon key) may search, list, read, profile and forget **their own**
+  memories: those whose scope's `user_id` is them. Their `user_id` is filled in for them; another person's memories
+  are 403 to ask for and 404 to read. A person can't add or change memories, or read history or settings.
+- The anon key alone reaches nothing.
+
+## Where memories are kept
+
+The memories are a table, `memory.items`, in both database modes; their versions are `memory.versions` and the
+settings `memory.settings`. In Postgres mode Forkbase searches with a stored `tsvector` (GIN index) and embeddings as
+`real[]`. In Chronos mode the engine's own memory layer adds and searches (`memory_add`, `memory_search`). The
+`memory` schema isn't served by `/rest/v1` (unless you add it to `rest.schemas`).
+
+## Metrics
+
+`/metrics` has `forkbase_memory_ops_total{op, result}` for `add`, `search`, `update`, `forget`, `restore`, `erase`
+and `profile`.
