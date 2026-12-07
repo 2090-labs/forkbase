@@ -12,6 +12,13 @@
   memories. Both modes keep memories in `memory.items` with a stored `tsvector` and `real[]` embeddings; the `memory`
   schema is masked from agents' SQL in chronos mode like Forkbase's other schemas.
   `forkbase_memory_ops_total` in `/metrics`. See [docs/memory.md](docs/memory.md).
+- Memory in runs: a run's token reads memory with its own changes laid over main's and stages its writes in
+  `memory.pending`, seen by no one else; they are applied when the run merges (each once, retried every 30 s; event
+  `memory.applied`, versions carry the run's id), dropped when it is rejected, discarded or expires, and put back when
+  it is undone (a memory changed since stops the undo unless `skip_changed`). `[forkbase.memory]` in a policy holds
+  runs for shared memories, kinds, or too many writes or forgets, limits the `app` scopes they write and other agents'
+  memories they read, and runs the policy's guardrails on memory text. An agent's token reads memory and writes only
+  inside a run. Migration `0037` adds `memory.pending.applied_at`.
 
 ## 0.9.1 (2026-12-06)
 

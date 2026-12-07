@@ -620,6 +620,10 @@ impl Agents {
             &[&id, &outcome.to_string(), &now_ms()],
         )
         .await?;
+        drop(c);
+        if let Some(comp) = self.companion() {
+            comp.dropped(id).await;
+        }
         Ok(())
     }
 
