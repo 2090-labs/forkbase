@@ -27,6 +27,8 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | `/rest/v1` reads, filters, writes, embedding, errors | [references/rest.md](references/rest.md) |
 | Live table changes, broadcast | [references/realtime.md](references/realtime.md) |
 | Buckets, files, signed URLs, storage policies, S3 | [references/storage.md](references/storage.md) |
+| Vector collections: embedded items, nearest-item search | [references/vectors.md](references/vectors.md) |
+| Memory: facts agents remember, scopes, search, versions, forget, erase a person | [references/memory.md](references/memory.md) |
 | Agents, runs, propose outcomes, policy rules, approvals, webhooks, events, undo | [references/agents.md](references/agents.md) |
 | Guardrails: personal data, keys, prompt injection, tool argument limits, checks before merge, call and run limits | [references/guardrails.md](references/guardrails.md) |
 | Chat with a declared agent: threads, SSE turns, per-person rows | [references/chat.md](references/chat.md) |

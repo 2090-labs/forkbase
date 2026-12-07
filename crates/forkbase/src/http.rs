@@ -36,6 +36,7 @@ pub fn router(app: App) -> Router {
         .merge(crate::branches::router(app.clone()))
         .merge(crate::log_drains::router(app.clone()))
         .merge(crate::vectors::router(app.clone()))
+        .merge(crate::memory::router(app.clone()))
         .merge(crate::migrations::router(app.clone()))
         .merge(crate::vault::router(app.clone()))
         .merge(crate::advisors::router(app.clone()))
@@ -119,5 +120,6 @@ async fn metrics(State(app): State<App>) -> impl IntoResponse {
         gauge("forkbase_engine_up", "1 when the bundled engine answers.", (e.healthy().await as u8).to_string());
     }
     out.push_str(&app.observe.prometheus());
+    out.push_str(&crate::memory::prometheus());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out)
 }

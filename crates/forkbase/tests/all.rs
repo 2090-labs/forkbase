@@ -23,6 +23,7 @@ mod guardrails;
 mod jobs;
 mod llm;
 mod mcp;
+mod memory;
 mod migrations;
 mod ops;
 mod ops_more;

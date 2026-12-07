@@ -99,6 +99,7 @@ Migrations and types	SQL files applied in order; TypeScript types for supabase-j
 Realtime	Table changes (filtered by each viewer's own policies) and broadcast, in the supabase-js protocol	[realtime](docs/realtime.md)
 Storage	Buckets on disk or S3, policies on storage.objects, signed URLs, public buckets	[storage](docs/storage.md)
 Vectors	Collections of embedded items, searched by nearness: agents' memory and retrieval	[vectors](docs/vectors.md)
+Memory	Facts agents remember about people and work: scoped, searched by words and meaning, versioned, forgettable	[memory](docs/memory.md)
 Jobs	TypeScript and Python functions with retries, durable steps and sleeps, cron, table and event triggers	[jobs](docs/jobs.md)
 Agent runs	Worlds, merge policies as code, approvals by link, Slack and email, webhooks, undo	[agents](docs/agents.md)
 Guardrails	Personal data, keys and injection checks on model and tool calls; tool argument limits; SQL checks before merge; call, token and cost limits	[guardrails](docs/guardrails.md)

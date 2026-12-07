@@ -27,6 +27,7 @@ pub mod studio;
 pub mod team;
 pub mod ops;
 pub mod migrations;
+pub mod memory;
 pub mod vault;
 pub mod vectors;
 
@@ -255,6 +256,7 @@ async fn bring_up(
     rest.prepare().await.map_err(|e| format!("the REST API: {e}"))?;
     let graphql = fb_graphql::Graphql::new(rest.clone());
     vault::prepare(&db).await.map_err(|e| format!("the vault: {e}"))?;
+    memory::prepare(cfg.mode, &db).await.map_err(|e| format!("memory: {e}"))?;
     let realtime = fb_realtime::Realtime::new(rest.clone(), cfg.realtime.clone());
     let listening = realtime.start().await.map_err(|e| format!("realtime: {e}"))?;
     let storage = fb_storage::Storage::new(db.clone(), auth.clone(), rest.clone(), cfg.storage.clone(), &secrets.jwt_secret)
