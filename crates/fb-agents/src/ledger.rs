@@ -64,6 +64,7 @@ pub(crate) fn line(kind: &str, p: &Value) -> (String, bool, Option<String>) {
             true,
             by,
         ),
+        "memory.applied" => (format!("Memory applied: {} changes", n(p, "applied")), true, Some("forkbase".into())),
         "job.succeeded" => (format!("Job {} succeeded", s(p, "function").unwrap_or("")), true, None),
         "job.failed" => (format!("Job {} failed: {}", s(p, "function").unwrap_or(""), s(p, "error").unwrap_or("")), false, None),
         k if k.starts_with("effect.") => (format!("Side effect sent: {}", &k["effect.".len()..]), true, None),

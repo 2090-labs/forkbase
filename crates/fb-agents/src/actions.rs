@@ -352,6 +352,8 @@ pub struct Rules {
     pub tools: Option<Vec<String>>,
     /// `[forkbase.guardrails]`: checks on what its runs say, send and change (`crate::guardrails`).
     pub guardrails: crate::guardrails::Guardrails,
+    /// `[forkbase.memory]`: what its runs may remember (`/memory/v1`), and what holds them.
+    pub memory: MemoryRules,
     /// Why the policy's file doesn't parse, when it doesn't. Its rules can't be known, so nothing that needs them
     /// goes ahead: runs aren't started, models and tools aren't called, staged tool calls wait, and a run proposed
     /// is held (`Rules::usable`).
@@ -378,8 +380,79 @@ impl Default for Rules {
             require_run: false,
             tools: None,
             guardrails: Default::default(),
+            memory: Default::default(),
             broken: None,
         }
+    }
+}
+
+/// `[forkbase.memory]`. Without the table: memories about a person or a thread merge with the run, shared ones (no
+/// `user_id`: an agent's or an app's) are held for a person, and the guardrails read memory text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryRules {
+    /// More memories added or changed than this in one run: hold.
+    pub max_writes: Option<i64>,
+    /// More memories forgotten than this in one run: hold.
+    pub max_forgets: Option<i64>,
+    /// A memory with no `user_id` in its scope (an agent's or an app's, which every person's runs read): hold.
+    pub review_shared: bool,
+    /// Memories of these kinds: hold.
+    pub review_kinds: Vec<String>,
+    /// The `app` scopes its runs may write; any other is refused when written.
+    pub allow_apps: Vec<String>,
+    /// Other agents whose own memories (scope `agent`) its runs may read.
+    pub read_agents: Vec<String>,
+    /// The policy's guardrails (secrets, personal data, terms, injection) read memory text; a hit that holds or
+    /// blocks holds the run.
+    pub guardrails: bool,
+}
+
+impl Default for MemoryRules {
+    fn default() -> MemoryRules {
+        MemoryRules {
+            max_writes: None,
+            max_forgets: None,
+            review_shared: true,
+            review_kinds: vec![],
+            allow_apps: vec![],
+            read_agents: vec![],
+            guardrails: true,
+        }
+    }
+}
+
+impl MemoryRules {
+    fn parse(t: &toml::Table) -> Result<MemoryRules, String> {
+        let mut m = MemoryRules::default();
+        let words = |k: &str, v: &toml::Value| -> Result<Vec<String>, String> {
+            v.as_array()
+                .and_then(|a| a.iter().map(|x| x.as_str().map(String::from)).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| format!("forkbase.memory.{k}: a list of names"))
+        };
+        for (k, v) in t {
+            match k.as_str() {
+                "max_writes" | "max_forgets" => {
+                    let n = v.as_integer().filter(|n| *n >= 0).ok_or_else(|| format!("forkbase.memory.{k}: a number, 0 or more"))?;
+                    if k == "max_writes" {
+                        m.max_writes = Some(n);
+                    } else {
+                        m.max_forgets = Some(n);
+                    }
+                }
+                "review_shared" => m.review_shared = v.as_bool().ok_or("forkbase.memory.review_shared: true or false")?,
+                "guardrails" => m.guardrails = v.as_bool().ok_or("forkbase.memory.guardrails: true or false")?,
+                "review_kinds" => m.review_kinds = words(k, v)?,
+                "allow_apps" => m.allow_apps = words(k, v)?,
+                "read_agents" => m.read_agents = words(k, v)?,
+                other => {
+                    return Err(format!(
+                        "forkbase.memory.{other} isn't a memory rule (max_writes, max_forgets, review_shared, review_kinds, \
+                         allow_apps, read_agents, guardrails)"
+                    ))
+                }
+            }
+        }
+        Ok(m)
     }
 }
 
@@ -511,10 +584,14 @@ impl Rules {
                     let t = v.as_table().ok_or("forkbase.guardrails: a table ([forkbase.guardrails])")?;
                     rules.guardrails = crate::guardrails::Guardrails::parse(t)?;
                 }
+                "memory" => {
+                    let t = v.as_table().ok_or("forkbase.memory: a table ([forkbase.memory])")?;
+                    rules.memory = MemoryRules::parse(t)?;
+                }
                 other => {
                     return Err(format!(
                         "forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects, models, max_cost_usd, \
-                         max_tokens, agent_daily_cost_usd, over_budget, require_run, tools, guardrails)"
+                         max_tokens, agent_daily_cost_usd, over_budget, require_run, tools, guardrails, memory)"
                     ))
                 }
             }

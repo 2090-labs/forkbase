@@ -13,9 +13,12 @@
 //! - `GET, PUT /settings`: the model that embeds memory text, and the embeddings' length.
 //!
 //! The service key (or a member key) does everything. A signed-in person (their access token) may search, list, read
-//! and forget their own memories (scope `user_id` = them), never another's or shared ones. Agents' and runs' tokens,
-//! and memory written inside a run, come with A2.
+//! and forget their own memories (scope `user_id` = them), never another's or shared ones. A run's token reads main's
+//! memories with its own changes laid over them, and its writes are staged until the run merges (`runs`). An agent's
+//! token reads; it writes only inside a run. Both read another agent's memories only when the policy's
+//! `[forkbase.memory] read_agents` names it.
 
+pub mod runs;
 pub mod store;
 
 use crate::App;
@@ -68,10 +71,12 @@ pub async fn prepare(db: &fb_db::Db) -> Result<(), String> {
 
 // ---- who is asking ----
 
-/// The service key (or a member), or a signed-in person (their user id).
+/// The service key (or a member), a signed-in person (their user id), an agent's token, or a run's.
 enum Who {
     Service(String),
     Person(String),
+    Agent { name: String, rules: Box<fb_agents::actions::Rules> },
+    Run { id: String, status: String, agent: Option<String>, rules: Box<fb_agents::actions::Rules> },
 }
 
 impl Who {
@@ -79,11 +84,40 @@ impl Who {
         match self {
             Who::Service(s) => s.clone(),
             Who::Person(u) => format!("user:{u}"),
+            Who::Agent { name, .. } => format!("agent:{name}"),
+            Who::Run { id, .. } => format!("run:{id}"),
+        }
+    }
+
+    /// The agent's name and policy rules, for an agent's or a run's token.
+    fn agent(&self) -> Option<(Option<&str>, &fb_agents::actions::Rules)> {
+        match self {
+            Who::Agent { name, rules } => Some((Some(name.as_str()), rules)),
+            Who::Run { agent, rules, .. } => Some((agent.as_deref(), rules)),
+            _ => None,
         }
     }
 }
 
+fn from_agents(e: fb_agents::Fail) -> Fail {
+    Fail::new(e.status, e.code, e.message)
+}
+
 async fn who(app: &App, h: &HeaderMap) -> Res<Who> {
+    let bearer = h.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("");
+    let token = bearer.strip_prefix("Bearer ").or_else(|| bearer.strip_prefix("bearer ")).unwrap_or("").trim();
+    if token.starts_with("fba_") || token.starts_with("fbr_") {
+        let a = app.agents.as_ref().ok_or_else(|| Fail::forbidden("agents are off on this server"))?;
+        return match a.who(h).await.map_err(from_agents)? {
+            fb_agents::Who::Agent(r) => Ok(Who::Agent { rules: Box::new(a.forkbase_rules_for(r.policy.as_deref())), name: r.name }),
+            fb_agents::Who::Run(id) => {
+                let info = a.run_info(&id).await.map_err(from_agents)?;
+                let rules = a.run_rules(&id).await.map_err(from_agents)?;
+                Ok(Who::Run { id, status: info.status, agent: info.agent, rules: Box::new(rules) })
+            }
+            fb_agents::Who::Service => Ok(Who::Service("service".into())),
+        };
+    }
     let c = app.auth.caller(h).await?;
     match c.role {
         Role::Service => Ok(Who::Service(c.claims["email"].as_str().or(c.claims["sub"].as_str()).unwrap_or("service").to_string())),
@@ -99,6 +133,18 @@ async fn service(app: &App, h: &HeaderMap) -> Res<String> {
     match who(app, h).await? {
         Who::Service(s) => Ok(s),
         Who::Person(_) => Err(Fail::forbidden("this takes the service_role key: a person may search, read and forget their own memories")),
+        _ => Err(Fail::forbidden("this takes the service_role key: agents and runs search, read, add, change and forget")),
+    }
+}
+
+/// The open run a write is staged in, for a run's token; None for the service key. Anyone else is refused.
+fn writer(who: &Who) -> Res<Option<&str>> {
+    match who {
+        Who::Service(_) => Ok(None),
+        Who::Run { id, status, .. } if status == "open" => Ok(Some(id)),
+        Who::Run { id, status, .. } => Err(Fail::conflict(format!("run {id} is {status}: memory is written in an open run"))),
+        Who::Agent { .. } => Err(Fail::forbidden("an agent writes memory inside a run: use the run's token")),
+        Who::Person(_) => Err(Fail::forbidden("this takes the service_role key or a run's token")),
     }
 }
 
@@ -137,6 +183,13 @@ fn scope_of(v: &Value, who: &Who) -> Res<Map<String, Value>> {
             return Err(Fail::forbidden("a person reads only their own memories"));
         }
         out.insert("user_id".into(), json!(u));
+    }
+    if let Some((agent, rules)) = who.agent()
+        && let Some(a) = out.get("agent_id").and_then(Value::as_str)
+        && agent != Some(a)
+        && !rules.memory.read_agents.iter().any(|x| x == a)
+    {
+        return Err(Fail::forbidden(format!("scope.agent {a:?}: the policy's [forkbase.memory] read_agents doesn't name it")));
     }
     Ok(out)
 }
@@ -355,15 +408,26 @@ fn theirs(m: &Value, who: &Who) -> bool {
     match who {
         Who::Service(_) => true,
         Who::Person(u) => m["scope"]["user_id"].as_str() == Some(u),
+        Who::Agent { name, rules } => runs::readable(m, Some(name), rules),
+        Who::Run { agent, rules, .. } => runs::readable(m, agent.as_deref(), rules),
+    }
+}
+
+/// The run's own changes, for a run's token.
+async fn overlay(app: &App, who: &Who) -> Res<Option<runs::Overlay>> {
+    match who {
+        Who::Run { id, .. } => Ok(Some(runs::Overlay::of(app, id).await?)),
+        _ => Ok(None),
     }
 }
 
 async fn memory(app: &App, id: &str, who: &Who) -> Res<Value> {
-    store(app)
-        .get(id)
-        .await?
-        .filter(|m| theirs(m, who))
-        .ok_or_else(|| Fail::not_found(format!("there is no memory {id:?}")))
+    let st = store(app);
+    let m = match overlay(app, who).await? {
+        Some(o) => o.get(&st, id).await?,
+        None => st.get(id).await?,
+    };
+    m.filter(|m| theirs(m, who)).ok_or_else(|| Fail::not_found(format!("there is no memory {id:?}")))
 }
 
 // ---- metrics ----
@@ -398,16 +462,21 @@ pub fn prometheus() -> String {
 // ---- handlers ----
 
 async fn add(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
-    let actor = service(&app, &h).await?;
-    counted("add", add_inner(&app, &actor, &body(&b)?).await).map(|v| (StatusCode::CREATED, Json(v)).into_response())
+    let who = who(&app, &h).await?;
+    counted("add", add_inner(&app, &who, &body(&b)?).await).map(|v| (StatusCode::CREATED, Json(v)).into_response())
 }
 
-async fn add_inner(app: &App, actor: &str, v: &Value) -> Res<Value> {
-    let who = Who::Service(actor.into());
+async fn add_inner(app: &App, who: &Who, v: &Value) -> Res<Value> {
+    let run = writer(who)?;
+    let actor = who.actor();
     let content = content_of(&v["content"])?;
-    let scope = scope_of(v, &who)?;
+    let scope = scope_of(v, who)?;
     if scope.is_empty() {
         return Err(Fail::bad("scope: at least one of user_id, thread, agent, app"));
+    }
+    if let Some((agent, rules)) = who.agent() {
+        runs::writable(&scope, agent, rules)?;
+        runs::screen(rules, &content)?;
     }
     let s = settings_of(app).await?;
     let mut embedding = embedding_of(app, &s, &v["embedding"]).await?;
@@ -424,19 +493,23 @@ async fn add_inner(app: &App, actor: &str, v: &Value) -> Res<Value> {
         importance: importance_of(&v["importance"])?,
         embedding,
     };
-    let (dry, skip) = match v["dedup"].as_str().unwrap_or("add") {
+    let dedup = v["dedup"].as_str().unwrap_or("add");
+    let (dry, skip) = match dedup {
         "add" => (false, false),
         "skip" => (false, true),
         "check" => (true, false),
         d => return Err(Fail::bad(format!("dedup {d:?}: add (the default), skip (only if new) or check (write nothing)"))),
     };
+    if let Some(run) = run {
+        return runs::add(app, run, &actor, m, dedup).await;
+    }
     let st = store(app);
     let out = st.add(&m, dry, skip).await?;
     let mut answer = json!({ "written": out["written"], "near": out["near"], "suggestion": out["suggestion"], "memory": null });
     if out["written"] == true {
         let id = out["id"].as_str().unwrap_or_default().to_string();
         let row = st.get(&id).await?;
-        let version = record(app, &id, "added", row.as_ref(), actor, None).await?;
+        let version = record(app, &id, "added", row.as_ref(), &actor, None).await?;
         answer["memory"] = row.as_ref().map(present).unwrap_or(Value::Null);
         answer["version"] = json!(version);
     }
@@ -475,9 +548,14 @@ async fn search_inner(app: &App, who: &Who, v: &Value) -> Res<Value> {
         since_ms: v["since"].as_i64(),
         until_ms: v["until"].as_i64(),
         min_importance: importance_of(&v["min_importance"])?,
-        include_forgotten: v["include_forgotten"] == true && matches!(who, Who::Service(_)),
+        include_forgotten: v["include_forgotten"] == true && !matches!(who, Who::Person(_)),
     };
-    let hits = store(app).search(&search).await?;
+    let st = store(app);
+    let mut hits = match overlay(app, who).await? {
+        Some(o) => o.search(&st, &search).await?,
+        None => st.search(&search).await?,
+    };
+    hits.retain(|m| theirs(m, who));
     Ok(json!({ "memories": hits.iter().map(present).collect::<Vec<_>>() }))
 }
 
@@ -501,10 +579,17 @@ async fn profile(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<S
     }
     let limit = q.get("limit").and_then(|x| x.parse().ok()).unwrap_or(50i64).clamp(1, MAX_LIST);
     let kind = q.get("kind").map(String::as_str);
-    let mut ms = match at_of(&q)? {
+    let mut ms: Vec<Value> = match at_of(&q)? {
         Some(at) => all_as_of(&app, &scope, at).await?.into_iter().filter(|m| status(m) == "active").collect(),
-        None => store(&app).profile(&scope, kind, limit).await?,
+        None => {
+            let st = store(&app);
+            match overlay(&app, &who).await? {
+                Some(o) => o.lay(st.profile(&scope, kind, limit + o.len() as i64).await?, false, |m| store::holds(m, &scope)),
+                None => st.profile(&scope, kind, limit).await?,
+            }
+        }
     };
+    ms.retain(|m| theirs(m, &who));
     if let Some(k) = kind {
         ms.retain(|m| m["meta"]["kind"].as_str() == Some(k));
     }
@@ -537,8 +622,25 @@ async fn list(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<Stri
             all.truncate(limit as usize);
             all
         }
-        None => store(&app).list(&scope, kind, forgotten, before, limit).await?,
+        None => {
+            let st = store(&app);
+            match overlay(&app, &who).await? {
+                Some(o) => {
+                    let keep = |m: &Value| {
+                        store::holds(m, &scope)
+                            && kind.is_none_or(|k| m["meta"]["kind"].as_str() == Some(k))
+                            && before.is_none_or(|b| m["updated_ms"].as_i64().unwrap_or(0) < b)
+                    };
+                    let mut all = o.lay(st.list(&scope, kind, forgotten, before, limit + o.len() as i64).await?, forgotten, keep);
+                    all.sort_by(|a, b| b["updated_ms"].as_i64().cmp(&a["updated_ms"].as_i64()));
+                    all.truncate(limit as usize);
+                    all
+                }
+                None => st.list(&scope, kind, forgotten, before, limit).await?,
+            }
+        }
     };
+    let ms: Vec<Value> = ms.into_iter().filter(|m| theirs(m, &who)).collect();
     // the next page: memories changed before the last one here
     let next = (ms.len() as i64 == limit).then(|| ms.last().and_then(|m| m["updated_ms"].as_i64())).flatten();
     Ok(Json(json!({ "memories": ms.iter().map(present).collect::<Vec<_>>(), "next": next })))
@@ -548,20 +650,27 @@ async fn read(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, Quer
     let who = who(&app, &h).await?;
     let m = match at_of(&q)? {
         Some(at) => as_of(&app, &id, at).await?.filter(|m| theirs(m, &who)),
-        None => store(&app).get(&id).await?.filter(|m| theirs(m, &who)),
+        None => memory(&app, &id, &who).await.ok(),
     };
     m.map(|m| Json(present(&m))).ok_or_else(|| Fail::not_found(format!("there is no memory {id:?}")))
 }
 
 async fn patch(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, b: Bytes) -> Res<Json<Value>> {
-    let actor = service(&app, &h).await?;
+    let who = who(&app, &h).await?;
     let v = body(&b)?;
-    counted("update", patch_inner(&app, &actor, &id, &v).await).map(Json)
+    counted("update", patch_inner(&app, &who, &id, &v).await).map(Json)
 }
 
-async fn patch_inner(app: &App, actor: &str, id: &str, v: &Value) -> Res<Value> {
-    let who = Who::Service(actor.into());
-    memory(app, id, &who).await?;
+async fn patch_inner(app: &App, who: &Who, id: &str, v: &Value) -> Res<Value> {
+    let run = writer(who)?;
+    let actor = who.actor();
+    let before = memory(app, id, who).await?;
+    if let Some((agent, rules)) = who.agent() {
+        runs::writable(before["scope"].as_object().unwrap_or(&Map::new()), agent, rules)?;
+        if let Some(c) = v["content"].as_str() {
+            runs::screen(rules, c)?;
+        }
+    }
     let o = v.as_object().ok_or_else(|| Fail::bad("a JSON object of the fields to change"))?;
     let mut p = Map::new();
     for k in o.keys() {
@@ -593,10 +702,13 @@ async fn patch_inner(app: &App, actor: &str, id: &str, v: &Value) -> Res<Value> 
             p.insert(k.into(), short(&v[k], k)?.map_or(Value::Null, |s| json!(s)));
         }
     }
+    if let Some(run) = run {
+        return runs::update(app, run, &actor, before, p).await;
+    }
     let st = store(app);
     let out = st.update(id, &p).await?;
     let row = st.get(id).await?;
-    let version = record(app, id, "updated", row.as_ref(), actor, None).await?;
+    let version = record(app, id, "updated", row.as_ref(), &actor, None).await?;
     Ok(json!({ "memory": row.as_ref().map(present), "version": version, "vector_dropped": out["vector_dropped"] }))
 }
 
@@ -604,9 +716,19 @@ async fn forget(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, b:
     let who = who(&app, &h).await?;
     let v = body(&b)?;
     let r = async {
-        memory(&app, &id, &who).await?;
+        let run = match &who {
+            Who::Person(_) => None,
+            w => writer(w)?,
+        };
+        let before = memory(&app, &id, &who).await?;
         let reason = short(&v["reason"], "reason")?;
         let hard = v["hard"] == true;
+        if let Some(run) = run {
+            if let Some((agent, rules)) = who.agent() {
+                runs::writable(before["scope"].as_object().unwrap_or(&Map::new()), agent, rules)?;
+            }
+            return runs::forget(&app, run, &who.actor(), before, reason, hard).await;
+        }
         let st = store(&app);
         st.forget(&id, reason.as_deref(), hard).await?;
         let row = st.get(&id).await?;

@@ -132,6 +132,16 @@ impl Agents {
                 &[&id, &to, &outcome, &by, &now_ms()],
             )
             .await?;
+        drop(c);
+        if n == 1
+            && let Some(comp) = self.companion()
+        {
+            match to {
+                status::MERGED => comp.merged(id).await,
+                status::REJECTED | status::DISCARDED => comp.dropped(id).await,
+                _ => {}
+            }
+        }
         Ok(n == 1)
     }
 
@@ -471,6 +481,21 @@ impl Agents {
             Err(e) => {
                 self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
                 return Err(e);
+            }
+        }
+        // what it staged for agent memory, under the policy's `[forkbase.memory]`
+        if let Some(comp) = self.companion() {
+            let info = crate::RunInfo { id: id.to_string(), status: run.status.clone(), agent: None, policy: policy.clone() };
+            let info = match self.run_info(id).await {
+                Ok(i) => crate::RunInfo { status: run.status.clone(), ..i },
+                Err(_) => info,
+            };
+            match comp.check(&info, &rules).await {
+                Ok(why) => problems.extend(why),
+                Err(e) => {
+                    self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                    return Err(Fail::internal(format!("checking the run's memory: {e}")));
+                }
             }
         }
         if !problems.is_empty() {
@@ -907,6 +932,17 @@ impl Agents {
                 "the engine was attached again since this run merged (the app's tables changed): its merge can't be undone here",
             ));
         }
+        // memories it wrote that changed since stop the undo, as rows do
+        if !skip_changed && let Some(comp) = self.companion() {
+            let changed = comp.changed_since(id).await.map_err(Fail::internal)?;
+            if !changed.is_empty() {
+                return Err(Fail::conflict(
+                    "changed_since",
+                    format!("{} memor{} the run wrote changed since: undo with skip_changed to leave them", changed.len(), if changed.len() == 1 { "y" } else { "ies" }),
+                )
+                .with(json!({ "memories": changed })));
+            }
+        }
         let mut body = json!({ "branch": run.world });
         if skip_changed {
             body["skip_changed"] = true.into();
@@ -920,16 +956,20 @@ impl Agents {
         };
         // actions not sent yet never are; those already sent stay sent (the undo can't take a message back)
         let (cancelled, sent) = self.cancel_actions(id).await?;
+        let memory = match self.companion() {
+            Some(comp) => comp.undo(id, skip_changed).await.map_err(Fail::internal)?,
+            None => Value::Null,
+        };
         let mut outcome = run.outcome.clone().unwrap_or_else(|| json!({}));
         outcome["undo"] = json!({ "undone": v["undone"], "skipped": v["skipped"], "by": by,
-                                  "actions_cancelled": cancelled, "actions_sent": sent });
+                                  "actions_cancelled": cancelled, "actions_sent": sent, "memory": memory });
         if !self.set_status(id, &[status::MERGED], status::UNDONE, Some(&outcome), None).await? {
             return Err(Fail::conflict("not_merged", format!("run {id} was undone meanwhile")));
         }
         self.emit("run.undone", Some(id), json!({ "run": id, "undone": v["undone"], "skipped": v["skipped"], "by": by }))
             .await;
         Ok(json!({ "status": status::UNDONE, "undone": v["undone"], "skipped": v["skipped"],
-                   "actions_cancelled": cancelled, "actions_sent": sent }))
+                   "actions_cancelled": cancelled, "actions_sent": sent, "memory": memory }))
     }
 
     /// Cancels a run's actions that weren't sent; returns how many, and the ids of those that were (or may have been).
@@ -1034,6 +1074,12 @@ impl Agents {
                 &[&r.id, &status::EXPIRED, &"time", &now_ms(), &r.status, &r.updated_at, &r.expires_at],
             )
             .await?;
+        drop(c);
+        if n == 1
+            && let Some(comp) = self.companion()
+        {
+            comp.dropped(&r.id).await;
+        }
         Ok(n == 1)
     }
 
@@ -1081,6 +1127,9 @@ pub fn start_expiry(a: Agents) -> tokio::task::JoinHandle<()> {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             if let Err(e) = a.expire().await {
                 tracing::warn!("expiring runs: {}", e.message);
+            }
+            if let Some(comp) = a.companion() {
+                comp.sweep().await;
             }
         }
     })
