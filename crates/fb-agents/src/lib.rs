@@ -47,7 +47,7 @@ use std::sync::Arc;
 pub const PREFIX: &str = "/agents/v1";
 
 /// Forkbase's own schemas: an agent never changes them, and in chronos mode never reads their values.
-pub const SYSTEM_SCHEMAS: [&str; 9] = ["auth", "storage", "forkbase", "agents", "jobs", "mcp", "observe", "gateway", "realtime"];
+pub const SYSTEM_SCHEMAS: [&str; 10] = ["auth", "storage", "forkbase", "agents", "jobs", "mcp", "observe", "gateway", "realtime", "memory"];
 
 /// An error as the API sends it: `{"code", "message", ...}`.
 #[derive(Debug, Clone)]

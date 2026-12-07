@@ -57,16 +57,13 @@ pub fn router(app: App) -> Router {
 }
 
 pub fn store(app: &App) -> Store {
-    Store::new(app.mode, app.db.clone(), app.engine.clone())
+    Store::new(app.db.clone())
 }
 
-/// postgres mode: the table memories go in (chronos mode: the engine makes it on the first memory).
-pub async fn prepare(mode: fb_core::DbMode, db: &fb_db::Db) -> Result<(), String> {
-    // the engine refuses to keep memories in a plain SQL table: in chronos mode it makes its own
-    if mode == fb_core::DbMode::Chronos {
-        return Ok(());
-    }
-    Store::Sql(db.clone()).prepare().await
+/// The table memories go in, in both modes. It is in the `memory` schema, which agents never read (chronos mode: its
+/// columns are masked from them like Forkbase's other schemas; postgres mode: only `public` is attached to the engine).
+pub async fn prepare(db: &fb_db::Db) -> Result<(), String> {
+    Store::new(db.clone()).prepare().await
 }
 
 // ---- who is asking ----
@@ -711,7 +708,7 @@ async fn erase(State(app): State<App>, h: HeaderMap, Path(user): Path<String>) -
 async fn settings(State(app): State<App>, h: HeaderMap) -> Res<Json<Value>> {
     service(&app, &h).await?;
     let s = settings_of(&app).await?;
-    Ok(Json(json!({ "model": s.model, "dimension": s.dimension, "store": match store(&app) { Store::Sql(_) => "postgres", Store::Engine(..) => "engine" } })))
+    Ok(Json(json!({ "model": s.model, "dimension": s.dimension })))
 }
 
 async fn put_settings(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Json<Value>> {

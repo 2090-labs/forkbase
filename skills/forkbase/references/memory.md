@@ -101,9 +101,11 @@ dropped (`vector_dropped: true`), so it is found by its words only until you sen
 ## Where memories are kept
 
 The memories are a table, `memory.items`, in both database modes; their versions are `memory.versions` and the
-settings `memory.settings`. In Postgres mode Forkbase searches with a stored `tsvector` (GIN index) and embeddings as
-`real[]`. In Chronos mode the engine's own memory layer adds and searches (`memory_add`, `memory_search`). The
-`memory` schema isn't served by `/rest/v1` (unless you add it to `rest.schemas`).
+settings `memory.settings`. Forkbase searches with a stored `tsvector` (GIN index) and embeddings as `real[]`, the same
+in both modes. Agents never read these tables with SQL: in Chronos mode every column of the `memory` schema is masked
+from runs, as Forkbase's other schemas are, and a run's change to them is always held; in Postgres mode only `public`
+is attached to the engine. Agents reach memory through `/memory/v1`. The `memory` schema isn't served by `/rest/v1`
+(unless you add it to `rest.schemas`).
 
 ## Metrics
 

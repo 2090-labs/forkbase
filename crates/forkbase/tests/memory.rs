@@ -229,6 +229,31 @@ async fn flow(r: &forkbase::Running) {
     let (s, v) = t.call(M::POST, &format!("/memories/{carol_m}/restore"), None, Some(json!({}))).await;
     assert_eq!(s, 409, "{v}");
 
+    // ---- a run's SQL never reads memory: masked in chronos mode, not attached in postgres mode ----
+    let run = |m: M, path: String, tok: Option<String>, body: Value| {
+        let req = t.http.request(m, format!("{}/agents/v1{path}", t.base)).header("apikey", &t.service);
+        let req = req.bearer_auth(tok.unwrap_or_else(|| t.service.clone())).json(&body);
+        async move {
+            let res = req.send().await.unwrap();
+            let s = res.status().as_u16();
+            (s, res.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (s, rv) = run(M::POST, "/runs".into(), None, json!({ "intent": "peek at memory" })).await;
+    assert_eq!(s, 201, "{rv}");
+    let (id, tok) = (rv["id"].as_str().unwrap().to_string(), rv["token"].as_str().unwrap().to_string());
+    for q in [
+        "select content, scope from memory.items",
+        "select count(*) as n from memory.items where content like '%vegetarian%'",
+        "select memory from memory.versions",
+    ] {
+        let (_, v) = run(M::POST, format!("/runs/{id}/sql"), Some(tok.clone()), json!({ "sql": q })).await;
+        let text = v.to_string();
+        assert!(!text.contains("vegetarian") && !text.contains("window seats"), "{q}: {text}");
+        assert!(!text.contains("\"n\":1") && !text.contains("\"n\":2"), "{q}: {text}");
+    }
+    run(M::POST, format!("/runs/{id}/discard"), None, json!({})).await;
+
     // ---- erase a person: memories and history ----
     let (s, v) = t.call(M::DELETE, "/users/alice", None, None).await;
     assert_eq!(s, 200, "{v}");
