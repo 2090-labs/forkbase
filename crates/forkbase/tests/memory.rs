@@ -239,6 +239,17 @@ async fn flow(r: &forkbase::Running) {
             (s, res.json::<Value>().await.unwrap_or(Value::Null))
         }
     };
+    // a run needs a table of the app's to work on
+    let res = t
+        .http
+        .post(format!("{}/platform/v1/sql", t.base))
+        .header("apikey", &t.service)
+        .bearer_auth(&t.service)
+        .json(&json!({ "query": "create table notes (id int primary key, body text)" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await.unwrap());
     let (s, rv) = run(M::POST, "/runs".into(), None, json!({ "intent": "peek at memory" })).await;
     assert_eq!(s, 201, "{rv}");
     let (id, tok) = (rv["id"].as_str().unwrap().to_string(), rv["token"].as_str().unwrap().to_string());
