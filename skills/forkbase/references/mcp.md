@@ -56,6 +56,11 @@ accepted as an MCP token.
 | `discard_run` | `run` | throw an open run away |
 | `list_runs` | `status?`, `limit?` | this agent's runs |
 | `get_run` | `run` | one run: status, intent, policy, outcome |
+| `memory_search` | `query`, `scope`, `k?`, `run?` | the best memories of a scope (with `run`: its staged ones too) |
+| `memory_profile` | `scope`, `limit?`, `run?` | a scope's memories, most important first |
+| `memory_add` | `content`, `scope`, `run`, `kind?`, `tags?`, `importance?`, `dedup?` | remember a fact, staged in the run |
+| `memory_update` | `id`, `run`, `content?`, `importance?`, `kind?` | correct a memory, staged |
+| `memory_forget` | `id`, `run`, `reason?` | forget a memory, staged |
 
 With the `jobs` scope, also:
 

@@ -475,9 +475,19 @@ async fn runs_flow(r: &forkbase::Running) {
     assert_eq!((s, v["staged"].as_bool()), (200, Some(true)), "{v}");
     assert!(t.search(Some(&tok7), json!({ "query": "tea", "scope": dana })).await.is_empty(), "its forget hides it from the run");
     assert_eq!(t.search(None, json!({ "query": "tea", "scope": dana })).await.len(), 1, "not from main");
+    // what a reviewer sees: the run's memory changes, before and after
+    let (s, v) = t.call(M::GET, &format!("/runs/{run7}"), None, None).await;
+    assert_eq!(s, 200, "{v}");
+    let op = &v["ops"][0];
+    assert_eq!((op["op"].as_str(), op["memory"].as_str(), op["reason"].as_str()), (Some("forget"), Some(tea.as_str()), Some("stale")), "{v}");
+    assert_eq!((op["before"]["status"].as_str(), op["after"]["status"].as_str()), (Some("active"), Some("forgotten")), "{v}");
+    assert!(op["applied_at"].is_null(), "{v}");
+    assert_eq!(t.call(M::GET, &format!("/runs/{run7}"), Some(&tok7), None).await.0, 403, "a run doesn't read the review view");
     t.note(&run7, &tok7, 7).await;
     let (s, v) = t.propose(&run7, &tok7).await;
     assert_eq!((s, v["status"].as_str()), (200, Some("merged")), "{v}");
+    let (_, v) = t.call(M::GET, &format!("/runs/{run7}"), None, None).await;
+    assert!(v["ops"][0]["applied_at"].is_i64(), "applied once merged: {v}");
     assert!(t.search(None, json!({ "query": "tea", "scope": dana })).await.is_empty());
     let (s, v) = t.call(M::POST, &format!("/memories/{tea}/restore"), None, Some(json!({}))).await;
     assert_eq!(s, 200, "{v}");

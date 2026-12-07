@@ -7,6 +7,7 @@ import { useApi, useKey } from "@/lib/hooks";
 import { ago, cell, highlight, when } from "@/lib/format";
 import { Btn, Callout, Check, Cli, Copy, Empty, Kv, Sheet, StatusPill, Tabs, useConfirm, useToast } from "./ui";
 import { useProject } from "./shell";
+import { MemoryOps, useRunMemory } from "./memory";
 
 /** A colour per agent, from its name. */
 export function agentColor(name: string) {
@@ -207,8 +208,9 @@ function Words({ s, run }: { s: Summary | undefined; run: Run }) {
 }
 
 function Changes({ run }: { run: Run }) {
-  const [view, setView] = useState<"rows" | "sql" | "words">("rows");
+  const [view, setView] = useState<"rows" | "sql" | "words" | "memory">("rows");
   const live = run.status === "open" || run.status === "held";
+  const mem = useRunMemory(live ? run.id : null, live);
   const rows = useApi<{ changes: Change[] }>(live ? `/agents/v1/runs/${run.id}/changes?limit=500` : null);
   const sql = useApi<{ sql: string | string[] }>(live && view === "sql" ? `/agents/v1/runs/${run.id}/changes?view=sql` : null);
   const sum = useApi<Summary>(live ? `/agents/v1/runs/${run.id}/changes?view=summary` : null);
@@ -225,6 +227,7 @@ function Changes({ run }: { run: Run }) {
           { id: "rows", label: "Rows", n: sum.data?.total ?? rows.data?.changes.length },
           { id: "sql", label: "SQL" },
           { id: "words", label: "Summary" },
+          ...(mem.ops.length ? [{ id: "memory" as const, label: "Memory", n: mem.ops.length }] : []),
         ]}
       />
       {view === "rows" && (rows.error ? <Callout tone="bad" title="Couldn't read the changes">{rows.error.message}</Callout> : rows.data ? <RowsView changes={rows.data.changes} /> : <div className="skel" />)}
@@ -237,11 +240,37 @@ function Changes({ run }: { run: Run }) {
           <div className="skel" />
         ))}
       {view === "words" && <Words s={sum.data} run={run} />}
+      {view === "memory" &&
+        (mem.error ? (
+          <Callout tone="bad" title="Couldn't read the memory changes">{mem.error.message}</Callout>
+        ) : (
+          <>
+            <p className="muted">What merging {run.id} applies to memory, in order. Nothing has touched memory yet.</p>
+            <MemoryOps ops={mem.ops} />
+          </>
+        ))}
     </>
   );
 }
 
 type Snap = { changes: Change[]; total: number; truncated: boolean; effects?: unknown[]; mode: string; replay_of?: string | null; taken_at: number; would?: { decision: string; reasons: unknown } | null };
+
+/** A decided run's memory changes: applied with its merge (dropped when it was rejected, discarded or expired). */
+function MemoryChanged({ run }: { run: Run }) {
+  const decided = run.status !== "open" && run.status !== "held";
+  const mem = useRunMemory(decided ? run.id : null, false);
+  if (!decided || !mem.ops.length) return mem.error ? <Callout tone="bad" title="Couldn't read the memory changes">{mem.error.message}</Callout> : null;
+  return (
+    <div className="stack">
+      <div className="sec-head">
+        <span className="label">Memory it changed</span>
+        <span className="sp" />
+        <span className="muted num">{mem.ops.length} {mem.ops.length === 1 ? "change" : "changes"}{run.status === "undone" ? ", put back by the undo" : ""}</span>
+      </div>
+      <MemoryOps ops={mem.ops} />
+    </div>
+  );
+}
 
 /** A decided run's snapshot: the rows it changed, kept when it was proposed (`agents.snapshots`). */
 function SnapshotView({ run }: { run: Run }) {
@@ -618,6 +647,7 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
             </div>
           )}
           <SnapshotView run={run} />
+          <MemoryChanged run={run} />
           <Ledger run={run} />
         </>
       )}

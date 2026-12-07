@@ -287,7 +287,8 @@ name says otherwise. `GET /agents/v1/policies` (service key) lists every policy 
 
 `[forkbase.memory]` holds a run for the memories it writes (`max_writes`, `max_forgets`, `review_shared`,
 `review_kinds`) and limits what it writes and reads (`allow_apps`, `read_agents`): see
-[memory.md](memory.md#memory-in-runs).
+[memory.md](memory.md#memory-in-runs). A reviewer sees those memories in the run's **Memory** tab, and
+`GET /memory/v1/runs/{run}` lists them.
 
 In chronos mode every policy also lists Forkbase's own tables in `review_tables`, and Forkbase never approves those
 holds: agents cannot change sign-ins, files or other agents behind your back.
