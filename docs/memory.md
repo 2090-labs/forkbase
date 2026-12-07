@@ -61,7 +61,9 @@ with `PATCH`) or `duplicate:<id>` (the same words).
 
 `POST /memory/v1/search` with `scope`, and `query` (words) and/or `embedding`, plus optional `k` (default 10, at most
 50), `tags` (every one), `entities`, `kind`, `since` and `until` (milliseconds, on when it was made) and
-`min_importance`. Forgotten memories are left out unless `include_forgotten` (service key only).
+`min_importance`. Forgotten memories are left out unless `include_forgotten` (service key only). With `as_of` (ms),
+the search reads the memories as they were then, from their history, ranked by the words they share with `query`
+(history keeps no embeddings).
 
 Each memory comes back with a `score` and its `signals`: `text_rank` and `vector_rank` (its place among the word and
 meaning matches), `similarity`, `recency`, `importance` and `entities_matched`. The score fuses the two ranks
@@ -135,6 +137,32 @@ Without the table: memories about a person or a thread merge with the run, share
 read memory text. A run writes only its own agent's `agent` scope. With `guardrails = true`, a guardrail that
 **blocks** refuses the write at once (422 `guardrail_blocked`); one that **holds** (for example `injection = "hold"`,
 an instruction stored as a fact) holds the run at propose.
+
+## Memory for agents
+
+**Declared agents.** `memory:` in an agent's file gives it memory tools and recall:
+
+```yaml
+memory:
+  scopes: [user, thread]   # what it reads and writes; also agent, app:<name> (default user and thread)
+  recall: 8                # memories put after its prompt at the start of each run (0: none)
+  write: true              # memory_add, memory_update, memory_forget beside memory_search (false: search only)
+```
+
+The scope is filled in for it, never chosen by the model: in chat, `user` is the person and `thread` the thread; in a
+job, `user_id` and `thread` from its input. Its writes are staged in its run and merge with it. Recall searches the
+scope with the person's last message, then fills up with the scope's most important memories, and puts them after the
+prompt under "What you remember" (data, not instructions).
+
+**MCP.** An agent's client gets `memory_search`, `memory_profile`, `memory_add`, `memory_update` and
+`memory_forget`. Each takes `scope`; reads take `run` to see that run's staged memories, and writes need `run` (one of
+its runs): they are staged there.
+
+**Extract.** `POST /memory/v1/extract` with `messages` (`[{role, content}]`), a `scope` and `model`
+(`connection/model`) asks the model for the durable facts in the conversation and adds each one (`dedup: skip` by
+default, `source: extract`). With the service key the call is made by the server; with a run's token it goes through
+`/llm/v1`, under the run's policy and budget and metered to it, and the memories are staged in the run. The answer
+lists each fact with `written`, `suggestion` and the memory.
 
 ## Where memories are kept
 

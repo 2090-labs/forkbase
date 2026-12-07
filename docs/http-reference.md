@@ -128,20 +128,21 @@ Dashboard members too: any member reads and queries; changes take an admin.
 
 ## `/memory/v1`
 
-U: a signed-in person, on their own memories only. Dashboard members too: viewers read and search, operators also
-forget and restore, admins do the rest.
+U: a signed-in person, on their own memories only. R: a run's token (writes staged in the run); A: an agent's token
+(reads only). Dashboard members too: viewers read and search, operators also forget and restore, admins do the rest.
 
 | Method | Path | Key |
 |---|---|---|
-| POST | `/memories` | S |
-| GET | `/memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=&as_of=` | S, U |
-| GET | `/memories/{id}?as_of=` | S, U |
-| PATCH | `/memories/{id}` | S |
-| POST | `/memories/{id}/forget` | S, U |
+| POST | `/memories` | S, R |
+| POST | `/extract` | S, R |
+| GET | `/memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=&as_of=` | S, U, R, A |
+| GET | `/memories/{id}?as_of=` | S, U, R, A |
+| PATCH | `/memories/{id}` | S, R |
+| POST | `/memories/{id}/forget` | S, U, R |
 | POST | `/memories/{id}/restore` | S |
 | GET | `/memories/{id}/history` | S |
-| POST | `/search` | S, U |
-| GET | `/profile?user_id=&thread=&agent=&app=&kind=&limit=&as_of=` | S, U |
+| POST | `/search` | S, U, R, A |
+| GET | `/profile?user_id=&thread=&agent=&app=&kind=&limit=&as_of=` | S, U, R, A |
 | DELETE | `/users/{user_id}` | S (dashboard: admins) |
 | GET, PUT | `/settings` | S (dashboard: admins change) |
 

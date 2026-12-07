@@ -10,7 +10,8 @@
 //! the audit log, exactly as for the dashboard. See `member_tools`.
 //!
 //! Agent tools: `describe_schema`; runs (`start_run`, `run_sql`, `run_changes`, `propose_run`, `discard_run`, `list_runs`,
-//! `get_run`); with the `jobs` scope, functions and jobs (`list_functions`, `invoke_function`, `get_job`,
+//! `get_run`); memory (`memory_search`, `memory_profile`, `memory_add`, `memory_update`, `memory_forget`: writes
+//! staged in a run); with the `jobs` scope, functions and jobs (`list_functions`, `invoke_function`, `get_job`,
 //! `list_jobs`).
 
 use crate::App;
@@ -298,6 +299,9 @@ fn agent_tools(who: &Granted) -> Vec<Value> {
         ),
         tool("get_run", "Get a run", "A run: its status, intent, policy and outcome.", json!({ "run": run }), &["run"], true),
     ];
+    for (name, title, desc, props, required, read_only) in crate::memory::tool_defs() {
+        list.push(tool(name, title, desc, props, required, read_only));
+    }
     if who.has("jobs") {
         list.extend([
             tool("list_functions", "List functions", "Your functions: those deployed with your agent (TypeScript, JavaScript, Python). Their jobs work in your worlds, under your policy.", json!({}), &[], true),
@@ -386,6 +390,9 @@ async fn call(app: &App, who: &Granted, name: &str, args: &Value) -> Result<Valu
     }
     let agents = app.agents.as_ref().ok_or_else(|| failed("agents_off", "agents are off on this server (no chronos engine)", None))?;
     let me = agents.as_agent(&who.agent).await.map_err(from_agents)?;
+    if name.starts_with("memory_") {
+        return crate::memory::tool(app, &me, name, args).await.map_err(|e| failed(e.code, e.message, None));
+    }
     // the tool gateway's tools: `<connection>__<tool>`, or found with search_tools and called with call_tool
     if let Who::Agent(row) = &me {
         let gw = app.gateway.tools();
