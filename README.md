@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://www.producthunt.com/products/forkbase?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-forkbase-2"><img alt="Forkbase on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1345550&theme=dark"></a>
+  <a href="https://www.opensourcealternatives.to"><img alt="As seen on Open Source Alternatives" src="https://www.opensourcealternatives.to/badge-osa.svg"></a>
 </p>
 
 <p align="center">
