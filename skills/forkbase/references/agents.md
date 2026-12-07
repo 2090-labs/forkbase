@@ -165,6 +165,7 @@ limits: { max_steps: 8, max_cost_usd: 0.50, timeout_s: 300, max_tokens: 4096 }
 temperature: 0.2
 output: { schema: ./triage.schema.json }
 # chat: { owner_column: user_id }  # people may chat with it (see Chat); not with output
+# memory: { scopes: [user, thread], recall: 8 }  # memory tools and recall (see memory.md)
 ---
 You triage new insurance claims. ...
 ```
@@ -286,6 +287,11 @@ A merge that breaks any rule is **held** for a person. A rule left out doesn't l
 The default policy, `agents.default_policy` (`forkbase_default`), is made with `max_deletes = 0` unless a file of that
 name says otherwise. `GET /agents/v1/policies` (service key) lists every policy with its rules.
 
+`[forkbase.memory]` holds a run for the memories it writes (`max_writes`, `max_forgets`, `review_shared`,
+`review_kinds`) and limits what it writes and reads (`allow_apps`, `read_agents`): see
+[memory.md](memory.md#memory-in-runs). A reviewer sees those memories in the run's **Memory** tab, and
+`GET /memory/v1/runs/{run}` lists them.
+
 In chronos mode every policy also lists Forkbase's own tables in `review_tables`, and Forkbase never approves those
 holds: agents cannot change sign-ins, files or other agents behind your back.
 
@@ -387,6 +393,7 @@ means after that whole millisecond.
 | `run.rejected` | a person rejected a held run |
 | `run.discarded`, `run.expired` | a world was thrown away |
 | `run.undone` | a merged run was undone |
+| `memory.applied` | a merged run's memory changes were applied |
 | `effect.<channel>` | a side effect a merge queued, delivered after the merge landed |
 | `job.succeeded`, `job.failed` | a job ended (see [Jobs](jobs.md)) |
 

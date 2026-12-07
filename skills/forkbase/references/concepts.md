@@ -73,11 +73,15 @@ can also announce it to Slack and by email, each with a signed link to an approv
 exactly what was held, nothing that came after. Only a person decides: no agent token, run token or MCP client can
 approve, reject or undo.
 
+A run's memory changes are reviewed the same way: the **Memory** tab shows each memory it adds, changes or forgets,
+and they reach memory only when the run merges ([memory.md](memory.md#memory-in-runs)).
+
 ## Undo
 
 Any merged run can be undone: Forkbase writes back the rows as they were before the merge. If someone has changed
 one of those rows since, the undo stops and tells you, unless you ask it to skip rows changed since
-(`skip_changed`). In chronos mode undo reaches back `agents.undo_window` (seven days by default).
+(`skip_changed`). In chronos mode undo reaches back `agents.undo_window` (seven days by default). Undo puts back
+the memories the run changed too.
 
 ## Keys and tokens
 

@@ -26,12 +26,13 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Auth, Single sign-on** | SAML and OIDC identity providers and their email domains, and the addresses to give them |
 | **Storage** | buckets and files: upload, download, signed links |
 | **Realtime** | connected clients and what each listens to, open channels, the last 200 messages (where they went, never what they said), which tables send changes |
-| **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts; approve or reject |
+| **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts, and a **Memory** tab with the memories it adds, changes and forgets; approve or reject. A decided run lists the memory it changed |
 | **Agents, Runs** | every run and its outcome |
 | **Agents, Evals** | eval suites kept on the server: run one against the deployed code or a version, watch its cases, see what failed and its trials; compare two runs case by case (now failing, now passing, a different outcome, cost and time) |
 | **Agents, Tools** | upstream MCP servers and their tools: sync, review a tool's definition, approve it as read or write, give tools to agents |
 | **Agents, Chat** | talk to a declared agent with `chat:` as one of your people (by user id): threads, each turn streamed, held replies marked |
 | **Agents, Worlds** | open worlds; undo a merged run |
+| **Agents, Memory** | [memories](memory.md) by person, thread, agent, app and kind, newest first or the best matches for words; each memory's details and its history (who changed it, in which run), restore a version, forget, restore, delete for good; erase a person; export what is listed as JSON; the embedding model |
 | **Agents, Agents / Webhooks** | agents and their tokens, webhook endpoints |
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
 | **Agents, Guardrails** | each policy's guardrails as a form (personal data, keys, words, prompt injection, tool arguments, checks, limits), try them on text, and what they found in the last day; an agent's page shows its own |

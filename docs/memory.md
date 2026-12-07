@@ -81,6 +81,7 @@ search names.
 | `POST /memories/{id}/forget` | `{"reason": "...", "hard": false}`: hidden from searches, lists and profiles, kept in history and restorable; `hard: true` deletes it |
 | `POST /memories/{id}/restore` | `{"version": n}` brings back that version's content and fields; with no version, only makes a forgotten memory active again. A deleted memory can't be restored (409) |
 | `GET /memories/{id}/history` | every version, newest first: `op` (`added`, `updated`, `forgotten`, `restored`, `deleted`), the memory then, who and when |
+| `GET /runs/{run}` | a run's memory changes, in order: `op`, the memory `before` and `after`, `applied_at` once merged |
 | `DELETE /users/{user_id}` | erases everything remembered about a person: their memories and their history |
 
 `GET /memories`, `GET /memories/{id}` and `GET /profile` take `as_of` (milliseconds since 1970) to read memory as it was
@@ -163,6 +164,16 @@ its runs): they are staged there.
 default, `source: extract`). With the service key the call is made by the server; with a run's token it goes through
 `/llm/v1`, under the run's policy and budget and metered to it, and the memories are staged in the run. The answer
 lists each fact with `written`, `suggestion` and the memory.
+
+## In the dashboard
+
+**Agents, Memory** lists memories by scope (person, thread, agent, app) and kind, newest first, or the best matches for
+words within a scope, with forgotten ones on request. A memory opens with its fields and its history: each version,
+who made it and in which run, with **Restore this version**. Operators forget and restore; admins delete for good,
+erase a person (typing their id to confirm), and set the embedding model. **Export** downloads what is listed as JSON.
+
+A held run's review has a **Memory** tab beside its rows: each memory it adds, changes (old and new text) and forgets,
+waiting for the merge. A decided run lists the memory it changed, with when each change was applied.
 
 ## From the SDKs
 
