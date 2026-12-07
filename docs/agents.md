@@ -163,6 +163,7 @@ limits: { max_steps: 8, max_cost_usd: 0.50, timeout_s: 300, max_tokens: 4096 }
 temperature: 0.2
 output: { schema: ./triage.schema.json }
 # chat: { owner_column: user_id }  # people may chat with it (see Chat); not with output
+# memory: { scopes: [user, thread], recall: 8 }  # memory tools and recall (see memory.md)
 ---
 You triage new insurance claims. ...
 ```

@@ -176,7 +176,7 @@ impl Jobs {
             "tenant": { "column": setting.owner_column, "value": p.user_id },
         });
         // no connection is held meanwhile: queuing wakes the worker, which needs some of its own
-        let job = match self.enqueue_with(&f, &json!({ "messages": history }), &with, "chat").await {
+        let job = match self.enqueue_with(&f, &json!({ "messages": history, "memory": { "user_id": p.user_id, "thread": thread } }), &with, "chat").await {
             Ok(j) => j,
             Err(e) => {
                 let c = self.db().conn().await?;
