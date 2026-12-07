@@ -411,15 +411,19 @@ impl Store {
             }
         }
         if let Some(v) = s.embedding.as_deref().and_then(normalized) {
-            // the query's vector written into the statement (finite numbers we formatted): the engine doesn't resolve
-            // `embedding` in this subquery when the vector is a bind parameter
-            let sim = format!("(select sum(a * b) from unnest(embedding, cast('{}' as real[])) as u(a, b))", literal(&v));
+            // a lateral join, not a subquery per row: the engine loses `embedding` inside a correlated subquery once
+            // the statement has bind parameters
+            let lit = literal(&v);
             let sql = format!(
-                "select id, cast({sim} as double precision) as s from {TABLE} where {base} and embedding is not null \
-                 and cardinality(embedding) = {} order by s desc nulls last limit {CANDIDATES}",
+                "select m.id, cast(sum(u.a * u.b) as double precision) as s from {TABLE} m \
+                 cross join lateral unnest(m.embedding, cast(${}::text as real[])) as u(a, b) \
+                 where {base} and m.embedding is not null and cardinality(m.embedding) = {} \
+                 group by m.id order by s desc nulls last limit {CANDIDATES}",
+                n + 1,
                 v.len()
             );
-            let ps: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> = params.iter().map(|p| p.as_ref() as _).collect();
+            let mut ps: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> = params.iter().map(|p| p.as_ref() as _).collect();
+            ps.push(&lit);
             let rows = c.query(&sql, &ps).await.map_err(sql_err)?;
             for (i, r) in rows.iter().enumerate() {
                 vector_rank.insert(r.get(0), (i + 1, r.get::<_, Option<f64>>(1).unwrap_or(0.0)));
