@@ -19,6 +19,11 @@
   runs for shared memories, kinds, or too many writes or forgets, limits the `app` scopes they write and other agents'
   memories they read, and runs the policy's guardrails on memory text. An agent's token reads memory and writes only
   inside a run. Migration `0037` adds `memory.pending.applied_at`.
+- Memory for agents: declared agents take `memory:` (`scopes`, `recall`, `write`): memory tools in their scope (the
+  chat's person and thread, or the job's `user_id` and `thread`) and recalled memories after their prompt. MCP clients
+  get `memory_search`, `memory_profile`, `memory_add`, `memory_update`, `memory_forget` (writes staged in a run).
+  `POST /memory/v1/extract` turns a conversation into memories through a model (a run's call metered to it, its
+  memories staged). Search takes `as_of`.
 
 ## 0.9.1 (2026-12-06)
 

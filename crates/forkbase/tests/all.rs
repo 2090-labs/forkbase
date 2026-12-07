@@ -24,6 +24,7 @@ mod jobs;
 mod llm;
 mod mcp;
 mod memory;
+mod memory_agents;
 mod migrations;
 mod ops;
 mod ops_more;

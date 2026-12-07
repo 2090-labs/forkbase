@@ -67,7 +67,58 @@ pub struct Def {
     pub output_schema: Option<Value>,
     /// People may chat with it (`/chat/v1`): each turn runs as the person, held to their rows.
     pub chat: Option<Chat>,
+    /// What it remembers (`/memory/v1`): the scopes it reads and writes, what it recalls into its prompt.
+    pub memory: Option<Memory>,
     pub prompt: String,
+}
+
+/// A declared agent's `memory:` setting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Memory {
+    /// `user`, `thread`, `agent`, `app:<name>`: the scope of what it reads and writes (default user and thread).
+    pub scopes: Vec<String>,
+    /// Memories put in the system prompt at the start of each run (default 8; 0: none).
+    pub recall: u64,
+    /// Whether it gets `memory_add`, `memory_update` and `memory_forget` beside `memory_search` (default true).
+    pub write: bool,
+}
+
+fn memory(v: &Value) -> Result<Option<Memory>, String> {
+    let o = match v {
+        Value::Null => return Ok(None),
+        Value::Bool(true) => return Ok(Some(Memory { scopes: vec!["user".into(), "thread".into()], recall: 8, write: true })),
+        Value::Bool(false) => return Ok(None),
+        Value::Object(o) => o,
+        _ => return Err("memory: { scopes: [user, thread], recall: 8, write: true }".into()),
+    };
+    for k in o.keys() {
+        if !["scopes", "recall", "write"].contains(&k.as_str()) {
+            return Err(format!("memory.{k}: only scopes, recall and write"));
+        }
+    }
+    let scopes = match o.get("scopes") {
+        None | Some(Value::Null) => vec!["user".into(), "thread".into()],
+        Some(v) => strings(v, "memory.scopes")?,
+    };
+    for s in &scopes {
+        let ok = matches!(s.as_str(), "user" | "thread" | "agent") || s.strip_prefix("app:").is_some_and(plain);
+        if !ok {
+            return Err(format!("memory.scopes: {s} isn't a scope (user, thread, agent, app:<name>)"));
+        }
+    }
+    if scopes.is_empty() {
+        return Err("memory.scopes: at least one (user, thread, agent, app:<name>)".into());
+    }
+    let recall = match o.get("recall") {
+        None | Some(Value::Null) => 8,
+        Some(v) => v.as_u64().filter(|n| *n <= 50).ok_or("memory.recall: 0 to 50")?,
+    };
+    let write = match o.get("write") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("memory.write: true or false".into()),
+    };
+    Ok(Some(Memory { scopes, recall, write }))
 }
 
 /// A declared agent's `chat:` setting.
@@ -80,7 +131,7 @@ pub struct Chat {
     pub history: u64,
 }
 
-const TOP: &[&str] = &["name", "description", "model", "agent", "policy", "tools", "triggers", "limits", "output", "temperature", "chat"];
+const TOP: &[&str] = &["name", "description", "model", "agent", "policy", "tools", "triggers", "limits", "output", "temperature", "chat", "memory"];
 const LIMITS: &[&str] = &["max_steps", "max_cost_usd", "timeout_s", "max_tokens"];
 
 /// A name for agents, functions, tables: letters, digits and _ (a table may be `schema.table`).
@@ -171,6 +222,7 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
         temperature: None,
         output_schema: None,
         chat: None,
+        memory: memory(m.get("memory").unwrap_or(&Value::Null))?,
         prompt: body.trim().to_string(),
     };
     if def.prompt.is_empty() {
