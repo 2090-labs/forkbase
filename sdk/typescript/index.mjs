@@ -38,11 +38,104 @@ function fail(method, path, r) {
   return new ForkbaseError(r.status, d.code || d.error || "error", `${method} ${path}: ${r.status} ${d.message || d.error_description || r.data || ""}`.trim(), r.data);
 }
 
+// the body's fields with null and undefined left out
+function compact(o) {
+  const out = {};
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null) out[k] = v;
+  return out;
+}
+
+function query(o) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== false) q.set(k, String(v));
+  return q.size ? `?${q}` : "";
+}
+
+/**
+ * `/memory/v1`: facts an agent learns about people and work, found again later, corrected and forgotten, each change
+ * a version. `client.memory` acts with the client's key (service key: everything; an agent's `fba_` token: reads);
+ * `run.memory` acts as the run, whose adds, changes and forgets are staged until the run merges.
+ * A `scope` is `{ user_id?, thread?, agent?, app? }`, at least one.
+ */
+export class Memory {
+  constructor(client, token) {
+    this._c = client;
+    this._token = token;
+  }
+  _do(method, path, body) {
+    return this._c._do(method, `/memory/v1${path}`, body, typeof this._token === "function" ? this._token() : this._token);
+  }
+  /**
+   * Remembers one fact. `dedup`: `add` (default), `skip` (only if no near memory says the same) or `check` (write
+   * nothing). Answers `{ written, memory, version, near, suggestion }` (`staged: true` in a run).
+   */
+  add(content, { scope, kind, source, tags, entities, importance, embedding, dedup } = {}) {
+    return this._do("POST", "/memories", compact({ content, scope, kind, source, tags, entities, importance, embedding, dedup }));
+  }
+  /** The best memories for `query` (words) and/or `embedding` in a scope: `{ memories }`, each with `score` and `signals`. */
+  search(query, { scope, k, tags, entities, kind, since, until, minImportance, includeForgotten, asOf, embedding } = {}) {
+    return this._do(
+      "POST",
+      "/search",
+      compact({ query, scope, k, tags, entities, kind, since, until, min_importance: minImportance, include_forgotten: includeForgotten || undefined, as_of: asOf, embedding }),
+    );
+  }
+  /** A scope's active memories, most important first: `{ memories }`. */
+  profile(scope, { kind, limit, asOf } = {}) {
+    return this._do("GET", `/profile${query({ ...scope, kind, limit, as_of: asOf })}`);
+  }
+  /** A scope's memories, newest first: `{ memories, next }`; pass `next` as `before` for the next page. */
+  list(scope = {}, { kind, limit, before, includeForgotten, asOf } = {}) {
+    return this._do("GET", `/memories${query({ ...scope, kind, limit, before, include_forgotten: includeForgotten, as_of: asOf })}`);
+  }
+  /** One memory (as it was at `asOf`, milliseconds, when given). */
+  get(id, { asOf } = {}) {
+    return this._do("GET", `/memories/${enc(id)}${query({ as_of: asOf })}`);
+  }
+  /** Changes `content`, `embedding`, `tags`, `entities`, `importance`, `kind` or `source`: `{ memory, version, vector_dropped }`. */
+  update(id, fields) {
+    return this._do("PATCH", `/memories/${enc(id)}`, fields);
+  }
+  /** Hides a memory (kept in history, restorable); `hard: true` deletes it. */
+  forget(id, { reason, hard } = {}) {
+    return this._do("POST", `/memories/${enc(id)}/forget`, compact({ reason, hard }));
+  }
+  /** Brings back a version's content and fields; with no version, makes a forgotten memory active again. */
+  restore(id, { version } = {}) {
+    return this._do("POST", `/memories/${enc(id)}/restore`, compact({ version }));
+  }
+  /** Every version, newest first: `{ id, versions: [{ version, op, memory, run, actor, at }] }` (service key). */
+  history(id, { limit } = {}) {
+    return this._do("GET", `/memories/${enc(id)}/history${query({ limit })}`);
+  }
+  /** Asks `model` (`connection/model`) for the durable facts in `messages` and adds each: `{ facts }`. */
+  extract(messages, { scope, model, dedup } = {}) {
+    return this._do("POST", "/extract", compact({ messages, scope, model, dedup }));
+  }
+  /** Erases everything remembered about a person, history included (service key). */
+  eraseUser(userId) {
+    return this._do("DELETE", `/users/${enc(userId)}`);
+  }
+  /** `{ model, dimension }`: the embedding model. */
+  settings() {
+    return this._do("GET", "/settings");
+  }
+  /** Sets the embedding model (`connection/model`, or null for words only) and optionally its `dimension`. */
+  setSettings({ model, dimension }) {
+    return this._do("PUT", "/settings", { model: model ?? null, ...(dimension ? { dimension } : {}) });
+  }
+}
+
 /** A run: a world of its own where an agent reads and writes; nothing reaches the data until `propose()`. */
 export class Run {
   constructor(client, data) {
     this._client = client;
     this._set(data);
+    /** Memory as this run: its writes are staged and merge with it. */
+    this.memory = new Memory(client, () => {
+      if (!this.token) throw new Error("run.memory: this run has no token (a run from agents.run() has one)");
+      return this.token;
+    });
   }
   _set(data) {
     this.data = data;
@@ -286,6 +379,7 @@ export class ForkbaseClient {
     this.agents = new Agents(this);
     this.jobs = new Jobs(this);
     this.chat = new Chat(this);
+    this.memory = new Memory(this);
   }
   _raw(method, path, body, token) {
     return request(this.url, token || this.key, method, path, body, this._fetch, this._headers);

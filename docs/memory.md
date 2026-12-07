@@ -164,6 +164,20 @@ default, `source: extract`). With the service key the call is made by the server
 `/llm/v1`, under the run's policy and budget and metered to it, and the memories are staged in the run. The answer
 lists each fact with `written`, `suggestion` and the memory.
 
+## From the SDKs
+
+Every SDK has `memory` on the client and on a run ([SDKs](sdks.md#fbmemory-and-runmemory)):
+
+```ts
+const fb = createClient(url, serviceKey);
+await fb.memory.add("Alice is vegetarian", { scope: { user_id: "alice" }, kind: "preference" });
+const { memories } = await fb.memory.profile({ user_id: "alice" });
+
+const run = await fb.agents.run("support chat", { agent: "support" });
+await run.memory.add("Alice moved to Lyon", { scope: { user_id: "alice" } }); // staged
+await run.propose();                                                           // merged with the run
+```
+
 ## Where memories are kept
 
 The memories are a table, `memory.items`, in both database modes; their versions are `memory.versions` and the

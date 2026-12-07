@@ -146,6 +146,44 @@ void main() {
     }
   }, skip: _skip);
 
+  test('memory: add, search, correct, forget, a run\'s staged writes', () async {
+    final user = 'sdk_dart_$sfx';
+    final scope = MemoryScope(userId: user, thread: 't1');
+    final added = await fb.memory.add('$user is vegetarian', scope, kind: 'preference', tags: ['food'], importance: 0.8);
+    expect(added.written, isTrue);
+    final id = added.memory!.id;
+    try {
+      final hits = await fb.memory.search(MemoryScope(userId: user), query: 'vegetarian');
+      expect(hits.first.id, id);
+      expect(hits.first.score, isNotNull);
+      expect((await fb.memory.profile(MemoryScope(userId: user))).map((m) => m.id), contains(id));
+      final changed = await fb.memory.update(id, content: '$user is vegan');
+      expect(changed!.content, '$user is vegan');
+      await fb.memory.forget(id, reason: 'test');
+      expect((await fb.memory.get(id)).status, 'forgotten');
+      await fb.memory.restore(id, version: 1);
+      expect((await fb.memory.get(id)).content, '$user is vegetarian');
+      final versions = await fb.memory.history(id);
+      expect(versions.map((v) => v.op), containsAll(['added', 'updated', 'forgotten', 'restored']));
+      expect((await fb.memory.list(scope: MemoryScope(userId: user))).memories, isNotEmpty);
+
+      // a run's add is staged: it sees it, main doesn't, until it merges
+      await fb.agents.create('${agent}_mem');
+      final run = await fb.agents.run('remember', RunOptions(agent: '${agent}_mem', ttlSeconds: 600));
+      final staged = await run.memory.add('$user likes tea', MemoryScope(userId: user));
+      expect(staged.staged, isTrue);
+      expect((await run.memory.search(MemoryScope(userId: user), query: 'tea')).map((m) => m.content), contains('$user likes tea'));
+      expect(await fb.memory.search(MemoryScope(userId: user), query: 'tea'), isEmpty);
+      expect((await run.propose()).isMerged, isTrue);
+      expect((await fb.memory.search(MemoryScope(userId: user), query: 'tea')).map((m) => m.content), contains('$user likes tea'));
+    } finally {
+      await fb.memory.eraseUser(user);
+      try {
+        await fb.agents.disable('${agent}_mem');
+      } catch (_) {}
+    }
+  }, skip: _skip);
+
   test('evals and gateway list', () async {
     expect(await fb.evals.suites(), isA<List<EvalSuite>>());
     expect(await fb.evals.runs(limit: 5), isA<List<EvalRun>>());

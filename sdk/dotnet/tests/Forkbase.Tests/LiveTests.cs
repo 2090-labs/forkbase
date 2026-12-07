@@ -181,6 +181,54 @@ public class LiveTests
     }
 
     [LiveFact]
+    public async Task MemoryAddSearchCorrectForgetAndARunsStagedWrites()
+    {
+        using var fb = Live.Client();
+        var sfx = Live.Suffix();
+        var user = $"sdk_dotnet_{sfx}";
+        var agent = $"sdk_dotnet_mem_{sfx}";
+        var table = $"sdk_dotnet_mem_{sfx}";
+        await Live.Sql(fb, $"create table public.{table} (id int primary key, n text)");
+        try
+        {
+            var mine = new MemoryScope { UserId = user };
+            var added = await fb.Memory.AddAsync(new MemoryInput
+            {
+                Content = $"{user} is vegetarian", Scope = mine with { Thread = "t1" }, Kind = "preference", Tags = ["food"], Importance = 0.8,
+            });
+            Assert.True(added.Written);
+            var id = added.Memory!.Id;
+            var hits = await fb.Memory.SearchAsync("vegetarian", mine);
+            Assert.Equal(id, hits[0].Id);
+            Assert.NotNull(hits[0].Score);
+            Assert.Contains(await fb.Memory.ProfileAsync(mine), m => m.Id == id);
+            Assert.Equal($"{user} is vegan", (await fb.Memory.UpdateAsync(id, new MemoryPatch { Content = $"{user} is vegan" }))!.Content);
+            await fb.Memory.ForgetAsync(id, "test");
+            Assert.Equal("forgotten", (await fb.Memory.GetAsync(id)).Status);
+            await fb.Memory.RestoreAsync(id, 1);
+            Assert.Equal($"{user} is vegetarian", (await fb.Memory.GetAsync(id)).Content);
+            var ops = (await fb.Memory.HistoryAsync(id)).Select(v => v.Op).ToHashSet();
+            Assert.Superset(new HashSet<string> { "added", "updated", "forgotten", "restored" }, ops);
+            Assert.NotEmpty((await fb.Memory.ListAsync(mine)).Memories);
+
+            // a run's add is staged: it sees it, main doesn't, until it merges
+            await fb.Agents.CreateAsync(agent);
+            var run = await fb.Agents.RunAsync("remember", new RunOptions { Agent = agent, TtlSeconds = 600 });
+            Assert.True((await run.Memory.AddAsync($"{user} likes tea", mine)).Staged);
+            Assert.Contains(await run.Memory.SearchAsync("tea", mine), m => m.Content == $"{user} likes tea");
+            Assert.Empty(await fb.Memory.SearchAsync("tea", mine));
+            Assert.True((await run.ProposeAsync()).IsMerged);
+            Assert.Contains(await fb.Memory.SearchAsync("tea", mine), m => m.Content == $"{user} likes tea");
+        }
+        finally
+        {
+            try { await fb.Memory.EraseUserAsync(user); } catch (ForkbaseException) { }
+            try { await fb.Agents.DisableAsync(agent); } catch (ForkbaseException) { }
+            await Live.Sql(fb, $"drop table if exists public.{table}");
+        }
+    }
+
+    [LiveFact]
     public async Task EvalsAndGatewayList()
     {
         using var fb = Live.Client();

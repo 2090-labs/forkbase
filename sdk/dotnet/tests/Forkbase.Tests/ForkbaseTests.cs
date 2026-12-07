@@ -280,3 +280,53 @@ public class VectorsAndEvalsTests
         Assert.Equal("bad_response", e.Code);
     }
 }
+
+public class MemoryTests
+{
+    const string RunJson = """{"id":"run_1","status":"open","agent_id":"ag_1","intent":"tidy","token":"fbr_abc","database_url":"postgres://w","created_at":1,"updated_at":1,"expires_at":2}""";
+
+    [Fact]
+    public async Task AddsAndSearchesWithTheClientKeyARunWithItsToken()
+    {
+        var f = new FakeServer(r => r.RequestUri!.AbsolutePath switch
+        {
+            "/agents/v1/runs" => (201, RunJson),
+            "/memory/v1/memories" => (200, """{"written":true,"suggestion":"add","near":[],"staged":""" + (r.Headers.Authorization!.ToString() == "Bearer fbr_abc" ? "true" : "false")
+                + ""","memory":{"id":"m_1","content":"x","scope":{"user_id":"a"},"tags":["t"],"entities":[],"importance":0.5,"status":"active"}}"""),
+            "/memory/v1/search" => (200, """{"memories":[{"id":"m_1","content":"x","scope":{"user_id":"a"},"score":0.03,"signals":{"text_rank":1}}]}"""),
+            "/memory/v1/profile" => (200, """{"memories":[]}"""),
+            _ => (404, "{}"),
+        });
+        var fb = f.Client();
+        var a = await fb.Memory.AddAsync(new MemoryInput { Content = "x", Scope = new MemoryScope { UserId = "a" }, Tags = ["t"], Importance = 0.5 });
+        Assert.True(a.Written);
+        Assert.False(a.Staged);
+        Assert.Equal(["t"], a.Memory!.Tags);
+        Assert.Equal("a", a.Memory.Scope.UserId);
+        var (add, addBody) = f.Requests[0];
+        Assert.Equal("service-key", FakeServer.Header(add, "apikey"));
+        Assert.Equal("""{"content":"x","scope":{"user_id":"a"},"tags":["t"],"importance":0.5}""", addBody!.ToJsonString());
+
+        var hits = await fb.Memory.SearchAsync(new MemorySearch { Query = "x", Scope = new MemoryScope { UserId = "a" }, K = 3, MinImportance = 0.2 });
+        Assert.Equal(0.03, hits[0].Score);
+        Assert.Equal(1, (int?)hits[0].Signals!["text_rank"]);
+        Assert.Equal("""{"query":"x","scope":{"user_id":"a"},"k":3,"min_importance":0.2}""", f.Requests[1].Body!.ToJsonString());
+
+        await fb.Memory.ProfileAsync(new MemoryScope { UserId = "a", Thread = "t 1" }, limit: 5);
+        Assert.Equal("?user_id=a&thread=t%201&limit=5", f.Requests[2].Request.RequestUri!.Query);
+
+        var run = await fb.Agents.RunAsync("remember");
+        Assert.True((await run.Memory.AddAsync("x", new MemoryScope { UserId = "a" })).Staged);
+        var last = f.Requests[4].Request;
+        Assert.Equal("Bearer fbr_abc", last.Headers.Authorization!.ToString());
+        Assert.Equal("", FakeServer.Header(last, "apikey"));
+    }
+
+    [Fact]
+    public async Task ARunWithoutItsTokenCantUseMemory()
+    {
+        var f = new FakeServer(_ => (200, """{"id":"run_1","status":"open","created_at":1,"updated_at":1,"expires_at":2}"""));
+        var run = await f.Client().Agents.GetAsync("run_1");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.Memory.SearchAsync("x", new MemoryScope { UserId = "a" }));
+    }
+}

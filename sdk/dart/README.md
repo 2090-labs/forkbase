@@ -1,7 +1,7 @@
 # Forkbase for Dart and Flutter
 
 Forkbase's own APIs from Dart 3 and Flutter: agents' runs (a world per run, propose, review), jobs, chat with
-declared agents (streamed), evals, vectors and the gateway. Its one dependency is `package:http`.
+declared agents (streamed), evals, vectors, memory and the gateway. Its one dependency is `package:http`.
 
 Tables, auth, storage and realtime speak Supabase's APIs: use [supabase_flutter](https://pub.dev/packages/supabase_flutter)
 (or `supabase` in plain Dart) for them, pointed at your Forkbase URL. This package doesn't repeat them.
@@ -65,6 +65,7 @@ if (outcome.isHeld) print('a person reviews it: ${outcome.reasons}');
 | `fb.chat` | `createThread`, `threads`, `thread`, `deleteThread`, `send` (at once), `stream` (a `Stream<ChatEvent>`), `resume`, `sendStreaming` |
 | `fb.evals` | `suites`, `suite`, `save`, `delete`, `start`, `runs`, `run`, `stop`, `compare`, `waitFor` |
 | `fb.vectors` | `createCollection`, `collections`, `collection`, `deleteCollection`, `upsert`, `items`, `item`, `deleteItem`, `query(name, text: or embedding:, k:, filter:)` |
+| `fb.memory`, `run.memory` | `add(content, scope, ...)`, `search(scope, query:)`, `profile`, `list`, `get`, `update`, `forget`, `restore`, `history`, `extract`, `eraseUser`, `settings`, `setSettings`; a run's writes are staged until it merges |
 | `fb.gateway` | `connections`, `connection`, `createConnection`, `updateConnection`, `deleteConnection`, `testConnection`, `actions`, `retryAction`, `dismissAction` |
 | `fb.request` | any route: `await fb.request('GET', '/platform/v1/project')` |
 
