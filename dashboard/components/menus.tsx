@@ -43,6 +43,7 @@ export function AgentsMenu() {
         <MenuLink href="/agents/approvals/" n={project.counts.held}>Approvals</MenuLink>
         <MenuLink href="/agents/runs/">Runs</MenuLink>
         <MenuLink href="/agents/worlds/">Worlds and undo</MenuLink>
+        <MenuLink href="/agents/memory/">Memory</MenuLink>
         <MenuLink href="/agents/actions/">Actions</MenuLink>
         <MenuLink href="/agents/evals/">Evals</MenuLink>
         <MenuLink href="/agents/chat/">Chat</MenuLink>

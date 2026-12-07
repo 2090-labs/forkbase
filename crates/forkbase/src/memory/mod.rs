@@ -55,6 +55,7 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/search"), post(search))
         .route(&format!("{PREFIX}/extract"), post(extract))
         .route(&format!("{PREFIX}/profile"), get(profile))
+        .route(&format!("{PREFIX}/runs/{{run}}"), get(run_ops))
         .route(&format!("{PREFIX}/users/{{user}}"), axum::routing::delete(erase))
         .route(&format!("{PREFIX}/settings"), get(settings).put(put_settings))
         .with_state(app.clone())
@@ -834,6 +835,33 @@ async fn history(State(app): State<App>, h: HeaderMap, Path(id): Path<String>, Q
         })
         .collect();
     Ok(Json(json!({ "id": id, "versions": versions })))
+}
+
+/// A run's memory changes, in order: what reviewing it would merge (or merged), each with the memory before and after.
+async fn run_ops(State(app): State<App>, h: HeaderMap, Path(run): Path<String>) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let c = app.db.conn().await.map_err(Fail::internal)?;
+    let rows = c
+        .query(
+            "select seq, op, memory_id, payload::text, created_at, applied_at from memory.pending where run_id = $1 order by seq",
+            &[&run],
+        )
+        .await
+        .map_err(Fail::internal)?;
+    let ops: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let p = r.get::<_, Option<String>>(3).and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
+            let side = |k: &str| if p[k].is_object() { present(&p[k]) } else { Value::Null };
+            json!({
+                "seq": r.get::<_, i32>(0), "op": r.get::<_, String>(1), "memory": r.get::<_, Option<String>>(2),
+                "before": side("before"), "after": side("after"),
+                "hard": p["hard"].as_bool().unwrap_or(false), "reason": p["reason"],
+                "created_at": r.get::<_, i64>(4), "applied_at": r.get::<_, Option<i64>>(5),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "run": run, "ops": ops })))
 }
 
 async fn erase(State(app): State<App>, h: HeaderMap, Path(user): Path<String>) -> Res<Json<Value>> {

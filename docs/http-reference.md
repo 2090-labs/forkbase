@@ -141,6 +141,7 @@ U: a signed-in person, on their own memories only. R: a run's token (writes stag
 | POST | `/memories/{id}/forget` | S, U, R |
 | POST | `/memories/{id}/restore` | S |
 | GET | `/memories/{id}/history` | S |
+| GET | `/runs/{run}` | S: a run's memory changes, each with the memory before and after, and when it was applied |
 | POST | `/search` | S, U, R, A |
 | GET | `/profile?user_id=&thread=&agent=&app=&kind=&limit=&as_of=` | S, U, R, A |
 | DELETE | `/users/{user_id}` | S (dashboard: admins) |

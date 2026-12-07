@@ -27,6 +27,10 @@
 - Memory in the SDKs: `memory` on the client and on a run in TypeScript, Python, Dart, Swift and .NET (`add`,
   `search`, `profile`, `list`, `get`, `update`, `forget`, `restore`, `history`, `extract`, erase a person, settings).
   A run's memory uses its token, so its writes are staged and merge with it.
+- Memory in the dashboard: **Agents, Memory** lists, filters and searches memories by scope and kind, opens a
+  memory's history (restore a version), forgets, restores, deletes for good, erases a person, exports JSON and sets the
+  embedding model. A held run's review has a **Memory** tab with the memories it adds, changes and forgets; a decided
+  run lists the memory it changed. `GET /memory/v1/runs/{run}` (service key) lists a run's memory changes.
 
 ## 0.9.1 (2026-12-06)
 

@@ -581,6 +581,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Evals", href: "/agents/evals/", g: "Agents" },
   { label: "Chat", href: "/agents/chat/", g: "Agents" },
   { label: "Worlds and undo", href: "/agents/worlds/", g: "Agents" },
+  { label: "Memory", href: "/agents/memory/", g: "Agents" },
   { label: "Version graph", href: "/graph/", g: "Page" },
   { label: "Agents and tokens", href: "/agents/agents/", g: "Agents" },
   { label: "Declared agents", href: "/agents/declared/", g: "Agents" },

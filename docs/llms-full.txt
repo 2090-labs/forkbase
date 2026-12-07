@@ -247,11 +247,15 @@ can also announce it to Slack and by email, each with a signed link to an approv
 exactly what was held, nothing that came after. Only a person decides: no agent token, run token or MCP client can
 approve, reject or undo.
 
+A run's memory changes are reviewed the same way: the **Memory** tab shows each memory it adds, changes or forgets,
+and they reach memory only when the run merges ([memory.md](memory.md#memory-in-runs)).
+
 ## Undo
 
 Any merged run can be undone: Forkbase writes back the rows as they were before the merge. If someone has changed
 one of those rows since, the undo stops and tells you, unless you ask it to skip rows changed since
-(`skip_changed`). In chronos mode undo reaches back `agents.undo_window` (seven days by default).
+(`skip_changed`). In chronos mode undo reaches back `agents.undo_window` (seven days by default). Undo puts back
+the memories the run changed too.
 
 ## Keys and tokens
 
@@ -2019,7 +2023,9 @@ with `PATCH`) or `duplicate:<id>` (the same words).
 
 `POST /memory/v1/search` with `scope`, and `query` (words) and/or `embedding`, plus optional `k` (default 10, at most
 50), `tags` (every one), `entities`, `kind`, `since` and `until` (milliseconds, on when it was made) and
-`min_importance`. Forgotten memories are left out unless `include_forgotten` (service key only).
+`min_importance`. Forgotten memories are left out unless `include_forgotten` (service key only). With `as_of` (ms),
+the search reads the memories as they were then, from their history, ranked by the words they share with `query`
+(history keeps no embeddings).
 
 Each memory comes back with a `score` and its `signals`: `text_rank` and `vector_rank` (its place among the word and
 meaning matches), `similarity`, `recency`, `importance` and `entities_matched`. The score fuses the two ranks
@@ -2037,6 +2043,7 @@ search names.
 | `POST /memories/{id}/forget` | `{"reason": "...", "hard": false}`: hidden from searches, lists and profiles, kept in history and restorable; `hard: true` deletes it |
 | `POST /memories/{id}/restore` | `{"version": n}` brings back that version's content and fields; with no version, only makes a forgotten memory active again. A deleted memory can't be restored (409) |
 | `GET /memories/{id}/history` | every version, newest first: `op` (`added`, `updated`, `forgotten`, `restored`, `deleted`), the memory then, who and when |
+| `GET /runs/{run}` | a run's memory changes, in order: `op`, the memory `before` and `after`, `applied_at` once merged |
 | `DELETE /users/{user_id}` | erases everything remembered about a person: their memories and their history |
 
 `GET /memories`, `GET /memories/{id}` and `GET /profile` take `as_of` (milliseconds since 1970) to read memory as it was
@@ -2052,7 +2059,97 @@ dropped (`vector_dropped: true`), so it is found by its words only until you sen
 - A signed-in person (their access token, with the anon key) may search, list, read, profile and forget **their own**
   memories: those whose scope's `user_id` is them. Their `user_id` is filled in for them; another person's memories
   are 403 to ask for and 404 to read. A person can't add or change memories, or read history or settings.
+- A run's token (`fbr_`) searches, lists, reads, adds, changes and forgets; its writes are staged until the run merges
+  (below). An agent's token (`fba_`) reads main's memories; it writes only inside a run. Both see another agent's
+  memories (scope `agent`) only when their policy names that agent in `read_agents`.
 - The anon key alone reaches nothing.
+
+## Memory in runs
+
+An agent's writes inside a run don't touch the memories everyone reads. Each add, change and forget is **staged** in
+`memory.pending` (at most 100 per run), and:
+
+1. **The run sees its own changes**: its searches, lists, profiles and reads are main's memories with its adds found
+   (a staged hit has `signals.staged: true`), its changes applied and its forgets hidden. Main and other runs don't
+   see them.
+2. **Propose** reads them against the `[forkbase.memory]` rules of the run's policy and the policy's guardrails. Any
+   that wants a person holds the whole run, with the reason beside the rows' reasons.
+3. **Merged**, the changes are applied in order, each once, and each is a version in the memory's history with the
+   run's id (`run`) and `actor: run:<id>`. A failed apply is tried again every 30 seconds. Event `memory.applied`.
+4. **Rejected, discarded or expired**: the staged changes are dropped.
+5. **Undo** (`POST /agents/v1/runs/{id}/undo`) puts each memory the run changed back as it was before the run (a
+   memory it added is deleted), along with its rows. A memory someone changed since stops the undo (409
+   `changed_since`, with the memories) unless `skip_changed`, which leaves those. The undo's answer has
+   `memory: {reverted, skipped}`.
+
+Every staged change is a `memory.add`, `memory.update` or `memory.forget` entry in the run's ledger.
+
+```toml
+# policies/support.toml
+[forkbase.memory]
+max_writes = 20                 # more memories added or changed than this in one run: hold
+max_forgets = 5                 # more forgotten than this: hold
+review_shared = true            # memories with no user_id (an agent's or an app's, read by every person's runs): hold
+review_kinds = ["policy"]       # memories of these kinds: hold
+allow_apps = ["support"]        # app scopes its runs may write; any other is refused when written (403)
+read_agents = []                # other agents whose own memories its runs may read
+guardrails = true               # the policy's [forkbase.guardrails] read memory text
+```
+
+Without the table: memories about a person or a thread merge with the run, shared ones are held, and the guardrails
+read memory text. A run writes only its own agent's `agent` scope. With `guardrails = true`, a guardrail that
+**blocks** refuses the write at once (422 `guardrail_blocked`); one that **holds** (for example `injection = "hold"`,
+an instruction stored as a fact) holds the run at propose.
+
+## Memory for agents
+
+**Declared agents.** `memory:` in an agent's file gives it memory tools and recall:
+
+```yaml
+memory:
+  scopes: [user, thread]   # what it reads and writes; also agent, app:<name> (default user and thread)
+  recall: 8                # memories put after its prompt at the start of each run (0: none)
+  write: true              # memory_add, memory_update, memory_forget beside memory_search (false: search only)
+```
+
+The scope is filled in for it, never chosen by the model: in chat, `user` is the person and `thread` the thread; in a
+job, `user_id` and `thread` from its input. Its writes are staged in its run and merge with it. Recall searches the
+scope with the person's last message, then fills up with the scope's most important memories, and puts them after the
+prompt under "What you remember" (data, not instructions).
+
+**MCP.** An agent's client gets `memory_search`, `memory_profile`, `memory_add`, `memory_update` and
+`memory_forget`. Each takes `scope`; reads take `run` to see that run's staged memories, and writes need `run` (one of
+its runs): they are staged there.
+
+**Extract.** `POST /memory/v1/extract` with `messages` (`[{role, content}]`), a `scope` and `model`
+(`connection/model`) asks the model for the durable facts in the conversation and adds each one (`dedup: skip` by
+default, `source: extract`). With the service key the call is made by the server; with a run's token it goes through
+`/llm/v1`, under the run's policy and budget and metered to it, and the memories are staged in the run. The answer
+lists each fact with `written`, `suggestion` and the memory.
+
+## In the dashboard
+
+**Agents, Memory** lists memories by scope (person, thread, agent, app) and kind, newest first, or the best matches for
+words within a scope, with forgotten ones on request. A memory opens with its fields and its history: each version,
+who made it and in which run, with **Restore this version**. Operators forget and restore; admins delete for good,
+erase a person (typing their id to confirm), and set the embedding model. **Export** downloads what is listed as JSON.
+
+A held run's review has a **Memory** tab beside its rows: each memory it adds, changes (old and new text) and forgets,
+waiting for the merge. A decided run lists the memory it changed, with when each change was applied.
+
+## From the SDKs
+
+Every SDK has `memory` on the client and on a run ([SDKs](sdks.md#fbmemory-and-runmemory)):
+
+```ts
+const fb = createClient(url, serviceKey);
+await fb.memory.add("Alice is vegetarian", { scope: { user_id: "alice" }, kind: "preference" });
+const { memories } = await fb.memory.profile({ user_id: "alice" });
+
+const run = await fb.agents.run("support chat", { agent: "support" });
+await run.memory.add("Alice moved to Lyon", { scope: { user_id: "alice" } }); // staged
+await run.propose();                                                           // merged with the run
+```
 
 ## Where memories are kept
 
@@ -2237,6 +2334,7 @@ limits: { max_steps: 8, max_cost_usd: 0.50, timeout_s: 300, max_tokens: 4096 }
 temperature: 0.2
 output: { schema: ./triage.schema.json }
 # chat: { owner_column: user_id }  # people may chat with it (see Chat); not with output
+# memory: { scopes: [user, thread], recall: 8 }  # memory tools and recall (see memory.md)
 ---
 You triage new insurance claims. ...
 ```
@@ -2358,6 +2456,11 @@ A merge that breaks any rule is **held** for a person. A rule left out doesn't l
 The default policy, `agents.default_policy` (`forkbase_default`), is made with `max_deletes = 0` unless a file of that
 name says otherwise. `GET /agents/v1/policies` (service key) lists every policy with its rules.
 
+`[forkbase.memory]` holds a run for the memories it writes (`max_writes`, `max_forgets`, `review_shared`,
+`review_kinds`) and limits what it writes and reads (`allow_apps`, `read_agents`): see
+[memory.md](memory.md#memory-in-runs). A reviewer sees those memories in the run's **Memory** tab, and
+`GET /memory/v1/runs/{run}` lists them.
+
 In chronos mode every policy also lists Forkbase's own tables in `review_tables`, and Forkbase never approves those
 holds: agents cannot change sign-ins, files or other agents behind your back.
 
@@ -2459,6 +2562,7 @@ means after that whole millisecond.
 | `run.rejected` | a person rejected a held run |
 | `run.discarded`, `run.expired` | a world was thrown away |
 | `run.undone` | a merged run was undone |
+| `memory.applied` | a merged run's memory changes were applied |
 | `effect.<channel>` | a side effect a merge queued, delivered after the merge landed |
 | `job.succeeded`, `job.failed` | a job ended (see [Jobs](jobs.md)) |
 
@@ -4020,6 +4124,11 @@ accepted as an MCP token.
 | `discard_run` | `run` | throw an open run away |
 | `list_runs` | `status?`, `limit?` | this agent's runs |
 | `get_run` | `run` | one run: status, intent, policy, outcome |
+| `memory_search` | `query`, `scope`, `k?`, `run?` | the best memories of a scope (with `run`: its staged ones too) |
+| `memory_profile` | `scope`, `limit?`, `run?` | a scope's memories, most important first |
+| `memory_add` | `content`, `scope`, `run`, `kind?`, `tags?`, `importance?`, `dedup?` | remember a fact, staged in the run |
+| `memory_update` | `id`, `run`, `content?`, `importance?`, `kind?` | correct a memory, staged |
+| `memory_forget` | `id`, `run`, `reason?` | forget a memory, staged |
 
 With the `jobs` scope, also:
 
@@ -4348,6 +4457,30 @@ token; make the client with the anon key) or `{ userId }` (with the service key)
 | `threads({ agent?, ... })`, `thread(id, who)`, `deleteThread(id, who)` | |
 | `send(threadId, content, { onEvent?, token?, userId? })` | `{message, reply}` at once; with `onEvent(name, data)` the turn streams and it resolves with the reply |
 
+### `fb.memory` and `run.memory`
+
+[Memory](memory.md): `fb.memory` acts with the client's key (the service key does everything; an agent's `fba_` token
+reads), `run.memory` as the run, whose adds, changes and forgets are staged until it merges. A `scope` is `{ user_id?,
+thread?, agent?, app? }`.
+
+| Method | |
+|---|---|
+| `add(content, { scope, kind?, source?, tags?, entities?, importance?, embedding?, dedup? })` | `{ written, memory, near, suggestion, staged? }` |
+| `search(query, { scope, k?, tags?, entities?, kind?, since?, until?, minImportance?, includeForgotten?, asOf?, embedding? })` | `{ memories }`, each with `score` and `signals` |
+| `profile(scope, { kind?, limit?, asOf? })` | `{ memories }`, most important first |
+| `list(scope, { kind?, limit?, before?, includeForgotten?, asOf? })` | `{ memories, next }` |
+| `get(id, { asOf? })`, `update(id, fields)`, `forget(id, { reason?, hard? })`, `restore(id, { version? })` | |
+| `history(id)` | `{ versions }` (service key) |
+| `extract(messages, { scope, model, dedup? })` | `{ facts }` |
+| `eraseUser(userId)`, `settings()`, `setSettings({ model, dimension? })` | service key |
+
+```ts
+const run = await fb.agents.run("support chat", { agent: "support" });
+await run.memory.add("Alice is vegetarian", { scope: { user_id: "alice" }, kind: "preference" });
+await run.propose(); // the memory reaches main with the run
+const { memories } = await fb.memory.search("what does she eat?", { scope: { user_id: "alice" } });
+```
+
 ### Everything else
 
 `fb.request(method, path, body?)` calls any route. `await fb.supabase()` returns a supabase-js client for the same
@@ -4387,7 +4520,10 @@ The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, met
 `with_run`, `get`, `list_runs`, `create`, `list`, `approve`, `reject`, `undo(run_id, skip_changed=False)`;
 `fb.jobs.deploy(**fn)`, `functions`, `invoke(name, payload, delay_s=, run_at=, idempotency_key=, wait=)`, `get`,
 `list`, `cancel`, `retry`, `schedule`; `fb.chat.create_thread(agent, title=, token=, user_id=)`, `threads`,
-`thread`, `delete_thread`, `send(thread_id, content, token=, user_id=, on_event=)`; `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
+`thread`, `delete_thread`, `send(thread_id, content, token=, user_id=, on_event=)`; `fb.memory` and `run.memory`
+(`add(content, scope, kind=, tags=, ...)`, `search(query, scope, k=, ...)`, `profile(scope)`, `list`, `get`,
+`update(id, **fields)`, `forget`, `restore`, `history`, `extract(messages, scope, model)`, `erase_user`, `settings`,
+`set_settings`); `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
 `ForkbaseError` (`status`, `code`, `body`).
 
 Inside a job: `from forkbase import step, sleep, sql, context`.
@@ -4416,7 +4552,8 @@ final (:result, :outcome, :run) = await server.agents.withRun('close stale carts
 `propose`, `discard`, `refresh`), `fb.jobs` (functions, `invoke`, jobs, `replay`, schedules, triggers), `fb.chat`
 (`createThread`, `threads`, `thread`, `deleteThread`, `send`, `stream`, `resume`), `fb.evals` (suites, `start`,
 `runs`, `run`, `stop`, `compare`, `waitFor`), `fb.vectors` (collections, `upsert`, `items`, `item`, `deleteItem`,
-`query`), `fb.gateway` (connections, actions), `fb.request`. A chat call takes `caller: ChatCaller.token(jwt)` or
+`query`), `fb.gateway` (connections, actions), `fb.memory` and `run.memory` (`add`, `search`, `profile`, `list`, `get`,
+`update`, `forget`, `restore`, `history`, `extract`, `eraseUser`, settings; a `MemoryScope`), `fb.request`. A chat call takes `caller: ChatCaller.token(jwt)` or
 `ChatCaller.userId(id)` (service key) instead of the session. Errors throw `ForkbaseException` (`status`, `code`,
 `message`, `body`). See [sdk/dart/README.md](../sdk/dart/README.md).
 
@@ -4440,7 +4577,8 @@ let (_, outcome) = try await server.agents.withRun("close stale carts") { run in
 
 The same surface as Dart, in Swift's names: `fb.agents`, `Run`, `fb.jobs`, `fb.chat` (`stream` is an
 `AsyncThrowingStream<ChatEvent, Error>`; `as: .token(jwt)` or `.userId(id)`), `fb.evals`, `fb.vectors` (`query(name,
-.text("...") or .embedding([...]), k:, filter:)`), `fb.gateway`, `fb.request`. Open shapes are `JSONValue`. Errors
+.text("...") or .embedding([...]), k:, filter:)`), `fb.gateway`, `fb.memory` and `run.memory` (`add(_:scope:)`,
+`search(_:scope:)`, `profile`, `list`, `get`, `update`, `forget`, `restore`, `history`, `extract`, `eraseUser`), `fb.request`. Open shapes are `JSONValue`. Errors
 throw `ForkbaseError` (`status`, `code`, `message`, `body`). Add it with SwiftPM:
 `.package(url: "https://github.com/2090-labs/forkbase", from: "0.8.1")`, product `Forkbase`. See
 [sdk/swift/README.md](../sdk/swift/README.md).
@@ -4465,7 +4603,9 @@ var (_, outcome) = await server.Agents.WithRunAsync("close stale carts", run =>
 ```
 
 `fb.Agents`, `Run`, `fb.Jobs`, `fb.Chat` (`StreamAsync` is an `IAsyncEnumerable<ChatEvent>`; `ChatCaller.Token(jwt)` or
-`ChatCaller.User(id)`), `fb.Evals`, `fb.Vectors`, `fb.Gateway`, `fb.RequestAsync`; every method is `...Async` and
+`ChatCaller.User(id)`), `fb.Evals`, `fb.Vectors`, `fb.Gateway`, `fb.Memory` and `run.Memory` (`AddAsync`, `SearchAsync`,
+`ProfileAsync`, `ListAsync`, `GetAsync`, `UpdateAsync`, `ForgetAsync`, `RestoreAsync`, `HistoryAsync`, `ExtractAsync`,
+`EraseUserAsync`; a `MemoryScope`), `fb.RequestAsync`; every method is `...Async` and
 takes a `CancellationToken`. Open shapes are `JsonNode`. Errors throw `ForkbaseException` (`Status`, `Code`,
 `Message`, `Body`). Targets net8.0. See [sdk/dotnet/README.md](../sdk/dotnet/README.md).
 
@@ -4474,6 +4614,8 @@ takes a `CancellationToken`. Open shapes are `JsonNode`. Errors throw `ForkbaseE
 - **Keys.** Calls send the key (or a run's `fbr_` token for that run's calls) as `Authorization: Bearer`, and as
   `apikey` unless it is one of Forkbase's own `fb...` tokens. Chat sends the anon or service key as `apikey` and the
   person's token (or the service key) as the bearer.
+- **Memory in a run.** `run.memory` calls `/memory/v1` with the run's `fbr_` token, so its writes are staged in the
+  run; a run read back without its token (`agents.get`) can't use it and says so instead of writing to main.
 - **Proposing.** `propose` answers `merged`, `held` (with the policy's reasons) or `conflict` (409, `code`
   `conflict` or `stale_reads`) without throwing; anything else, such as 403 for an `act_as` run whose person may not
   make the change, throws.
@@ -4529,12 +4671,13 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Auth, Single sign-on** | SAML and OIDC identity providers and their email domains, and the addresses to give them |
 | **Storage** | buckets and files: upload, download, signed links |
 | **Realtime** | connected clients and what each listens to, open channels, the last 200 messages (where they went, never what they said), which tables send changes |
-| **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts; approve or reject |
+| **Agents, Approvals** | the inbox of held runs, the oldest open beside the list: the rows it changes (before and after, the changed columns only), the reasons, SQL and counts, and a **Memory** tab with the memories it adds, changes and forgets; approve or reject. A decided run lists the memory it changed |
 | **Agents, Runs** | every run and its outcome |
 | **Agents, Evals** | eval suites kept on the server: run one against the deployed code or a version, watch its cases, see what failed and its trials; compare two runs case by case (now failing, now passing, a different outcome, cost and time) |
 | **Agents, Tools** | upstream MCP servers and their tools: sync, review a tool's definition, approve it as read or write, give tools to agents |
 | **Agents, Chat** | talk to a declared agent with `chat:` as one of your people (by user id): threads, each turn streamed, held replies marked |
 | **Agents, Worlds** | open worlds; undo a merged run |
+| **Agents, Memory** | [memories](memory.md) by person, thread, agent, app and kind, newest first or the best matches for words; each memory's details and its history (who changed it, in which run), restore a version, forget, restore, delete for good; erase a person; export what is listed as JSON; the embedding model |
 | **Agents, Agents / Webhooks** | agents and their tokens, webhook endpoints |
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
 | **Agents, Guardrails** | each policy's guardrails as a form (personal data, keys, words, prompt injection, tool arguments, checks, limits), try them on text, and what they found in the last day; an agent's page shows its own |
@@ -5995,20 +6138,22 @@ Dashboard members too: any member reads and queries; changes take an admin.
 
 ## `/memory/v1`
 
-U: a signed-in person, on their own memories only. Dashboard members too: viewers read and search, operators also
-forget and restore, admins do the rest.
+U: a signed-in person, on their own memories only. R: a run's token (writes staged in the run); A: an agent's token
+(reads only). Dashboard members too: viewers read and search, operators also forget and restore, admins do the rest.
 
 | Method | Path | Key |
 |---|---|---|
-| POST | `/memories` | S |
-| GET | `/memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=&as_of=` | S, U |
-| GET | `/memories/{id}?as_of=` | S, U |
-| PATCH | `/memories/{id}` | S |
-| POST | `/memories/{id}/forget` | S, U |
+| POST | `/memories` | S, R |
+| POST | `/extract` | S, R |
+| GET | `/memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=&as_of=` | S, U, R, A |
+| GET | `/memories/{id}?as_of=` | S, U, R, A |
+| PATCH | `/memories/{id}` | S, R |
+| POST | `/memories/{id}/forget` | S, U, R |
 | POST | `/memories/{id}/restore` | S |
 | GET | `/memories/{id}/history` | S |
-| POST | `/search` | S, U |
-| GET | `/profile?user_id=&thread=&agent=&app=&kind=&limit=&as_of=` | S, U |
+| GET | `/runs/{run}` | S: a run's memory changes, each with the memory before and after, and when it was applied |
+| POST | `/search` | S, U, R, A |
+| GET | `/profile?user_id=&thread=&agent=&app=&kind=&limit=&as_of=` | S, U, R, A |
 | DELETE | `/users/{user_id}` | S (dashboard: admins) |
 | GET, PUT | `/settings` | S (dashboard: admins change) |
 
