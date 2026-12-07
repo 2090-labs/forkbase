@@ -7,20 +7,17 @@
 //!  "created_ms": 1764000000000, "updated_ms": 1764000000000}
 //! ```
 //!
-//! - postgres mode: `Store::Sql`, the table `memory.items` made by `prepare`, a stored `tsvector` with a GIN index
-//!   for words, and embeddings (normalized, so a dot product is the cosine) as `real[]`.
-//! - chronos mode: `Store::Engine`, the engine's memory operations (`memory_add`, `memory_search`, ...) on the same
-//!   table name. The engine's full-text search in SQL answers as Postgres does but slowly at scale; its memory layer
-//!   is fast (spike S1).
+//! The table is `memory.items` in both database modes, made by `prepare`: a stored `tsvector` with a GIN index for
+//! words, and embeddings (normalized, so a dot product is the cosine) as `real[]`. In chronos mode it is a plain table
+//! too, not the engine's memory layer: the engine can't mask its memory tables, and a run's engine agent may read any
+//! world, so only a plain table masked like Forkbase's other schemas keeps memories from agents' SQL. Searches filter
+//! by scope first; at 50k rows the engine answers a scoped search in about 10 ms.
 //!
-//! Reads by id, lists, profiles and erasing are plain SQL in both modes (`memory.items` is a table either way).
 //! Ranking is the engine's: reciprocal rank fusion of the word and meaning ranks, plus small boosts for recency,
 //! importance and entities named in the search, with every signal returned.
 
 use fb_auth::{Fail, Res};
-use fb_core::DbMode;
 use fb_db::Db;
-use fb_engine::Engine;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -42,10 +39,7 @@ pub const COLUMNS: &str =
     "id, content, scope::text, meta::text, tags::text, entities::text, importance, created_ms, updated_ms";
 
 #[derive(Clone)]
-pub enum Store {
-    Sql(Db),
-    Engine(Engine, Db),
-}
+pub struct Store(Db);
 
 /// A memory to add.
 #[derive(Debug, Clone, Default)]
@@ -89,17 +83,9 @@ fn db_err(e: impl std::fmt::Display) -> Fail {
     Fail::internal(e)
 }
 
-/// The table isn't there yet (chronos mode, before the first memory): reads answer nothing.
+/// The table isn't there (yet): reads answer nothing.
 fn missing(e: &fb_db::tokio_postgres::Error) -> bool {
     e.code().map(|c| c.code()) == Some("42P01")
-}
-
-fn engine_err(e: fb_engine::EngineError) -> Fail {
-    match e.status {
-        404 => Fail::not_found(e.message),
-        400 | 409 | 422 => Fail::bad(e.message),
-        _ => Fail::new(axum::http::StatusCode::BAD_GATEWAY, "engine", e.message),
-    }
 }
 
 /// `["a", "b"]` as the engine keeps a set: `{"a": true, "b": true}`, lowercased.
@@ -162,23 +148,17 @@ pub fn score(text_rank: Option<usize>, vector_rank: Option<usize>, age_ms: i64, 
 }
 
 impl Store {
-    pub fn new(mode: DbMode, db: Db, engine: Option<Engine>) -> Store {
-        match (mode, engine) {
-            (DbMode::Chronos, Some(e)) => Store::Engine(e, db),
-            _ => Store::Sql(db),
-        }
+    pub fn new(db: Db) -> Store {
+        Store(db)
     }
 
     fn db(&self) -> &Db {
-        match self {
-            Store::Sql(db) | Store::Engine(_, db) => db,
-        }
+        &self.0
     }
 
-    /// postgres mode: makes `memory.items` and its indexes if they aren't there.
+    /// Makes `memory.items` and its indexes if they aren't there.
     pub async fn prepare(&self) -> Result<(), String> {
-        let Store::Sql(db) = self else { return Ok(()) };
-        let c = db.conn().await.map_err(|e| e.to_string())?;
+        let c = self.db().conn().await.map_err(|e| e.to_string())?;
         c.batch_execute(
             "create table if not exists memory.items (
                 id text primary key, content text not null, scope jsonb not null default '{}', meta jsonb not null default '{}',
@@ -241,182 +221,136 @@ impl Store {
 
     /// Adds a memory (unless `dry_run`, or `skip` and it isn't new): `{id, written, near, suggestion}`.
     pub async fn add(&self, m: &NewMem, dry_run: bool, skip: bool) -> Res<Value> {
-        match self {
-            Store::Engine(e, _) => {
-                let mut a = json!({
-                    "table": TABLE, "content": m.content, "scope": m.scope, "tags": m.tags, "entities": m.entities,
-                    "dry_run": dry_run, "on_conflict": if skip { "skip" } else { "add" },
-                });
-                if let Some(k) = &m.kind {
-                    a["kind"] = json!(k);
-                }
-                if let Some(s) = &m.source {
-                    a["source"] = json!(s);
-                }
-                if let Some(i) = m.importance {
-                    a["importance"] = json!(i);
-                }
-                if let Some(v) = &m.embedding {
-                    a["vector"] = json!(v);
-                }
-                e.op("memory_add", a, None).await.map_err(engine_err)
-            }
-            Store::Sql(db) => {
-                let probe = Search {
-                    query: Some(m.content.clone()),
-                    embedding: m.embedding.clone(),
-                    scope: m.scope.clone(),
-                    k: 3,
-                    ..Default::default()
-                };
-                let near: Vec<Value> = self
-                    .search(&probe)
-                    .await?
-                    .into_iter()
-                    .filter(|n| n["scope"] == Value::Object(m.scope.clone()))
-                    .map(|n| json!({ "id": n["id"], "content": n["content"], "score": n["score"], "similarity": n["signals"]["similarity"] }))
-                    .collect();
-                let suggestion = suggestion(&m.content, &near);
-                if dry_run || (skip && suggestion != "add") {
-                    return Ok(json!({ "id": null, "written": false, "near": near, "suggestion": suggestion }));
-                }
-                let id = fb_core::id("m");
-                let now = now_ms();
-                let mut meta = json!({ "status": "active" });
-                if let Some(k) = &m.kind {
-                    meta["kind"] = json!(k);
-                }
-                if let Some(s) = &m.source {
-                    meta["source"] = json!(s);
-                }
-                let emb = m.embedding.as_deref().and_then(normalized).map(|v| literal(&v));
-                let c = db.conn().await.map_err(db_err)?;
-                c.execute(
-                    &format!(
-                        "insert into {TABLE} (id, content, scope, meta, tags, entities, importance, created_ms, updated_ms, embedding) \
-                         values ($1, $2, cast($3::text as jsonb), cast($4::text as jsonb), cast($5::text as jsonb), cast($6::text as jsonb), $7, $8, $8, cast($9::text as real[]))"
-                    ),
-                    &[
-                        &id,
-                        &m.content,
-                        &Value::Object(m.scope.clone()).to_string(),
-                        &meta.to_string(),
-                        &set_of(&m.tags).to_string(),
-                        &set_of(&m.entities).to_string(),
-                        &m.importance.unwrap_or(0.5),
-                        &now,
-                        &emb,
-                    ],
-                )
-                .await
-                .map_err(sql_err)?;
-                Ok(json!({ "id": id, "written": true, "near": near, "suggestion": suggestion }))
-            }
+        let probe = Search {
+            query: Some(m.content.clone()),
+            embedding: m.embedding.clone(),
+            scope: m.scope.clone(),
+            k: 3,
+            ..Default::default()
+        };
+        let near: Vec<Value> = self
+            .search(&probe)
+            .await?
+            .into_iter()
+            .filter(|n| n["scope"] == Value::Object(m.scope.clone()))
+            .map(|n| json!({ "id": n["id"], "content": n["content"], "score": n["score"], "similarity": n["signals"]["similarity"] }))
+            .collect();
+        let suggestion = suggestion(&m.content, &near);
+        if dry_run || (skip && suggestion != "add") {
+            return Ok(json!({ "id": null, "written": false, "near": near, "suggestion": suggestion }));
         }
+        let id = fb_core::id("m");
+        let now = now_ms();
+        let mut meta = json!({ "status": "active" });
+        if let Some(k) = &m.kind {
+            meta["kind"] = json!(k);
+        }
+        if let Some(s) = &m.source {
+            meta["source"] = json!(s);
+        }
+        let emb = m.embedding.as_deref().and_then(normalized).map(|v| literal(&v));
+        let c = self.db().conn().await.map_err(db_err)?;
+        c.execute(
+            &format!(
+                "insert into {TABLE} (id, content, scope, meta, tags, entities, importance, created_ms, updated_ms, embedding) \
+                 values ($1, $2, cast($3::text as jsonb), cast($4::text as jsonb), cast($5::text as jsonb), cast($6::text as jsonb), $7, $8, $8, cast($9::text as real[]))"
+            ),
+            &[
+                &id,
+                &m.content,
+                &Value::Object(m.scope.clone()).to_string(),
+                &meta.to_string(),
+                &set_of(&m.tags).to_string(),
+                &set_of(&m.entities).to_string(),
+                &m.importance.unwrap_or(0.5),
+                &now,
+                &emb,
+            ],
+        )
+        .await
+        .map_err(sql_err)?;
+        Ok(json!({ "id": id, "written": true, "near": near, "suggestion": suggestion }))
     }
 
     /// Changes a memory: any of `content`, `embedding` (or null to drop it), `tags`, `entities`, `importance`,
     /// `kind`, `source`, and `restore: true` (back to active). New content without a new embedding drops the old one.
     pub async fn update(&self, id: &str, p: &Map<String, Value>) -> Res<Value> {
-        match self {
-            Store::Engine(e, _) => {
-                let mut a = json!({ "table": TABLE, "id": id });
-                for (k, v) in p {
-                    let key = if k == "embedding" { "vector" } else { k.as_str() };
-                    a[key] = v.clone();
-                }
-                e.op("memory_update", a, None).await.map_err(engine_err)
+        let now = self.get(id).await?.ok_or_else(|| Fail::not_found(format!("there is no memory {id:?}")))?;
+        let mut sets: Vec<String> = vec![];
+        let mut params: Vec<Box<dyn fb_db::tokio_postgres::types::ToSql + Sync + Send>> = vec![Box::new(id.to_string())];
+        let mut push = |sets: &mut Vec<String>, col: &str, cast: &str, v: Box<dyn fb_db::tokio_postgres::types::ToSql + Sync + Send>| {
+            params.push(v);
+            sets.push(format!("{col} = cast(${}::text as {cast})", params.len()));
+        };
+        let mut dropped = false;
+        if let Some(c) = p.get("content").and_then(Value::as_str) {
+            push(&mut sets, "content", "text", Box::new(c.to_string()));
+        }
+        match p.get("embedding") {
+            Some(Value::Array(_)) => {
+                let v: Vec<f32> = p["embedding"].as_array().unwrap().iter().filter_map(Value::as_f64).map(|x| x as f32).collect();
+                let lit = normalized(&v).map(|v| literal(&v));
+                push(&mut sets, "embedding", "real[]", Box::new(lit));
             }
-            Store::Sql(db) => {
-                let now = self.get(id).await?.ok_or_else(|| Fail::not_found(format!("there is no memory {id:?}")))?;
-                let mut sets: Vec<String> = vec![];
-                let mut params: Vec<Box<dyn fb_db::tokio_postgres::types::ToSql + Sync + Send>> = vec![Box::new(id.to_string())];
-                let mut push = |sets: &mut Vec<String>, col: &str, cast: &str, v: Box<dyn fb_db::tokio_postgres::types::ToSql + Sync + Send>| {
-                    params.push(v);
-                    sets.push(format!("{col} = cast(${}::text as {cast})", params.len()));
-                };
-                let mut dropped = false;
-                if let Some(c) = p.get("content").and_then(Value::as_str) {
-                    push(&mut sets, "content", "text", Box::new(c.to_string()));
-                }
-                match p.get("embedding") {
-                    Some(Value::Array(_)) => {
-                        let v: Vec<f32> = p["embedding"].as_array().unwrap().iter().filter_map(Value::as_f64).map(|x| x as f32).collect();
-                        let lit = normalized(&v).map(|v| literal(&v));
-                        push(&mut sets, "embedding", "real[]", Box::new(lit));
-                    }
-                    Some(Value::Null) => sets.push("embedding = null".into()),
-                    _ if p.contains_key("content") => {
-                        dropped = true;
-                        sets.push("embedding = null".into());
-                    }
-                    _ => {}
-                }
-                if let Some(t) = p.get("tags").and_then(Value::as_array) {
-                    let t: Vec<String> = t.iter().filter_map(|x| x.as_str().map(String::from)).collect();
-                    push(&mut sets, "tags", "jsonb", Box::new(set_of(&t).to_string()));
-                }
-                if let Some(t) = p.get("entities").and_then(Value::as_array) {
-                    let t: Vec<String> = t.iter().filter_map(|x| x.as_str().map(String::from)).collect();
-                    push(&mut sets, "entities", "jsonb", Box::new(set_of(&t).to_string()));
-                }
-                if let Some(i) = p.get("importance").and_then(Value::as_f64) {
-                    push(&mut sets, "importance", "double precision", Box::new(i.to_string()));
-                }
-                let mut meta = now["meta"].clone();
-                for k in ["kind", "source"] {
-                    if let Some(v) = p.get(k) {
-                        meta[k] = v.clone();
-                    }
-                }
-                if p.get("restore") == Some(&Value::Bool(true)) {
-                    meta["status"] = json!("active");
-                    if let Some(m) = meta.as_object_mut() {
-                        m.remove("reason");
-                    }
-                }
-                push(&mut sets, "meta", "jsonb", Box::new(meta.to_string()));
-                push(&mut sets, "updated_ms", "bigint", Box::new(now_ms().to_string()));
-                let sql = format!("update {TABLE} set {} where id = $1", sets.join(", "));
-                let refs: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> = params.iter().map(|p| p.as_ref() as _).collect();
-                let c = db.conn().await.map_err(db_err)?;
-                c.execute(&sql, &refs).await.map_err(sql_err)?;
-                Ok(json!({ "id": id, "updated": true, "vector_dropped": dropped }))
+            Some(Value::Null) => sets.push("embedding = null".into()),
+            _ if p.contains_key("content") => {
+                dropped = true;
+                sets.push("embedding = null".into());
+            }
+            _ => {}
+        }
+        if let Some(t) = p.get("tags").and_then(Value::as_array) {
+            let t: Vec<String> = t.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            push(&mut sets, "tags", "jsonb", Box::new(set_of(&t).to_string()));
+        }
+        if let Some(t) = p.get("entities").and_then(Value::as_array) {
+            let t: Vec<String> = t.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            push(&mut sets, "entities", "jsonb", Box::new(set_of(&t).to_string()));
+        }
+        if let Some(i) = p.get("importance").and_then(Value::as_f64) {
+            push(&mut sets, "importance", "double precision", Box::new(i.to_string()));
+        }
+        let mut meta = now["meta"].clone();
+        for k in ["kind", "source"] {
+            if let Some(v) = p.get(k) {
+                meta[k] = v.clone();
             }
         }
+        if p.get("restore") == Some(&Value::Bool(true)) {
+            meta["status"] = json!("active");
+            if let Some(m) = meta.as_object_mut() {
+                m.remove("reason");
+            }
+        }
+        push(&mut sets, "meta", "jsonb", Box::new(meta.to_string()));
+        push(&mut sets, "updated_ms", "bigint", Box::new(now_ms().to_string()));
+        let sql = format!("update {TABLE} set {} where id = $1", sets.join(", "));
+        let refs: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> = params.iter().map(|p| p.as_ref() as _).collect();
+        let c = self.db().conn().await.map_err(db_err)?;
+        c.execute(&sql, &refs).await.map_err(sql_err)?;
+        Ok(json!({ "id": id, "updated": true, "vector_dropped": dropped }))
     }
 
     /// Forgets a memory: hidden from searches and profiles, kept in history, restorable; `hard` deletes the row.
     pub async fn forget(&self, id: &str, reason: Option<&str>, hard: bool) -> Res<Value> {
-        match self {
-            Store::Engine(e, _) => {
-                let mut a = json!({ "table": TABLE, "id": id, "hard": hard });
-                if let Some(r) = reason {
-                    a["reason"] = json!(r);
-                }
-                e.op("memory_forget", a, None).await.map_err(engine_err)
-            }
-            Store::Sql(db) => {
-                let now = self.get(id).await?.ok_or_else(|| Fail::not_found(format!("there is no memory {id:?}")))?;
-                let c = db.conn().await.map_err(db_err)?;
-                if hard {
-                    c.execute(&format!("delete from {TABLE} where id = $1"), &[&id]).await.map_err(sql_err)?;
-                    return Ok(json!({ "id": id, "forgotten": true, "deleted": true }));
-                }
-                let mut meta = now["meta"].clone();
-                meta["status"] = json!("forgotten");
-                if let Some(r) = reason {
-                    meta["reason"] = json!(r);
-                }
-                c.execute(
-                    &format!("update {TABLE} set meta = cast($2::text as jsonb), updated_ms = $3 where id = $1"),
-                    &[&id, &meta.to_string(), &now_ms()],
-                )
-                .await
-                .map_err(sql_err)?;
-                Ok(json!({ "id": id, "forgotten": true, "deleted": false }))
-            }
+        let now = self.get(id).await?.ok_or_else(|| Fail::not_found(format!("there is no memory {id:?}")))?;
+        let c = self.db().conn().await.map_err(db_err)?;
+        if hard {
+            c.execute(&format!("delete from {TABLE} where id = $1"), &[&id]).await.map_err(sql_err)?;
+            return Ok(json!({ "id": id, "forgotten": true, "deleted": true }));
         }
+        let mut meta = now["meta"].clone();
+        meta["status"] = json!("forgotten");
+        if let Some(r) = reason {
+            meta["reason"] = json!(r);
+        }
+        c.execute(
+            &format!("update {TABLE} set meta = cast($2::text as jsonb), updated_ms = $3 where id = $1"),
+            &[&id, &meta.to_string(), &now_ms()],
+        )
+        .await
+        .map_err(sql_err)?;
+        Ok(json!({ "id": id, "forgotten": true, "deleted": false }))
     }
 
     /// Deletes every memory whose scope's `user_id` is `user`: how many.
@@ -431,39 +365,6 @@ impl Store {
 
     /// The best `k` memories for a search, best first, each with `score` and `signals`.
     pub async fn search(&self, s: &Search) -> Res<Vec<Value>> {
-        if let Store::Engine(e, _) = self {
-            let mut a = json!({ "table": TABLE, "scope": s.scope, "k": s.k, "include_forgotten": s.include_forgotten });
-            if let Some(q) = &s.query {
-                a["query"] = json!(q);
-            }
-            if let Some(v) = &s.embedding {
-                a["vector"] = json!(v);
-            }
-            if !s.tags.is_empty() {
-                a["tags"] = json!(s.tags);
-            }
-            if !s.entities.is_empty() {
-                a["entities"] = json!(s.entities);
-            }
-            if let Some(k) = &s.kind {
-                a["kind"] = json!(k);
-            }
-            if let Some(x) = s.since_ms {
-                a["since_ms"] = json!(x);
-            }
-            if let Some(x) = s.until_ms {
-                a["until_ms"] = json!(x);
-            }
-            if let Some(x) = s.min_importance {
-                a["min_importance"] = json!(x);
-            }
-            return match e.op("memory_search", a, None).await {
-                Ok(v) => Ok(v["memories"].as_array().cloned().unwrap_or_default()),
-                // nothing remembered yet: the table doesn't exist
-                Err(err) if err.message.contains("does not exist") || err.message.contains("no table") => Ok(vec![]),
-                Err(err) => Err(engine_err(err)),
-            };
-        }
         let c = self.db().conn().await.map_err(db_err)?;
         // the filters both rankings share
         let mut wh = vec!["scope @> cast($1::text as jsonb)".to_string()];
@@ -510,11 +411,15 @@ impl Store {
             }
         }
         if let Some(v) = s.embedding.as_deref().and_then(normalized) {
+            // a lateral join, not a subquery per row: the engine loses `embedding` inside a correlated subquery once
+            // the statement has bind parameters
             let lit = literal(&v);
-            let sim = format!("(select sum(a * b) from unnest(embedding, cast(${}::text as real[])) as u(a, b))", n + 1);
             let sql = format!(
-                "select id, cast({sim} as double precision) as s from {TABLE} where {base} and embedding is not null \
-                 and cardinality(embedding) = {} order by s desc nulls last limit {CANDIDATES}",
+                "select m.id, cast(sum(u.a * u.b) as double precision) as s from {TABLE} m \
+                 cross join lateral unnest(m.embedding, cast(${}::text as real[])) as u(a, b) \
+                 where {base} and m.embedding is not null and cardinality(m.embedding) = {} \
+                 group by m.id order by s desc nulls last limit {CANDIDATES}",
+                n + 1,
                 v.len()
             );
             let mut ps: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> = params.iter().map(|p| p.as_ref() as _).collect();

@@ -9,7 +9,8 @@
   returns every signal; an embedding model set once in `/memory/v1/settings` embeds memories and queries through a
   model connection. Every change is a version in `memory.versions` with who made it: history, `as_of` reads, restore
   a version, forget (soft or hard), and erase a person. A signed-in person may search, read and forget their own
-  memories. Chronos mode uses the engine's memory layer; Postgres mode a stored `tsvector` and `real[]` embeddings.
+  memories. Both modes keep memories in `memory.items` with a stored `tsvector` and `real[]` embeddings; the `memory`
+  schema is masked from agents' SQL in chronos mode like Forkbase's other schemas.
   `forkbase_memory_ops_total` in `/metrics`. See [docs/memory.md](docs/memory.md).
 
 ## 0.9.1 (2026-12-06)
