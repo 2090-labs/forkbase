@@ -511,7 +511,7 @@ impl Store {
         }
         if let Some(v) = s.embedding.as_deref().and_then(normalized) {
             let lit = literal(&v);
-            let sim = format!("(select sum(a * b) from unnest(embedding, cast(${} as real[])) as u(a, b))", n + 1);
+            let sim = format!("(select sum(a * b) from unnest(embedding, cast(${}::text as real[])) as u(a, b))", n + 1);
             let sql = format!(
                 "select id, cast({sim} as double precision) as s from {TABLE} where {base} and embedding is not null \
                  and cardinality(embedding) = {} order by s desc nulls last limit {CANDIDATES}",

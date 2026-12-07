@@ -62,7 +62,11 @@ pub fn store(app: &App) -> Store {
 
 /// postgres mode: the table memories go in (chronos mode: the engine makes it on the first memory).
 pub async fn prepare(mode: fb_core::DbMode, db: &fb_db::Db) -> Result<(), String> {
-    Store::new(mode, db.clone(), None).prepare().await
+    // the engine refuses to keep memories in a plain SQL table: in chronos mode it makes its own
+    if mode == fb_core::DbMode::Chronos {
+        return Ok(());
+    }
+    Store::Sql(db.clone()).prepare().await
 }
 
 // ---- who is asking ----

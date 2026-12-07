@@ -179,7 +179,9 @@ async fn flow(r: &forkbase::Running) {
     let (s, v) = t.call(M::POST, &format!("/memories/{alice_veg}/forget"), None, Some(json!({ "reason": "she told us it was wrong" }))).await;
     assert_eq!(s, 200, "{v}");
     let hits = t.search(None, json!({ "query": "fish", "scope": { "user_id": "alice" } })).await;
-    assert!(hits.is_empty(), "{hits:?}");
+    assert!(hits.iter().all(|h| h["id"] != alice_veg.as_str()), "a forgotten memory isn't found: {hits:?}");
+    let hits = t.search(None, json!({ "query": "fish", "scope": { "user_id": "alice" }, "include_forgotten": true })).await;
+    assert_eq!(hits[0]["id"], alice_veg.as_str(), "unless asked for: {hits:?}");
     let (_, v) = t.call(M::GET, "/memories?user_id=alice", None, None).await;
     assert_eq!(v["memories"].as_array().unwrap().len(), 1, "{v}");
     let (_, v) = t.call(M::GET, "/memories?user_id=alice&include_forgotten=true", None, None).await;
