@@ -336,6 +336,10 @@ async fn bring_up(
         branches: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Branch))),
         backups: std::sync::Arc::new(backups),
     };
+    if let Some(a) = &app.agents {
+        // what runs stage in memory is applied, dropped and undone with them
+        a.set_companion(std::sync::Arc::new(memory::runs::Runs(app.clone())));
+    }
     workers.push(studio::start(&app));
     // a key rotation a stop or a crash left halfway carries on
     workers.push(vault::start(&app));

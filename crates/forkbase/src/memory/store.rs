@@ -99,7 +99,7 @@ pub fn normalized(v: &[f32]) -> Option<Vec<f32>> {
     (n > 0.0 && n.is_finite()).then(|| v.iter().map(|x| x / n).collect())
 }
 
-fn literal(v: &[f32]) -> String {
+pub fn literal(v: &[f32]) -> String {
     format!("{{{}}}", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))
 }
 
@@ -116,8 +116,59 @@ pub fn row_json(r: &fb_db::tokio_postgres::Row) -> Value {
     })
 }
 
+/// A new memory's row, in the engine's shape (`row_json`'s), as `insert` takes it.
+pub fn new_row(id: &str, m: &NewMem, now: i64) -> Value {
+    let mut meta = json!({ "status": "active" });
+    if let Some(k) = &m.kind {
+        meta["kind"] = json!(k);
+    }
+    if let Some(s) = &m.source {
+        meta["source"] = json!(s);
+    }
+    json!({
+        "id": id, "content": m.content, "scope": Value::Object(m.scope.clone()), "meta": meta,
+        "tags": set_of(&m.tags), "entities": set_of(&m.entities), "importance": m.importance.unwrap_or(0.5),
+        "created_ms": now, "updated_ms": now,
+    })
+}
+
+/// `row` after `update` applied patch `p` to it (without the embedding, which rows don't carry).
+pub fn patched(row: &Value, p: &Map<String, Value>, now: i64) -> Value {
+    let mut out = row.clone();
+    if let Some(c) = p.get("content").and_then(Value::as_str) {
+        out["content"] = json!(c);
+    }
+    for k in ["tags", "entities"] {
+        if let Some(t) = p.get(k).and_then(Value::as_array) {
+            let t: Vec<String> = t.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            out[k] = set_of(&t);
+        }
+    }
+    if let Some(i) = p.get("importance").and_then(Value::as_f64) {
+        out["importance"] = json!(i);
+    }
+    for k in ["kind", "source"] {
+        if let Some(v) = p.get(k) {
+            out["meta"][k] = v.clone();
+        }
+    }
+    if p.get("restore") == Some(&Value::Bool(true)) {
+        out["meta"]["status"] = json!("active");
+        if let Some(m) = out["meta"].as_object_mut() {
+            m.remove("reason");
+        }
+    }
+    out["updated_ms"] = json!(now);
+    out
+}
+
+/// Whether a memory's scope holds every key of `scope` (what a search or list by scope finds).
+pub fn holds(row: &Value, scope: &Map<String, Value>) -> bool {
+    scope.iter().all(|(k, v)| row["scope"].get(k) == Some(v))
+}
+
 /// The words of a text, lowercased, for comparing two memories.
-fn words(s: &str) -> HashSet<String> {
+pub fn words(s: &str) -> HashSet<String> {
     s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect()
 }
 
@@ -239,37 +290,46 @@ impl Store {
         if dry_run || (skip && suggestion != "add") {
             return Ok(json!({ "id": null, "written": false, "near": near, "suggestion": suggestion }));
         }
-        let id = fb_core::id("m");
-        let now = now_ms();
-        let mut meta = json!({ "status": "active" });
-        if let Some(k) = &m.kind {
-            meta["kind"] = json!(k);
+        let row = new_row(&fb_core::id("m"), m, now_ms());
+        self.insert(&row, m.embedding.as_deref()).await?;
+        Ok(json!({ "id": row["id"], "written": true, "near": near, "suggestion": suggestion }))
+    }
+
+    /// Puts a memory in as `row` gives it (the engine's shape, as `new_row` makes), unless one with its id is there:
+    /// whether it went in.
+    pub async fn insert(&self, row: &Value, embedding: Option<&[f32]>) -> Res<bool> {
+        let id = row["id"].as_str().ok_or_else(|| Fail::bad("a memory without an id"))?;
+        if self.get(id).await?.is_some() {
+            return Ok(false);
         }
-        if let Some(s) = &m.source {
-            meta["source"] = json!(s);
-        }
-        let emb = m.embedding.as_deref().and_then(normalized).map(|v| literal(&v));
+        let emb = embedding.and_then(normalized).map(|v| literal(&v));
         let c = self.db().conn().await.map_err(db_err)?;
-        c.execute(
-            &format!(
-                "insert into {TABLE} (id, content, scope, meta, tags, entities, importance, created_ms, updated_ms, embedding) \
-                 values ($1, $2, cast($3::text as jsonb), cast($4::text as jsonb), cast($5::text as jsonb), cast($6::text as jsonb), $7, $8, $8, cast($9::text as real[]))"
-            ),
-            &[
-                &id,
-                &m.content,
-                &Value::Object(m.scope.clone()).to_string(),
-                &meta.to_string(),
-                &set_of(&m.tags).to_string(),
-                &set_of(&m.entities).to_string(),
-                &m.importance.unwrap_or(0.5),
-                &now,
-                &emb,
-            ],
-        )
-        .await
-        .map_err(sql_err)?;
-        Ok(json!({ "id": id, "written": true, "near": near, "suggestion": suggestion }))
+        let r = c
+            .execute(
+                &format!(
+                    "insert into {TABLE} (id, content, scope, meta, tags, entities, importance, created_ms, updated_ms, embedding) \
+                     values ($1, $2, cast($3::text as jsonb), cast($4::text as jsonb), cast($5::text as jsonb), cast($6::text as jsonb), $7, $8, $9, cast($10::text as real[]))"
+                ),
+                &[
+                    &id,
+                    &row["content"].as_str(),
+                    &row["scope"].to_string(),
+                    &row["meta"].to_string(),
+                    &row["tags"].to_string(),
+                    &row["entities"].to_string(),
+                    &row["importance"].as_f64().unwrap_or(0.5),
+                    &row["created_ms"].as_i64().unwrap_or_else(now_ms),
+                    &row["updated_ms"].as_i64().unwrap_or_else(now_ms),
+                    &emb,
+                ],
+            )
+            .await;
+        match r {
+            Ok(_) => Ok(true),
+            // put in at the same moment by another apply of the same run
+            Err(e) if e.code().map(|c| c.code()) == Some("23505") => Ok(false),
+            Err(e) => Err(sql_err(e)),
+        }
     }
 
     /// Changes a memory: any of `content`, `embedding` (or null to drop it), `tags`, `entities`, `importance`,

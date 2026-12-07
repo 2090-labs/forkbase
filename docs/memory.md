@@ -94,7 +94,47 @@ dropped (`vector_dropped: true`), so it is found by its words only until you sen
 - A signed-in person (their access token, with the anon key) may search, list, read, profile and forget **their own**
   memories: those whose scope's `user_id` is them. Their `user_id` is filled in for them; another person's memories
   are 403 to ask for and 404 to read. A person can't add or change memories, or read history or settings.
+- A run's token (`fbr_`) searches, lists, reads, adds, changes and forgets; its writes are staged until the run merges
+  (below). An agent's token (`fba_`) reads main's memories; it writes only inside a run. Both see another agent's
+  memories (scope `agent`) only when their policy names that agent in `read_agents`.
 - The anon key alone reaches nothing.
+
+## Memory in runs
+
+An agent's writes inside a run don't touch the memories everyone reads. Each add, change and forget is **staged** in
+`memory.pending` (at most 100 per run), and:
+
+1. **The run sees its own changes**: its searches, lists, profiles and reads are main's memories with its adds found
+   (a staged hit has `signals.staged: true`), its changes applied and its forgets hidden. Main and other runs don't
+   see them.
+2. **Propose** reads them against the `[forkbase.memory]` rules of the run's policy and the policy's guardrails. Any
+   that wants a person holds the whole run, with the reason beside the rows' reasons.
+3. **Merged**, the changes are applied in order, each once, and each is a version in the memory's history with the
+   run's id (`run`) and `actor: run:<id>`. A failed apply is tried again every 30 seconds. Event `memory.applied`.
+4. **Rejected, discarded or expired**: the staged changes are dropped.
+5. **Undo** (`POST /agents/v1/runs/{id}/undo`) puts each memory the run changed back as it was before the run (a
+   memory it added is deleted), along with its rows. A memory someone changed since stops the undo (409
+   `changed_since`, with the memories) unless `skip_changed`, which leaves those. The undo's answer has
+   `memory: {reverted, skipped}`.
+
+Every staged change is a `memory.add`, `memory.update` or `memory.forget` entry in the run's ledger.
+
+```toml
+# policies/support.toml
+[forkbase.memory]
+max_writes = 20                 # more memories added or changed than this in one run: hold
+max_forgets = 5                 # more forgotten than this: hold
+review_shared = true            # memories with no user_id (an agent's or an app's, read by every person's runs): hold
+review_kinds = ["policy"]       # memories of these kinds: hold
+allow_apps = ["support"]        # app scopes its runs may write; any other is refused when written (403)
+read_agents = []                # other agents whose own memories its runs may read
+guardrails = true               # the policy's [forkbase.guardrails] read memory text
+```
+
+Without the table: memories about a person or a thread merge with the run, shared ones are held, and the guardrails
+read memory text. A run writes only its own agent's `agent` scope. With `guardrails = true`, a guardrail that
+**blocks** refuses the write at once (422 `guardrail_blocked`); one that **holds** (for example `injection = "hold"`,
+an instruction stored as a fact) holds the run at propose.
 
 ## Where memories are kept
 

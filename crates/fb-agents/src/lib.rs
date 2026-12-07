@@ -18,6 +18,7 @@
 //! table made later is taken by attaching again, once no run is open (`workspace`).
 
 pub mod actions;
+pub mod companion;
 mod declared;
 pub mod guardrails;
 mod ledger;
@@ -32,6 +33,7 @@ mod workspace;
 pub use trials::{TrialSpec, compare, restore_rows, split_key};
 
 pub use notify::signature;
+pub use companion::{Companion, RunInfo};
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -178,6 +180,8 @@ struct Inner {
     actions_since: std::sync::atomic::AtomicI64,
     /// Tool calls each open run made on this server, for `max_tool_calls`.
     tool_calls: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// What runs change beside their world (agent memory), set once at start.
+    companion: std::sync::OnceLock<Arc<dyn Companion>>,
 }
 
 /// What `Agents::new` needs beside the database and auth.
@@ -236,8 +240,27 @@ impl Agents {
                 actions: s.actions,
                 actions_since: std::sync::atomic::AtomicI64::new(i64::MAX),
                 tool_calls: Default::default(),
+                companion: std::sync::OnceLock::new(),
             }),
         })
+    }
+
+    /// Registers what runs change beside their world (agent memory). Once; a second call is ignored.
+    pub fn set_companion(&self, c: Arc<dyn Companion>) {
+        let _ = self.inner.companion.set(c);
+    }
+    pub(crate) fn companion(&self) -> Option<&Arc<dyn Companion>> {
+        self.inner.companion.get()
+    }
+
+    /// A run, for a service beside this one: its status, agent's name and policy.
+    pub async fn run_info(&self, id: &str) -> Res<RunInfo> {
+        let r = self.run(id).await?;
+        let agent = match &r.agent_id {
+            Some(a) => self.db().conn().await?.query("select name from agents.agents where id = $1", &[a]).await?.first().map(|r| r.get(0)),
+            None => None,
+        };
+        Ok(RunInfo { id: r.id, status: r.status, agent, policy: r.policy.unwrap_or_else(|| self.cfg().default_policy.clone()) })
     }
 
     /// The policy a run or agent without one keeps to (`agents.default_policy`).
