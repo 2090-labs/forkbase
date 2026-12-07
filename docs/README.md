@@ -29,6 +29,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [Vault](vault.md) | Secrets kept encrypted in the database, read in SQL by the roles you allow (Supabase Vault's SQL) |
 | [Advisors](advisors.md) | Security and performance checks of your schema, each with SQL that fixes it |
 | [Vectors](vectors.md) | Collections of embedded items, searched by nearness: agents' memory and retrieval |
+| [Memory](memory.md) | Facts agents remember about people and work: scoped, searched by words and meaning, versioned, forgettable |
 | [Agents](agents.md) | Runs, policies as code, approvals, webhooks, undo |
 | [Guardrails](guardrails.md) | What agents send models and get back (personal data, keys, injection), tool argument limits, checks before merge, call and run limits |
 | [Chat](chat.md) | Your app's people chat with a declared agent: threads, streamed turns, each run as the person and held to their rows |

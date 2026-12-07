@@ -1851,6 +1851,223 @@ AbortMultipartUpload, ListParts, ListMultipartUploads. Errors are S3's XML (`NoS
 
 
 ---
+<!-- docs/vectors.md -->
+
+# Vectors
+
+A vector collection holds items, each an id, text, JSON metadata and an embedding, and finds the items nearest to
+an embedding or to a piece of text. Use it for an agent's memory, for retrieval over your documents, or for
+"more like this".
+
+```bash
+# a collection whose items are embedded by a model connection (Settings, Connections)
+curl -X POST $FORKBASE/vectors/v1/collections -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"name": "docs", "dimension": 1536, "model": "openai/text-embedding-3-small"}'
+
+# items: send text, and Forkbase embeds it; or send your own embedding
+curl -X POST $FORKBASE/vectors/v1/collections/docs/items -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"items": [{"id": "refunds", "content": "Refunds are paid within 14 days.", "metadata": {"team": "billing"}}]}'
+
+# the nearest items to a question, among billing's
+curl -X POST $FORKBASE/vectors/v1/collections/docs/query -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"text": "how long do refunds take?", "k": 5, "filter": {"team": "billing"}}'
+```
+
+## Collections
+
+`POST /vectors/v1/collections` with:
+
+- `name`: lowercase letters, digits and `_`, starting with a letter. It names the collection's table, `vectors.<name>`.
+- `dimension`: how many numbers each embedding has (1536 for `text-embedding-3-small`).
+- `metric`: `cosine` (the default), `l2` or `inner_product`.
+- `model`, optional: `connection/model` of an OpenAI or OpenAI-compatible connection that embeds text sent without an
+  embedding (`POST <base_url>/v1/embeddings`). Without one, every item and query brings its own embedding.
+
+`GET /vectors/v1/collections` lists them with their item counts; `GET` or `DELETE /vectors/v1/collections/<name>`
+reads one or deletes it with all its items.
+
+## Items
+
+`POST /vectors/v1/collections/<name>/items` with `{"items": [...]}` (up to 500), each:
+
+| Field | |
+|---|---|
+| `id` | optional; one is made (`v_...`) if left out. An item with an id already there is replaced. |
+| `content` | the text. Embedded by the collection's model when there is no `embedding`. |
+| `metadata` | a JSON object, for filtering and for your app. |
+| `embedding` | optional: `dimension` numbers. |
+
+It answers the ids and how many were embedded. The texts of one call go to the model in batches of 128.
+
+`GET /vectors/v1/collections/<name>/items?limit=50&offset=0` pages through them, newest first
+(`&include=embedding` adds the embeddings); `GET` or `DELETE .../items/<id>` reads or deletes one.
+
+## Search
+
+`POST /vectors/v1/collections/<name>/query` with:
+
+| Field | |
+|---|---|
+| `embedding` or `text` | what to search near; `text` is embedded by the collection's model |
+| `k` | how many items, 1 to 100 (10) |
+| `filter` | a JSON object the items' metadata must contain (`{"user_id": "u1"}`, `{"tags": ["a"]}`) |
+| `max_distance` | leave out items farther than this |
+| `include_embedding` | `true` adds each item's embedding |
+
+Each item comes back with its `distance`, nearest first: `1 - cosine similarity` for `cosine`, Euclidean distance for
+`l2`, minus the inner product for `inner_product`. `cosine` and `inner_product` also give `similarity`.
+
+## Storage and indexes
+
+Collections use pgvector's `vector` type and an HNSW index:
+
+- **chronos mode:** always; vectors are built into the engine.
+- **postgres mode:** when your Postgres has the pgvector extension. Forkbase makes it (`create extension vector`) if
+  its database user may. Without it, embeddings are kept as `real[]` and each search reads the whole collection: fine
+  for thousands of items, slow for millions. `GET /vectors/v1/collections` says which you have (`pgvector`), and each
+  collection says whether it is `indexed`. A collection keeps the storage it was made with.
+
+HNSW indexes cover up to 2,000 dimensions; a bigger collection is searched without one.
+
+## It is a table
+
+`vectors.<name>` has the columns `id`, `content`, `metadata` (jsonb), `embedding` and `created_at`. Query it from SQL,
+join it to your tables, or serve it to your app with a function over [REST](rest.md#functions-rpc), under your
+grants and row-level security:
+
+```sql
+create function match_docs(query vector(1536), k integer default 5)
+  returns table(id text, content text, similarity double precision)
+  language sql stable as $$
+    select id, content, 1 - (embedding <=> query) from vectors.docs order by embedding <=> query limit k
+  $$;
+```
+
+```ts
+const { data } = await supabase.rpc("match_docs", { query: embedding });
+```
+
+## Who may use it
+
+The service key, and dashboard members: any member may list, read and search; changes take an admin. Making and
+deleting collections goes in the audit log.
+
+
+---
+<!-- docs/memory.md -->
+
+# Memory
+
+Memory holds the facts an agent learns about the people and work it deals with ("Alice is vegetarian", "the
+refund limit for this customer is 200 EUR"), finds them again in later sessions, corrects them and forgets them.
+Every change is kept as a version with who made it, so you can read a memory's history, read memory as it was at
+a time, and restore an older version.
+
+```bash
+# remember a fact about a person, within a thread
+curl -X POST $FORKBASE/memory/v1/memories -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"content": "Alice is vegetarian", "scope": {"user_id": "alice", "thread": "t1"}, "kind": "preference", "tags": ["food"]}'
+
+# the best memories for a question, among Alice's
+curl -X POST $FORKBASE/memory/v1/search -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"query": "what does she eat?", "scope": {"user_id": "alice"}, "k": 5}'
+
+# what we know about Alice, most important first: put it in the prompt at the start of a session
+curl "$FORKBASE/memory/v1/profile?user_id=alice" -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY"
+```
+
+## Scopes
+
+Every memory has a scope of up to four keys: `user_id` (the person it is about), `thread` (a conversation or
+session), `agent` and `app`. A memory needs at least one. A search, list or profile sees the memories whose scope
+holds every key it gives: `{"user_id": "alice"}` finds Alice's memories in every thread, `{"user_id": "alice",
+"thread": "t1"}` only that thread's.
+
+## Settings: the embedding model
+
+Memory finds facts by their words (full-text search) and, with an embedding model, by their meaning. Name the model
+once, a `connection/model` of an OpenAI or OpenAI-compatible connection (Settings, Connections):
+
+```bash
+curl -X PUT $FORKBASE/memory/v1/settings -H "apikey: $SERVICE_KEY" -H "Authorization: Bearer $SERVICE_KEY" \
+  -d '{"model": "openai/text-embedding-3-small"}'
+```
+
+Then every memory's text and every search's `query` is embedded through it. You can also send your own `embedding`
+with a memory or a search. The first embedding sets the length (`dimension`); every later one must have the same.
+The length can't change while memories hold embeddings. Without a model and without embeddings, memory searches by
+words only.
+
+## Adding
+
+`POST /memory/v1/memories` with:
+
+- `content`: one fact, at most 2,000 characters.
+- `scope`: as above.
+- `kind`, `source` (optional): what sort of fact (`preference`, `fact`, `instruction`, ...) and where it came from.
+- `tags` (at most 20) and `entities` (at most 50, the people and things it names): words, kept lowercased.
+- `importance` (optional, 0 to 1, default 0.5): profiles list the most important first, and searches lean on it.
+- `embedding` (optional): your own, instead of the model's.
+- `dedup`: `add` (the default) writes it; `skip` writes it only if it isn't the same as a near memory; `check`
+  writes nothing and only says what it would do.
+
+The answer has the memory (`memory`, `version`), whether it was written (`written`), the nearest memories of the same
+scope (`near`), and a `suggestion`: `add`, `update:<id>` (a near memory says much the same: change that one instead,
+with `PATCH`) or `duplicate:<id>` (the same words).
+
+## Searching
+
+`POST /memory/v1/search` with `scope`, and `query` (words) and/or `embedding`, plus optional `k` (default 10, at most
+50), `tags` (every one), `entities`, `kind`, `since` and `until` (milliseconds, on when it was made) and
+`min_importance`. Forgotten memories are left out unless `include_forgotten` (service key only).
+
+Each memory comes back with a `score` and its `signals`: `text_rank` and `vector_rank` (its place among the word and
+meaning matches), `similarity`, `recency`, `importance` and `entities_matched`. The score fuses the two ranks
+(reciprocal rank fusion, k = 60) with small boosts for recency (half-life 30 days), importance and the entities the
+search names.
+
+## Reading, correcting, forgetting
+
+| | |
+|---|---|
+| `GET /memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=` | a scope's memories, newest first; `next` is the `before` of the next page |
+| `GET /profile?user_id=...&kind=&limit=` | a scope's active memories, most important first |
+| `GET /memories/{id}` | one memory |
+| `PATCH /memories/{id}` | change `content`, `embedding`, `tags`, `entities`, `importance`, `kind` or `source` (the scope stays) |
+| `POST /memories/{id}/forget` | `{"reason": "...", "hard": false}`: hidden from searches, lists and profiles, kept in history and restorable; `hard: true` deletes it |
+| `POST /memories/{id}/restore` | `{"version": n}` brings back that version's content and fields; with no version, only makes a forgotten memory active again. A deleted memory can't be restored (409) |
+| `GET /memories/{id}/history` | every version, newest first: `op` (`added`, `updated`, `forgotten`, `restored`, `deleted`), the memory then, who and when |
+| `DELETE /users/{user_id}` | erases everything remembered about a person: their memories and their history |
+
+`GET /memories`, `GET /memories/{id}` and `GET /profile` take `as_of` (milliseconds since 1970) to read memory as it was
+then, from its history. Search doesn't take `as_of` yet.
+
+New content without a new embedding is embedded again through the model; with no model, its old embedding is
+dropped (`vector_dropped: true`), so it is found by its words only until you send one.
+
+## Who may do what
+
+- The `service_role` key (and dashboard members) do everything. Members: viewers read and search, operators also
+  forget and restore, admins change and erase. Erasing a person and changing settings go in the audit log.
+- A signed-in person (their access token, with the anon key) may search, list, read, profile and forget **their own**
+  memories: those whose scope's `user_id` is them. Their `user_id` is filled in for them; another person's memories
+  are 403 to ask for and 404 to read. A person can't add or change memories, or read history or settings.
+- The anon key alone reaches nothing.
+
+## Where memories are kept
+
+The memories are a table, `memory.items`, in both database modes; their versions are `memory.versions` and the
+settings `memory.settings`. In Postgres mode Forkbase searches with a stored `tsvector` (GIN index) and embeddings as
+`real[]`. In Chronos mode the engine's own memory layer adds and searches (`memory_add`, `memory_search`). The
+`memory` schema isn't served by `/rest/v1` (unless you add it to `rest.schemas`).
+
+## Metrics
+
+`/metrics` has `forkbase_memory_ops_total{op, result}` for `add`, `search`, `update`, `forget`, `restore`, `erase`
+and `profile`.
+
+
+---
 <!-- docs/agents.md -->
 
 # Agents
@@ -5774,6 +5991,25 @@ Dashboard members too: any member reads and queries; changes take an admin.
 | GET, DELETE | `/collections/{name}/items/{id}` | S |
 | POST | `/collections/{name}/query` | S |
 
+## `/memory/v1`
+
+U: a signed-in person, on their own memories only. Dashboard members too: viewers read and search, operators also
+forget and restore, admins do the rest.
+
+| Method | Path | Key |
+|---|---|---|
+| POST | `/memories` | S |
+| GET | `/memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=&as_of=` | S, U |
+| GET | `/memories/{id}?as_of=` | S, U |
+| PATCH | `/memories/{id}` | S |
+| POST | `/memories/{id}/forget` | S, U |
+| POST | `/memories/{id}/restore` | S |
+| GET | `/memories/{id}/history` | S |
+| POST | `/search` | S, U |
+| GET | `/profile?user_id=&thread=&agent=&app=&kind=&limit=&as_of=` | S, U |
+| DELETE | `/users/{user_id}` | S (dashboard: admins) |
+| GET, PUT | `/settings` | S (dashboard: admins change) |
+
 ## `/agents/v1`
 
 | Method | Path | Key |
@@ -6692,6 +6928,8 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | `/rest/v1` reads, filters, writes, embedding, errors | [references/rest.md](references/rest.md) |
 | Live table changes, broadcast | [references/realtime.md](references/realtime.md) |
 | Buckets, files, signed URLs, storage policies, S3 | [references/storage.md](references/storage.md) |
+| Vector collections: embedded items, nearest-item search | [references/vectors.md](references/vectors.md) |
+| Memory: facts agents remember, scopes, search, versions, forget, erase a person | [references/memory.md](references/memory.md) |
 | Agents, runs, propose outcomes, policy rules, approvals, webhooks, events, undo | [references/agents.md](references/agents.md) |
 | Guardrails: personal data, keys, prompt injection, tool argument limits, checks before merge, call and run limits | [references/guardrails.md](references/guardrails.md) |
 | Chat with a declared agent: threads, SSE turns, per-person rows | [references/chat.md](references/chat.md) |

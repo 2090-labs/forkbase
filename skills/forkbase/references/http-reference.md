@@ -128,6 +128,25 @@ Dashboard members too: any member reads and queries; changes take an admin.
 | GET, DELETE | `/collections/{name}/items/{id}` | S |
 | POST | `/collections/{name}/query` | S |
 
+## `/memory/v1`
+
+U: a signed-in person, on their own memories only. Dashboard members too: viewers read and search, operators also
+forget and restore, admins do the rest.
+
+| Method | Path | Key |
+|---|---|---|
+| POST | `/memories` | S |
+| GET | `/memories?user_id=&thread=&agent=&app=&kind=&limit=&before=&include_forgotten=&as_of=` | S, U |
+| GET | `/memories/{id}?as_of=` | S, U |
+| PATCH | `/memories/{id}` | S |
+| POST | `/memories/{id}/forget` | S, U |
+| POST | `/memories/{id}/restore` | S |
+| GET | `/memories/{id}/history` | S |
+| POST | `/search` | S, U |
+| GET | `/profile?user_id=&thread=&agent=&app=&kind=&limit=&as_of=` | S, U |
+| DELETE | `/users/{user_id}` | S (dashboard: admins) |
+| GET, PUT | `/settings` | S (dashboard: admins change) |
+
 ## `/agents/v1`
 
 | Method | Path | Key |

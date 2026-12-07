@@ -140,7 +140,7 @@ async fn flow(mode: DbMode) {
     // is named forkbase, so the default "$user", public put it there, out of REST's sight)
     let (s, q) = t.sql("create table items (id int primary key, name text); insert into items values (1, 'a')").await;
     assert_eq!(s, 200, "{q}");
-    let (s, w) = t.sql("select table_schema from information_schema.tables where table_name = 'items'").await;
+    let (s, w) = t.sql("select table_schema from information_schema.tables where table_name = 'items' and table_schema <> 'memory'").await;
     assert_eq!((s, &w["results"][0]["rows"]), (200, &json!([["public"]])), "{w}");
     let (s, items) = t.call(M::GET, "/rest/v1/items?select=id", Some(&t.service.clone()), None).await;
     assert_eq!((s, items.as_array().map(|a| a.len())), (200, Some(1)), "an unqualified table is served: {items}");
