@@ -1,7 +1,7 @@
 # Forkbase for .NET
 
 Forkbase's own APIs from .NET 8: agents' runs (a world per run, propose, review), jobs, chat with declared agents
-(streamed as `IAsyncEnumerable`), evals, vectors and the gateway. No dependencies beyond the framework.
+(streamed as `IAsyncEnumerable`), evals, vectors, memory and the gateway. No dependencies beyond the framework.
 
 Tables, auth, storage and realtime speak Supabase's APIs: use [supabase-csharp](https://github.com/supabase-community/supabase-csharp)
 for them, pointed at your Forkbase URL. This library doesn't repeat them.
@@ -62,6 +62,7 @@ Npgsql, Dapper and EF Core work there.
 | `fb.Chat` | `CreateThreadAsync`, `ThreadsAsync`, `ThreadAsync`, `DeleteThreadAsync`, `SendAsync` (at once), `StreamAsync`, `ResumeAsync` |
 | `fb.Evals` | `SuitesAsync`, `SuiteAsync`, `SaveAsync`, `DeleteAsync`, `StartAsync`, `RunsAsync`, `RunAsync`, `StopAsync`, `CompareAsync`, `WaitForAsync` |
 | `fb.Vectors` | `CreateCollectionAsync`, `CollectionsAsync`, `CollectionAsync`, `DeleteCollectionAsync`, `UpsertAsync`, `ItemsAsync`, `ItemAsync`, `DeleteItemAsync`, `QueryAsync(name, text, k, filter)` or `QueryAsync(name, new VectorQuery {...})` |
+| `fb.Memory`, `run.Memory` | `AddAsync`, `SearchAsync`, `ProfileAsync`, `ListAsync`, `GetAsync`, `UpdateAsync`, `ForgetAsync`, `RestoreAsync`, `HistoryAsync`, `ExtractAsync`, `EraseUserAsync`, `SettingsAsync`, `SetSettingsAsync`; a run's writes are staged until it merges |
 | `fb.Gateway` | `ConnectionsAsync`, `ConnectionAsync`, `CreateConnectionAsync`, `UpdateConnectionAsync`, `DeleteConnectionAsync`, `TestConnectionAsync`, `ActionsAsync`, `RetryActionAsync`, `DismissActionAsync` |
 | `fb.RequestAsync` | any route: `await fb.RequestAsync(HttpMethod.Get, "/platform/v1/project")` |
 

@@ -486,6 +486,107 @@ async fn runs_flow(r: &forkbase::Running) {
     let (s, v) = t.agents(M::POST, &format!("/runs/{run7}/undo"), json!({ "skip_changed": true })).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["memory"]["skipped"], json!([tea]), "{v}");
+
+    sdks(&t).await;
+}
+
+fn have(bin: &str) -> bool {
+    let ok = std::process::Command::new(bin).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !ok {
+        skip(&format!("{bin} is not installed"));
+    }
+    ok
+}
+
+/// The TypeScript and Python SDKs' memory: the service key adds, searches, corrects, forgets and restores; a run's
+/// add is staged until it merges.
+async fn sdks(t: &T) {
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk");
+    if have("node") {
+        let js = format!(
+            r#"
+import {{ createClient }} from {index:?};
+const fb = createClient(process.env.URL, process.env.SERVICE);
+const ok = (c, what) => {{ if (!c) throw new Error(what); }};
+const mine = {{ user_id: "sdk_ts" }};
+const added = await fb.memory.add("sdk_ts is vegetarian", {{ scope: {{ ...mine, thread: "t1" }}, kind: "preference", tags: ["food"], importance: 0.8 }});
+ok(added.written, "added? " + JSON.stringify(added));
+const id = added.memory.id;
+const hits = await fb.memory.search("vegetarian", {{ scope: mine }});
+ok(hits.memories[0].id === id && hits.memories[0].score > 0, "search? " + JSON.stringify(hits));
+ok((await fb.memory.profile(mine)).memories.some((m) => m.id === id), "profile");
+ok((await fb.memory.update(id, {{ content: "sdk_ts is vegan" }})).memory.content === "sdk_ts is vegan", "update");
+await fb.memory.forget(id, {{ reason: "test" }});
+ok((await fb.memory.get(id)).status === "forgotten", "forgotten");
+await fb.memory.restore(id, {{ version: 1 }});
+ok((await fb.memory.get(id)).content === "sdk_ts is vegetarian", "restored");
+const ops = (await fb.memory.history(id)).versions.map((v) => v.op);
+for (const op of ["added", "updated", "forgotten", "restored"]) ok(ops.includes(op), "history " + ops);
+ok((await fb.memory.list(mine)).memories.length > 0, "list");
+const run = await fb.agents.run("remember", {{ agent: "bot" }});
+ok((await run.memory.add("sdk_ts likes tea", {{ scope: mine }})).staged, "staged");
+ok((await run.memory.search("tea", {{ scope: mine }})).memories.length === 1, "the run sees it");
+ok((await fb.memory.search("tea", {{ scope: mine }})).memories.length === 0, "main doesn't");
+await run.sql("insert into notes values (100, 'ts')");
+const out = await run.propose();
+ok(out.status === "merged", "merged? " + JSON.stringify(out));
+ok((await fb.memory.search("tea", {{ scope: mine }})).memories.length === 1, "merged into main");
+const gone = await fb.memory.eraseUser("sdk_ts");
+ok(gone.memories === 2, "erased " + JSON.stringify(gone));
+console.log("ts ok");
+"#,
+            index = url::Url::from_file_path(sdk.join("typescript/index.mjs").canonicalize().unwrap()).unwrap().as_str()
+        );
+        let out = tokio::process::Command::new("node")
+            .args(["--input-type=module", "-e", &js])
+            .env("URL", &t.base)
+            .env("SERVICE", &t.service)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "node: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+    if have("python3") {
+        let py = r#"
+import os
+from forkbase import create_client
+fb = create_client(os.environ["URL"], os.environ["SERVICE"])
+mine = {"user_id": "sdk_py"}
+added = fb.memory.add("sdk_py is vegetarian", {**mine, "thread": "t1"}, kind="preference", tags=["food"], importance=0.8)
+assert added["written"], added
+mid = added["memory"]["id"]
+hits = fb.memory.search("vegetarian", mine)["memories"]
+assert hits[0]["id"] == mid and hits[0]["score"] > 0, hits
+assert any(m["id"] == mid for m in fb.memory.profile(mine)["memories"])
+assert fb.memory.update(mid, content="sdk_py is vegan")["memory"]["content"] == "sdk_py is vegan"
+fb.memory.forget(mid, reason="test")
+assert fb.memory.get(mid)["status"] == "forgotten"
+fb.memory.restore(mid, version=1)
+assert fb.memory.get(mid)["content"] == "sdk_py is vegetarian"
+ops = {v["op"] for v in fb.memory.history(mid)["versions"]}
+assert {"added", "updated", "forgotten", "restored"} <= ops, ops
+assert fb.memory.list(mine)["memories"]
+run = fb.agents.run("remember", agent="bot")
+assert run.memory.add("sdk_py likes tea", mine)["staged"]
+assert len(run.memory.search("tea", mine)["memories"]) == 1
+assert fb.memory.search("tea", mine)["memories"] == []
+run.sql("insert into notes values (101, 'py')")
+out = run.propose()
+assert out["status"] == "merged", out
+assert len(fb.memory.search("tea", mine)["memories"]) == 1
+assert fb.memory.erase_user("sdk_py")["memories"] == 2
+print("py ok")
+"#;
+        let out = tokio::process::Command::new("python3")
+            .args(["-c", py])
+            .env("PYTHONPATH", sdk.join("python"))
+            .env("URL", &t.base)
+            .env("SERVICE", &t.service)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "python: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 async fn with_policy(mode: DbMode, name: &str) -> Option<(forkbase::Running, std::path::PathBuf, Option<PgDb>)> {

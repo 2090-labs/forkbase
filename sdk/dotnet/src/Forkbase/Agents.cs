@@ -238,7 +238,11 @@ public sealed class Run
         _info = info;
         Token = info.Token;
         DatabaseUrl = info.DatabaseUrl;
+        Memory = new Memory(c, this);
     }
+
+    /// <summary>Memory as this run: its adds, changes and forgets are staged and merge with it.</summary>
+    public Memory Memory { get; }
 
     /// <summary>Its id.</summary>
     public string Id => _info.Id;

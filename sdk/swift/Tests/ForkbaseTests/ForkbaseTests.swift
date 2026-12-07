@@ -321,3 +321,46 @@ let runJSON = #"{"id":"run_1","status":"open","agent_id":"ag_1","intent":"tidy",
         }
     }
 }
+
+@Suite struct MemoryTests {
+    @Test func addsAndSearchesWithTheClientKeyARunWithItsToken() async throws {
+        let (fb, t) = client { r in
+            switch r.url!.path {
+            case "/agents/v1/runs": return .init(status: 201, body: runJSON)
+            case "/memory/v1/memories":
+                let staged = r.value(forHTTPHeaderField: "Authorization") == "Bearer fbr_abc"
+                return .init(status: 200, body: #"{"written":true,"suggestion":"add","near":[],"staged":\#(staged),"memory":{"id":"m_1","content":"x","scope":{"user_id":"a"},"tags":["t"],"entities":[],"importance":0.5,"status":"active"}}"#)
+            case "/memory/v1/search":
+                return .init(status: 200, body: #"{"memories":[{"id":"m_1","content":"x","scope":{"user_id":"a"},"score":0.03,"signals":{"text_rank":1}}]}"#)
+            case "/memory/v1/profile": return .init(status: 200, body: #"{"memories":[]}"#)
+            default: return .init(status: 404, body: "{}")
+            }
+        }
+        let a = try await fb.memory.add("x", scope: MemoryScope(userId: "a"), tags: ["t"], importance: 0.5)
+        #expect(a.written)
+        #expect(!a.staged)
+        #expect(a.memory?.tags == ["t"])
+        #expect(a.memory?.scope.userId == "a")
+        #expect(body(t.requests[0]) == ["content": "x", "scope": ["user_id": "a"], "tags": ["t"], "importance": 0.5])
+        #expect(t.requests[0].value(forHTTPHeaderField: "apikey") == "service-key")
+
+        let hits = try await fb.memory.search("x", scope: MemoryScope(userId: "a"), k: 3, minImportance: 0.2)
+        #expect(hits.first?.score == 0.03)
+        #expect(body(t.requests[1]) == ["query": "x", "scope": ["user_id": "a"], "k": 3, "min_importance": 0.2])
+
+        _ = try await fb.memory.profile(MemoryScope(userId: "a", thread: "t 1"), limit: 5)
+        #expect(t.requests[2].url?.query == "user_id=a&thread=t%201&limit=5")
+
+        let run = try await fb.agents.run("remember")
+        #expect(try await run.memory.add("x", scope: MemoryScope(userId: "a")).staged)
+        let last = t.requests[4]
+        #expect(last.value(forHTTPHeaderField: "Authorization") == "Bearer fbr_abc")
+        #expect(last.value(forHTTPHeaderField: "apikey") == nil)
+    }
+
+    @Test func aRunWithoutItsTokenCantUseMemory() async throws {
+        let (fb, _) = client { _ in .init(status: 200, body: #"{"id":"run_1","status":"open","created_at":1,"updated_at":1,"expires_at":2}"#) }
+        let run = try await fb.agents.get("run_1")
+        await #expect(throws: ForkbaseError.self) { try await run.memory.search("x", scope: MemoryScope(userId: "a")) }
+    }
+}

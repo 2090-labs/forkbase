@@ -9,7 +9,7 @@
 """
 import json, os, time, urllib.error, urllib.parse, urllib.request
 
-__all__ = ["create_client", "Client", "Run", "ForkbaseError", "Suspend", "step", "sleep", "sql", "context", "respond"]
+__all__ = ["create_client", "Client", "Run", "ForkbaseError", "Memory", "Suspend", "step", "sleep", "sql", "context", "respond"]
 __version__ = "0.8.0"
 
 _env = os.environ
@@ -56,6 +56,92 @@ def _fail(method, path, status, v):
     return ForkbaseError(status, d.get("code") or d.get("error") or "error", f"{method} {path}: {status} {msg}".strip(), v)
 
 
+def _compact(d):
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def _query(d):
+    d = {k: ("true" if v is True else v) for k, v in d.items() if v is not None and v is not False}
+    return "?" + urllib.parse.urlencode(d) if d else ""
+
+
+class Memory:
+    """``/memory/v1``: facts an agent learns about people and work, found again later, corrected and forgotten, each
+    change a version. ``client.memory`` acts with the client's key (service key: everything; an agent's ``fba_`` token:
+    reads); ``run.memory`` acts as the run, whose adds, changes and forgets are staged until the run merges.
+    A ``scope`` is ``{"user_id", "thread", "agent", "app"}``, at least one.
+    """
+
+    def __init__(self, client, token=None):
+        self._c = client
+        self._token = token
+
+    def _do(self, method, path, body=None):
+        token = self._token() if callable(self._token) else self._token
+        return self._c._do(method, "/memory/v1" + path, body, token)
+
+    def add(self, content, scope, kind=None, source=None, tags=None, entities=None, importance=None, embedding=None, dedup=None):
+        """Remembers one fact. ``dedup``: ``add`` (default), ``skip`` (only if no near memory says the same) or
+        ``check`` (write nothing). Answers ``{"written", "memory", "version", "near", "suggestion"}`` (``staged`` in a run).
+        """
+        body = {"content": content, "scope": scope, "kind": kind, "source": source, "tags": tags, "entities": entities}
+        body.update(importance=importance, embedding=embedding, dedup=dedup)
+        return self._do("POST", "/memories", _compact(body))
+
+    def search(self, query=None, scope=None, k=None, tags=None, entities=None, kind=None, since=None, until=None,
+               min_importance=None, include_forgotten=False, as_of=None, embedding=None):
+        """The best memories for ``query`` (words) and/or ``embedding`` in a scope: ``{"memories"}``, each with
+        ``score`` and ``signals``."""
+        body = {"query": query, "scope": scope, "k": k, "tags": tags, "entities": entities, "kind": kind, "since": since}
+        body.update(until=until, min_importance=min_importance, include_forgotten=include_forgotten or None, as_of=as_of, embedding=embedding)
+        return self._do("POST", "/search", _compact(body))
+
+    def profile(self, scope, kind=None, limit=None, as_of=None):
+        """A scope's active memories, most important first: ``{"memories"}``."""
+        return self._do("GET", "/profile" + _query({**scope, "kind": kind, "limit": limit, "as_of": as_of}))
+
+    def list(self, scope=None, kind=None, limit=None, before=None, include_forgotten=False, as_of=None):
+        """A scope's memories, newest first: ``{"memories", "next"}``; pass ``next`` as ``before`` for the next page."""
+        q = {**(scope or {}), "kind": kind, "limit": limit, "before": before, "include_forgotten": include_forgotten, "as_of": as_of}
+        return self._do("GET", "/memories" + _query(q))
+
+    def get(self, memory_id, as_of=None):
+        """One memory (as it was at ``as_of``, milliseconds, when given)."""
+        return self._do("GET", f"/memories/{_q(memory_id)}" + _query({"as_of": as_of}))
+
+    def update(self, memory_id, **fields):
+        """Changes ``content``, ``embedding``, ``tags``, ``entities``, ``importance``, ``kind`` or ``source``."""
+        return self._do("PATCH", f"/memories/{_q(memory_id)}", fields)
+
+    def forget(self, memory_id, reason=None, hard=False):
+        """Hides a memory (kept in history, restorable); ``hard=True`` deletes it."""
+        return self._do("POST", f"/memories/{_q(memory_id)}/forget", _compact({"reason": reason, "hard": hard or None}))
+
+    def restore(self, memory_id, version=None):
+        """Brings back a version's content and fields; with no version, makes a forgotten memory active again."""
+        return self._do("POST", f"/memories/{_q(memory_id)}/restore", _compact({"version": version}))
+
+    def history(self, memory_id, limit=None):
+        """Every version, newest first: ``{"id", "versions": [{"version", "op", "memory", "run", "actor", "at"}]}``."""
+        return self._do("GET", f"/memories/{_q(memory_id)}/history" + _query({"limit": limit}))
+
+    def extract(self, messages, scope, model, dedup=None):
+        """Asks ``model`` (``connection/model``) for the durable facts in ``messages`` and adds each: ``{"facts"}``."""
+        return self._do("POST", "/extract", _compact({"messages": messages, "scope": scope, "model": model, "dedup": dedup}))
+
+    def erase_user(self, user_id):
+        """Erases everything remembered about a person, history included (service key)."""
+        return self._do("DELETE", f"/users/{_q(user_id)}")
+
+    def settings(self):
+        """``{"model", "dimension"}``: the embedding model."""
+        return self._do("GET", "/settings")
+
+    def set_settings(self, model, dimension=None):
+        """Sets the embedding model (``connection/model``, or None for words only) and optionally its dimension."""
+        return self._do("PUT", "/settings", {"model": model, **({"dimension": dimension} if dimension else {})})
+
+
 class Run:
     """A run: a world of its own where an agent reads and writes; nothing reaches the data until ``propose()``."""
 
@@ -64,6 +150,13 @@ class Run:
         self.token = None
         self.database_url = None
         self._set(data)
+        #: Memory as this run: its writes are staged and merge with it.
+        self.memory = Memory(client, self._memory_token)
+
+    def _memory_token(self):
+        if not self.token:
+            raise ValueError("run.memory: this run has no token (a run from agents.run() has one)")
+        return self.token
 
     def _set(self, data):
         self.data = data
@@ -309,6 +402,7 @@ class Client:
         self.agents = Agents(self)
         self.jobs = Jobs(self)
         self.chat = Chat(self)
+        self.memory = Memory(self)
 
     def _raw(self, method, path, body=None, token=None, timeout=120):
         return _request(self.url, token or self.key, method, path, body, self._headers, timeout)

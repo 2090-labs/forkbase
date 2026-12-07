@@ -253,6 +253,9 @@ public final class Run: @unchecked Sendable {
     private var auth: Forkbase.Auth? { token.map { .token($0) } }
     private var base: String { "/agents/v1/runs/\(enc(id))" }
 
+    /// Memory as this run: its adds, changes and forgets are staged and merge with it.
+    public var memory: Memory { Memory(client: client, run: self) }
+
     /// SQL in this run's world.
     @discardableResult
     public func sql(_ query: String, _ params: [JSONValue] = []) async throws -> SqlResult {

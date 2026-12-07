@@ -232,6 +232,58 @@ void main() {
     });
   });
 
+  group('memory', () {
+    test('adds and searches with the client key, a run with its token', () async {
+      final server = FakeServer((r) {
+        if (r.url.path == '/agents/v1/runs') return respondJson(200, runJson);
+        if (r.url.path == '/memory/v1/memories') {
+          return respondJson(200, {
+            'written': true,
+            'suggestion': 'add',
+            'near': [],
+            'staged': r.headers['authorization'] == 'Bearer fbr_abc',
+            'memory': {'id': 'm_1', 'content': 'x', 'scope': {'user_id': 'a'}, 'tags': ['t'], 'entities': [], 'importance': 0.5, 'status': 'active'},
+          });
+        }
+        if (r.url.path == '/memory/v1/search') {
+          return respondJson(200, {
+            'memories': [
+              {'id': 'm_1', 'content': 'x', 'scope': {'user_id': 'a'}, 'score': 0.03, 'signals': {'text_rank': 1}}
+            ]
+          });
+        }
+        if (r.url.path == '/memory/v1/profile') return respondJson(200, {'memories': []});
+        return respondJson(404, {'code': 'not_found'});
+      });
+      final fb = server.client();
+      final a = await fb.memory.add('x', const MemoryScope(userId: 'a'), tags: ['t'], importance: 0.5);
+      expect(a.written, isTrue);
+      expect(a.staged, isFalse);
+      expect(a.memory!.tags, ['t']);
+      expect(body(server.requests.last), {'content': 'x', 'scope': {'user_id': 'a'}, 'tags': ['t'], 'importance': 0.5});
+      expect(server.requests.last.headers['apikey'], 'service-key');
+
+      final hits = await fb.memory.search(const MemoryScope(userId: 'a'), query: 'x', k: 3, minImportance: 0.2);
+      expect(hits.single.score, 0.03);
+      expect(body(server.requests.last), {'query': 'x', 'scope': {'user_id': 'a'}, 'k': 3, 'min_importance': 0.2});
+
+      await fb.memory.profile(const MemoryScope(userId: 'a', thread: 't 1'), limit: 5);
+      expect(server.requests.last.url.query, 'user_id=a&thread=t%201&limit=5');
+
+      final run = await fb.agents.run('remember');
+      final s = await run.memory.add('x', const MemoryScope(userId: 'a'));
+      expect(s.staged, isTrue);
+      expect(server.requests.last.headers['authorization'], 'Bearer fbr_abc');
+      expect(server.requests.last.headers['apikey'], isNull);
+    });
+
+    test('a run without its token can\'t use memory', () async {
+      final server = FakeServer((r) => respondJson(200, {...runJson, 'token': null}));
+      final run = await server.client().agents.get('run_1');
+      expect(() => run.memory.search(const MemoryScope(userId: 'a'), query: 'x'), throwsStateError);
+    });
+  });
+
   group('vectors and evals', () {
     test('queries by text', () async {
       final f = FakeServer((_) => respondJson(200, {

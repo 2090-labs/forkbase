@@ -24,6 +24,9 @@
   get `memory_search`, `memory_profile`, `memory_add`, `memory_update`, `memory_forget` (writes staged in a run).
   `POST /memory/v1/extract` turns a conversation into memories through a model (a run's call metered to it, its
   memories staged). Search takes `as_of`.
+- Memory in the SDKs: `memory` on the client and on a run in TypeScript, Python, Dart, Swift and .NET (`add`,
+  `search`, `profile`, `list`, `get`, `update`, `forget`, `restore`, `history`, `extract`, erase a person, settings).
+  A run's memory uses its token, so its writes are staged and merge with it.
 
 ## 0.9.1 (2026-12-06)
 

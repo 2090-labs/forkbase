@@ -113,6 +113,30 @@ token; make the client with the anon key) or `{ userId }` (with the service key)
 | `threads({ agent?, ... })`, `thread(id, who)`, `deleteThread(id, who)` | |
 | `send(threadId, content, { onEvent?, token?, userId? })` | `{message, reply}` at once; with `onEvent(name, data)` the turn streams and it resolves with the reply |
 
+### `fb.memory` and `run.memory`
+
+[Memory](memory.md): `fb.memory` acts with the client's key (the service key does everything; an agent's `fba_` token
+reads), `run.memory` as the run, whose adds, changes and forgets are staged until it merges. A `scope` is `{ user_id?,
+thread?, agent?, app? }`.
+
+| Method | |
+|---|---|
+| `add(content, { scope, kind?, source?, tags?, entities?, importance?, embedding?, dedup? })` | `{ written, memory, near, suggestion, staged? }` |
+| `search(query, { scope, k?, tags?, entities?, kind?, since?, until?, minImportance?, includeForgotten?, asOf?, embedding? })` | `{ memories }`, each with `score` and `signals` |
+| `profile(scope, { kind?, limit?, asOf? })` | `{ memories }`, most important first |
+| `list(scope, { kind?, limit?, before?, includeForgotten?, asOf? })` | `{ memories, next }` |
+| `get(id, { asOf? })`, `update(id, fields)`, `forget(id, { reason?, hard? })`, `restore(id, { version? })` | |
+| `history(id)` | `{ versions }` (service key) |
+| `extract(messages, { scope, model, dedup? })` | `{ facts }` |
+| `eraseUser(userId)`, `settings()`, `setSettings({ model, dimension? })` | service key |
+
+```ts
+const run = await fb.agents.run("support chat", { agent: "support" });
+await run.memory.add("Alice is vegetarian", { scope: { user_id: "alice" }, kind: "preference" });
+await run.propose(); // the memory reaches main with the run
+const { memories } = await fb.memory.search("what does she eat?", { scope: { user_id: "alice" } });
+```
+
 ### Everything else
 
 `fb.request(method, path, body?)` calls any route. `await fb.supabase()` returns a supabase-js client for the same
@@ -152,7 +176,10 @@ The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, met
 `with_run`, `get`, `list_runs`, `create`, `list`, `approve`, `reject`, `undo(run_id, skip_changed=False)`;
 `fb.jobs.deploy(**fn)`, `functions`, `invoke(name, payload, delay_s=, run_at=, idempotency_key=, wait=)`, `get`,
 `list`, `cancel`, `retry`, `schedule`; `fb.chat.create_thread(agent, title=, token=, user_id=)`, `threads`,
-`thread`, `delete_thread`, `send(thread_id, content, token=, user_id=, on_event=)`; `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
+`thread`, `delete_thread`, `send(thread_id, content, token=, user_id=, on_event=)`; `fb.memory` and `run.memory`
+(`add(content, scope, kind=, tags=, ...)`, `search(query, scope, k=, ...)`, `profile(scope)`, `list`, `get`,
+`update(id, **fields)`, `forget`, `restore`, `history`, `extract(messages, scope, model)`, `erase_user`, `settings`,
+`set_settings`); `fb.request`, `fb.supabase()` (install `forkbase[supabase]`). Errors raise
 `ForkbaseError` (`status`, `code`, `body`).
 
 Inside a job: `from forkbase import step, sleep, sql, context`.
@@ -181,7 +208,8 @@ final (:result, :outcome, :run) = await server.agents.withRun('close stale carts
 `propose`, `discard`, `refresh`), `fb.jobs` (functions, `invoke`, jobs, `replay`, schedules, triggers), `fb.chat`
 (`createThread`, `threads`, `thread`, `deleteThread`, `send`, `stream`, `resume`), `fb.evals` (suites, `start`,
 `runs`, `run`, `stop`, `compare`, `waitFor`), `fb.vectors` (collections, `upsert`, `items`, `item`, `deleteItem`,
-`query`), `fb.gateway` (connections, actions), `fb.request`. A chat call takes `caller: ChatCaller.token(jwt)` or
+`query`), `fb.gateway` (connections, actions), `fb.memory` and `run.memory` (`add`, `search`, `profile`, `list`, `get`,
+`update`, `forget`, `restore`, `history`, `extract`, `eraseUser`, settings; a `MemoryScope`), `fb.request`. A chat call takes `caller: ChatCaller.token(jwt)` or
 `ChatCaller.userId(id)` (service key) instead of the session. Errors throw `ForkbaseException` (`status`, `code`,
 `message`, `body`). See [sdk/dart/README.md](../sdk/dart/README.md).
 
@@ -205,7 +233,8 @@ let (_, outcome) = try await server.agents.withRun("close stale carts") { run in
 
 The same surface as Dart, in Swift's names: `fb.agents`, `Run`, `fb.jobs`, `fb.chat` (`stream` is an
 `AsyncThrowingStream<ChatEvent, Error>`; `as: .token(jwt)` or `.userId(id)`), `fb.evals`, `fb.vectors` (`query(name,
-.text("...") or .embedding([...]), k:, filter:)`), `fb.gateway`, `fb.request`. Open shapes are `JSONValue`. Errors
+.text("...") or .embedding([...]), k:, filter:)`), `fb.gateway`, `fb.memory` and `run.memory` (`add(_:scope:)`,
+`search(_:scope:)`, `profile`, `list`, `get`, `update`, `forget`, `restore`, `history`, `extract`, `eraseUser`), `fb.request`. Open shapes are `JSONValue`. Errors
 throw `ForkbaseError` (`status`, `code`, `message`, `body`). Add it with SwiftPM:
 `.package(url: "https://github.com/2090-labs/forkbase", from: "0.8.1")`, product `Forkbase`. See
 [sdk/swift/README.md](../sdk/swift/README.md).
@@ -230,7 +259,9 @@ var (_, outcome) = await server.Agents.WithRunAsync("close stale carts", run =>
 ```
 
 `fb.Agents`, `Run`, `fb.Jobs`, `fb.Chat` (`StreamAsync` is an `IAsyncEnumerable<ChatEvent>`; `ChatCaller.Token(jwt)` or
-`ChatCaller.User(id)`), `fb.Evals`, `fb.Vectors`, `fb.Gateway`, `fb.RequestAsync`; every method is `...Async` and
+`ChatCaller.User(id)`), `fb.Evals`, `fb.Vectors`, `fb.Gateway`, `fb.Memory` and `run.Memory` (`AddAsync`, `SearchAsync`,
+`ProfileAsync`, `ListAsync`, `GetAsync`, `UpdateAsync`, `ForgetAsync`, `RestoreAsync`, `HistoryAsync`, `ExtractAsync`,
+`EraseUserAsync`; a `MemoryScope`), `fb.RequestAsync`; every method is `...Async` and
 takes a `CancellationToken`. Open shapes are `JsonNode`. Errors throw `ForkbaseException` (`Status`, `Code`,
 `Message`, `Body`). Targets net8.0. See [sdk/dotnet/README.md](../sdk/dotnet/README.md).
 
@@ -239,6 +270,8 @@ takes a `CancellationToken`. Open shapes are `JsonNode`. Errors throw `ForkbaseE
 - **Keys.** Calls send the key (or a run's `fbr_` token for that run's calls) as `Authorization: Bearer`, and as
   `apikey` unless it is one of Forkbase's own `fb...` tokens. Chat sends the anon or service key as `apikey` and the
   person's token (or the service key) as the bearer.
+- **Memory in a run.** `run.memory` calls `/memory/v1` with the run's `fbr_` token, so its writes are staged in the
+  run; a run read back without its token (`agents.get`) can't use it and says so instead of writing to main.
 - **Proposing.** `propose` answers `merged`, `held` (with the policy's reasons) or `conflict` (409, `code`
   `conflict` or `stale_reads`) without throwing; anything else, such as 403 for an `act_as` run whose person may not
   make the change, throws.
