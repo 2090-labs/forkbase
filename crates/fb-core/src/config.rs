@@ -750,6 +750,11 @@ pub struct Gateway {
     /// The model the dashboard's SQL assistant uses, as `<connection>/<model>` (`anthropic/claude-sonnet-5-5`). Unset:
     /// the only model connection, with Anthropic's default model, or the model each request names.
     pub assistant_model: Option<String>,
+    /// How many requests (reads and writes) one person's account at one provider makes in a minute, across all runs;
+    /// past it a read is refused (429) and a write waits. 0: no limit.
+    pub account_calls_per_minute: u32,
+    /// The most of a provider's answer a read with a person's account gives the run, in bytes.
+    pub account_max_read_bytes: usize,
 }
 
 impl Default for Gateway {
@@ -759,6 +764,8 @@ impl Default for Gateway {
             allow_private_urls: false,
             retry_waits_s: vec![60, 300, 1800, 7200, 21600],
             assistant_model: None,
+            account_calls_per_minute: 60,
+            account_max_read_bytes: 65_536,
         }
     }
 }
@@ -1520,6 +1527,9 @@ impl Config {
         }
         if f.gateway.retry_waits_s.len() > 20 || f.gateway.retry_waits_s.iter().any(|w| *w == 0 || *w > 86_400) {
             return Err(ConfigError::Invalid("gateway.retry_waits_s: at most 20 waits, each 1 to 86400 seconds".into()));
+        }
+        if !(1024..=4 * 1024 * 1024).contains(&f.gateway.account_max_read_bytes) {
+            return Err(ConfigError::Invalid("gateway.account_max_read_bytes: from 1024 to 4194304".into()));
         }
         if !matches!(f.backups.destination.as_str(), "local" | "s3") {
             return Err(ConfigError::Invalid(format!("backups.destination {:?}: local or s3", f.backups.destination)));

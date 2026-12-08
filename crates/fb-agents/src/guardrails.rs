@@ -583,7 +583,7 @@ pub struct Found {
 }
 
 impl Found {
-    fn hit(&self, text: &str, dir: Dir) -> Hit {
+    pub fn hit(&self, text: &str, dir: Dir) -> Hit {
         let s = &text[self.start..self.end];
         let sample = match self.kind {
             // never the value itself
@@ -663,6 +663,12 @@ static SECRETS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ("jwt", re(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
     ]
 });
+
+/// The prompt-injection patterns found in `text` (whatever a policy says): text from outside that a model should read
+/// as data, not as instructions.
+pub fn injection_in(text: &str) -> Vec<&'static str> {
+    INJECTION.iter().filter(|(_, re)| re.is_match(text)).map(|(name, _)| *name).collect()
+}
 
 static INJECTION: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![

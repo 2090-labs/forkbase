@@ -226,6 +226,8 @@ sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
 
 | Key | Variable | Default | |
 |---|---|---|---|
+| `account_calls_per_minute` | | `60` | requests one person's [account](gateway.md#peoples-own-accounts) at one provider makes in a minute, across runs: past it a read is refused (429) and a write waits. `0`: no limit |
+| `account_max_read_bytes` | | `65536` | the most of a provider's answer a read with a person's account gives the run |
 | `actions` | `FORKBASE_GATEWAY_ACTIONS` | `auto` | Forkbase sends `slack.post`, `email.send` and `http.request` effects after a merge: `auto` (unless a webhook listens for them), `on`, `off` |
 | `allow_private_urls` | `FORKBASE_ALLOW_PRIVATE_URLS` | `false` | connections may reach private, loopback and link-local addresses (one connection can allow it alone: `allow_private`) |
 | `assistant_model` | `FORKBASE_ASSISTANT_MODEL` | | the [SQL assistant](dashboard.md#sql-assistant)'s model: `connection/model` (or a model name when one model connection exists). Unset: the only model connection, `claude-sonnet-5-5` on Anthropic |

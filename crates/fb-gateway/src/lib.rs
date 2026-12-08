@@ -20,6 +20,7 @@
 //! Every `/gateway/v1` route takes the service key (the dashboard's admins reach it through the team gate), except
 //! `/accounts`: a person manages their own accounts with their own token.
 
+mod account_runs;
 pub mod accounts;
 mod actions;
 mod complete;
@@ -87,7 +88,7 @@ impl Gateway {
     pub fn new(db: Db, auth: Auth, agents: Option<Agents>, s: Setup) -> Gateway {
         let connections = Connections::new(db.clone(), &s.secret, s.cfg.allow_private_urls);
         let tools = Tools::new(db.clone(), connections.clone());
-        let accounts = Accounts::new(db.clone(), connections.clone(), &s.secret);
+        let accounts = Accounts::new(db.clone(), connections.clone(), &s.secret, &s.cfg);
         Gateway {
             inner: Arc::new(Inner {
                 db,
