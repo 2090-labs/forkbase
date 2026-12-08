@@ -1,7 +1,9 @@
 //! The model gateway (`/llm/v1`): agents call models through Forkbase with their run's (or agent's) token, never a
-//! provider's key. Two formats pass through as they are: Anthropic's Messages (`POST /llm/v1/messages`, to `anthropic`
-//! connections) and OpenAI's Chat Completions (`POST /llm/v1/chat/completions`, to `openai` and `openai_compatible`
-//! connections). Forkbase checks the policy's `models` and budgets, swaps the token for the connection's key,
+//! provider's key. Three formats pass through as they are: Anthropic's Messages (`POST /llm/v1/messages`, to
+//! `anthropic` connections), OpenAI's Chat Completions (`POST /llm/v1/chat/completions`) and OpenAI's Responses
+//! (`POST /llm/v1/responses`, stateless: `store` false, no `previous_response_id`, `conversation`, `background` or
+//! `prompt`; hosted tools only when the policy's `model_tools` allows them), both to `openai` and `openai_compatible`
+//! connections. Forkbase checks the policy's `models` and budgets, swaps the token for the connection's key,
 //! streams the answer back unchanged, and counts tokens and cost on the run.
 //!
 //! - **Model:** `connection/model` (`anthropic/claude-sonnet-5-5`), or a bare model when only one connection speaks
@@ -10,7 +12,8 @@
 //!   price) must be under `max_cost_usd`, `max_tokens` and the agent's `agent_daily_cost_usd`; a token budget lowers
 //!   the call's `max_tokens` to what is left. One call can still go past a cost budget by what it costs.
 //! - **Metering:** from the answer's `usage` (the final SSE events when streamed; `stream_options.include_usage` is
-//!   asked of OpenAI). No usage: the call is `unmetered`, never failed.
+//!   asked of OpenAI's Chat Completions; a Responses stream's terminal event carries it). No usage: the call is
+//!   `unmetered`, never failed.
 //! - **Guardrails:** the policy's `[forkbase.guardrails]` (`fb_agents::guardrails`): `max_model_calls`; content rules on
 //!   what is sent (redacted before it leaves, or the call refused) and on a whole answer (redacted, or refused after it
 //!   is paid for). A streamed answer is passed on as it comes and read when it ends: what an output rule would redact
@@ -24,7 +27,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use crate::guard;
+use crate::guard::{self, Shape};
 use fb_agents::guardrails::{Act, Dir, Guardrails, Hit, worst};
 use fb_agents::usage::{Price, Spend, Spender, day_of, dollars, micros, usd};
 use fb_agents::{Fail, Res};
@@ -50,19 +53,37 @@ const MAX_ANSWER: usize = 32 << 20;
 enum Format {
     Anthropic,
     OpenAi,
+    /// OpenAI's Responses API.
+    Responses,
 }
 
 impl Format {
     fn kinds(self) -> &'static [&'static str] {
         match self {
             Format::Anthropic => &["anthropic"],
-            Format::OpenAi => &["openai", "openai_compatible"],
+            Format::OpenAi | Format::Responses => &["openai", "openai_compatible"],
         }
     }
     fn path(self) -> &'static str {
         match self {
             Format::Anthropic => "messages",
             Format::OpenAi => "chat/completions",
+            Format::Responses => "responses",
+        }
+    }
+    fn shape(self) -> Shape {
+        match self {
+            Format::Anthropic => Shape::Anthropic,
+            Format::OpenAi => Shape::Chat,
+            Format::Responses => Shape::Responses,
+        }
+    }
+    /// The name a ledger entry gives it.
+    fn name(self) -> &'static str {
+        match self {
+            Format::Anthropic => "anthropic",
+            Format::OpenAi => "openai",
+            Format::Responses => "openai_responses",
         }
     }
 }
@@ -106,6 +127,9 @@ pub fn router(g: Gateway) -> Router {
     Router::new()
         .route(&format!("{PREFIX}/messages"), post(messages))
         .route(&format!("{PREFIX}/chat/completions"), post(chat))
+        .route(&format!("{PREFIX}/responses"), post(responses))
+        .route(&format!("{PREFIX}/responses/{{id}}"), get(not_stored).delete(not_stored))
+        .route(&format!("{PREFIX}/responses/{{id}}/{{what}}"), get(not_stored).post(not_stored))
         .route(&format!("{PREFIX}/models"), get(models))
         .with_state(g)
 }
@@ -116,7 +140,7 @@ fn refusal(f: Format, e: Fail) -> Response {
     let status = e.status;
     let body = match f {
         Format::Anthropic => json!({ "type": "error", "error": { "type": e.code, "message": e.message }, "code": e.code }),
-        Format::OpenAi => json!({ "error": { "message": e.message, "type": e.code, "code": e.code } }),
+        Format::OpenAi | Format::Responses => json!({ "error": { "message": e.message, "type": e.code, "code": e.code } }),
     };
     (status, Json(body)).into_response()
 }
@@ -127,6 +151,101 @@ async fn messages(State(g): State<Gateway>, h: HeaderMap, b: Bytes) -> Response 
 
 async fn chat(State(g): State<Gateway>, h: HeaderMap, b: Bytes) -> Response {
     g.call(Format::OpenAi, &h, b).await.unwrap_or_else(|e| refusal(Format::OpenAi, e))
+}
+
+async fn responses(State(g): State<Gateway>, h: HeaderMap, b: Bytes) -> Response {
+    g.call(Format::Responses, &h, b).await.unwrap_or_else(|e| refusal(Format::Responses, e))
+}
+
+/// `GET/DELETE /llm/v1/responses/{id}` and the rest: Forkbase keeps no responses.
+async fn not_stored() -> Response {
+    refusal(
+        Format::Responses,
+        Fail::new(
+            StatusCode::NOT_FOUND,
+            "responses_not_stored",
+            "Forkbase passes Responses through statelessly (store: false): there is no stored response to read, cancel or delete",
+        ),
+    )
+}
+
+/// The tool types a Responses call may always declare: those the caller runs itself.
+const CLIENT_TOOLS: &[&str] = &["function", "custom", "namespace"];
+
+/// The tool types `tools` declares (a `namespace`'s inner tools too, and `tool_search` as `tool_search:client` or
+/// `tool_search:server`), or the first tool with no type.
+fn tool_types(tools: &[Value], out: &mut Vec<String>) -> Result<(), String> {
+    for t in tools {
+        let Some(ty) = t["type"].as_str() else { return Err("a tool has no type".into()) };
+        match ty {
+            "tool_search" => out.push(format!("tool_search:{}", t["execution"].as_str().unwrap_or("server"))),
+            "shell" if t["environment"]["type"] == "local" => out.push("shell:local".into()),
+            _ => out.push(ty.to_string()),
+        }
+        if ty == "namespace"
+            && let Some(inner) = t["tools"].as_array()
+        {
+            tool_types(inner, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a tool type may be declared: the tools the caller runs always; the rest (hosted at the provider, or acting
+/// on a machine Forkbase doesn't govern) when the policy's `model_tools` names them.
+fn tool_allowed(allowed: Option<&[String]>, ty: &str) -> bool {
+    if CLIENT_TOOLS.contains(&ty) || ty == "tool_search:client" {
+        return true;
+    }
+    let base = ty.split(':').next().unwrap_or(ty);
+    allowed.is_some_and(|list| list.iter().any(|a| a == ty || a == base))
+}
+
+/// Checks a Responses call for what Forkbase doesn't pass through, and sets `store` false.
+fn responses_policy(model_tools: Option<&[String]>, body: &mut Value) -> Res<()> {
+    let bad = |code: &'static str, why: &'static str| Err(Fail::new(StatusCode::BAD_REQUEST, code, why));
+    if body["background"] == true {
+        return bad("responses_background", "background responses aren't passed through: call without background");
+    }
+    if !body["previous_response_id"].is_null() || body.get("conversation").is_some_and(|c| !c.is_null()) {
+        return bad(
+            "responses_state",
+            "Forkbase passes Responses through statelessly: send the whole conversation in input (the OpenAI Agents SDK does by default), without previous_response_id or conversation",
+        );
+    }
+    if body.get("prompt").is_some_and(|p| !p.is_null()) {
+        return bad("responses_prompt", "stored prompts aren't passed through: send instructions and input");
+    }
+    match &body["store"] {
+        Value::Null | Value::Bool(false) => body["store"] = json!(false),
+        _ => return bad("responses_store", "Forkbase passes Responses through with store: false: leave store out or set it false"),
+    }
+    let mut types = vec![];
+    if let Some(tools) = body["tools"].as_array() {
+        tool_types(tools, &mut types).map_err(Fail::bad)?;
+    }
+    for ty in &types {
+        if !tool_allowed(model_tools, ty) {
+            return Err(Fail::new(
+                StatusCode::FORBIDDEN,
+                "tool_not_allowed",
+                format!("`{ty}` runs at the provider (or on a machine Forkbase doesn't govern), outside the run's held effects: the policy's model_tools can allow it"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Chat Completions' one hosted tool: `web_search_options` on search models.
+fn chat_policy(model_tools: Option<&[String]>, body: &Value) -> Res<()> {
+    if body.get("web_search_options").is_some_and(|v| !v.is_null()) && !tool_allowed(model_tools, "web_search") {
+        return Err(Fail::new(
+            StatusCode::FORBIDDEN,
+            "tool_not_allowed",
+            "web_search_options searches at the provider, outside the run's held effects: the policy's model_tools can allow web_search",
+        ));
+    }
+    Ok(())
 }
 
 /// The caller's token: `x-api-key`, or `Authorization: Bearer`.
@@ -161,13 +280,20 @@ const EMBED_BATCH: usize = 128;
 struct Usage {
     /// Input not read from or written to a cache.
     input: Option<i64>,
-    /// Input written to the provider's cache (Anthropic).
+    /// Input written to the provider's cache, priced at 1.25 times input (Anthropic's 5 minutes, OpenAI's 30).
     cache_write: i64,
+    /// Input written to OpenAI's 12-hour cache, priced at 2.5 times input.
+    cache_write_long: i64,
     /// Input read from the provider's cache.
     cache_read: i64,
     output: Option<i64>,
     /// The model that answered.
     model: Option<String>,
+    /// Responses: the response's id, status, reasoning tokens and `tool_usage`.
+    response_id: Option<String>,
+    status: Option<String>,
+    reasoning: Option<i64>,
+    tool_usage: Option<Value>,
 }
 
 impl Usage {
@@ -176,11 +302,11 @@ impl Usage {
     }
     /// All input tokens.
     fn input_total(&self) -> i64 {
-        self.input.unwrap_or(0) + self.cache_write + self.cache_read
+        self.input.unwrap_or(0) + self.cache_write + self.cache_write_long + self.cache_read
     }
-    /// The cost at `p`, in micro-dollars: cache writes at 1.25 times the input price.
+    /// The cost at `p`, in micro-dollars: cache writes at 1.25 times the input price (2.5 for 12-hour writes).
     fn cost(&self, p: &Price) -> i64 {
-        p.cost(self.input.unwrap_or(0) + self.cache_write * 5 / 4, self.output.unwrap_or(0), self.cache_read)
+        p.cost(self.input.unwrap_or(0) + self.cache_write * 5 / 4 + self.cache_write_long * 5 / 2, self.output.unwrap_or(0), self.cache_read)
     }
 
     /// Takes what one JSON object (an answer, or one SSE event's data) says.
@@ -214,48 +340,156 @@ impl Usage {
                 }
                 let u = &v["usage"];
                 if let Some(p) = u["prompt_tokens"].as_i64() {
-                    let cached = u["prompt_tokens_details"]["cached_tokens"].as_i64().unwrap_or(0).clamp(0, p);
-                    self.input = Some(p - cached);
+                    let d = &u["prompt_tokens_details"];
+                    let cached = d["cached_tokens"].as_i64().unwrap_or(0).clamp(0, p);
+                    let written = d["cache_write_tokens"].as_i64().unwrap_or(0).clamp(0, p - cached);
+                    self.input = Some(p - cached - written);
                     self.cache_read = cached;
+                    self.cache_write = written;
                 }
                 if let Some(n) = u["completion_tokens"].as_i64() {
                     self.output = Some(n);
                 }
             }
+            Format::Responses => {
+                // a whole answer (`object: "response"`), or a stream event: only the terminal ones carry usage
+                let r = if v["response"].is_object() { &v["response"] } else { v };
+                if let Some(m) = r["model"].as_str() {
+                    self.model = Some(m.to_string());
+                }
+                if let Some(id) = r["id"].as_str() {
+                    self.response_id = Some(id.to_string());
+                }
+                if let Some(st) = r["status"].as_str() {
+                    self.status = Some(st.to_string());
+                }
+                if r["tool_usage"].is_object() {
+                    self.tool_usage = Some(r["tool_usage"].clone());
+                }
+                let u = &r["usage"];
+                if let Some(total) = u["input_tokens"].as_i64() {
+                    let d = &u["input_tokens_details"];
+                    let read = d["cached_tokens"].as_i64().unwrap_or(0).clamp(0, total);
+                    let long = d["cache_write_tokens_details"]["ttl_12h_tokens"].as_i64().unwrap_or(0);
+                    // with no breakdown, every write is a 30-minute write
+                    let short = d["cache_write_tokens_details"]["ttl_30m_tokens"]
+                        .as_i64()
+                        .unwrap_or_else(|| d["cache_write_tokens"].as_i64().unwrap_or(0) - long);
+                    let short = short.clamp(0, total - read);
+                    let long = long.clamp(0, total - read - short);
+                    self.input = Some(total - read - short - long);
+                    self.cache_read = read;
+                    self.cache_write = short;
+                    self.cache_write_long = long;
+                }
+                if let Some(n) = u["output_tokens"].as_i64() {
+                    self.output = Some(n);
+                }
+                if let Some(n) = u["output_tokens_details"]["reasoning_tokens"].as_i64() {
+                    self.reasoning = Some(n);
+                }
+            }
         }
+    }
+
+    /// The error a Responses answer or event reports: `response.failed` (its `response.error`), or an `error` event.
+    fn failure(f: Format, v: &Value) -> Option<String> {
+        if f != Format::Responses {
+            return None;
+        }
+        let r = if v["response"].is_object() { &v["response"] } else { v };
+        if v["type"] == "error" {
+            return Some(v["message"].as_str().or(v["error"]["message"].as_str()).unwrap_or("the provider reported an error").to_string());
+        }
+        if v["type"] == "response.failed" || (v["type"].is_null() && r["status"] == "failed") {
+            return Some(r["error"]["message"].as_str().unwrap_or("the response failed").to_string());
+        }
+        None
     }
 }
 
-/// Reads SSE `data:` lines as they stream past, for their usage. Lines are kept across chunks; one longer than 1 MB
-/// is skipped.
+/// The `usage` object in the tail of a JSON line too long to parse whole (a Responses terminal event repeats the
+/// whole response): the last balanced `"usage":{...}` in it.
+fn usage_in_tail(tail: &[u8]) -> Option<Value> {
+    let t = String::from_utf8_lossy(tail);
+    let at = t.rfind("\"usage\":{")? + "\"usage\":".len();
+    let bytes = t[at..].as_bytes();
+    let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            match b {
+                _ if esc => esc = false,
+                b'\\' => esc = true,
+                b'"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return serde_json::from_str(&t[at..at + i + 1]).ok();
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The longest SSE line read whole.
+const MAX_LINE: usize = 1 << 20;
+/// What is kept of a longer line: its end, where a Responses terminal event puts `usage`.
+const TAIL: usize = 64 << 10;
+
+/// Reads SSE `data:` lines as they stream past, for their usage. Lines are kept across chunks; of one longer than
+/// 1 MB only the last 64 KB is kept, for a Responses `usage` at its end.
 struct Sse {
     format: Format,
     line: Vec<u8>,
     skipping: bool,
     usage: Usage,
+    /// The error a Responses stream reported (`response.failed`, `error`).
+    failed: Option<String>,
     /// The answer's text, kept (to 1 MB) when output guardrails read it at the end.
     text: Option<String>,
 }
 
 impl Sse {
     fn new(format: Format) -> Sse {
-        Sse { format, line: vec![], skipping: false, usage: Usage::default(), text: None }
+        Sse { format, line: vec![], skipping: false, usage: Usage::default(), failed: None, text: None }
     }
     fn feed(&mut self, chunk: &[u8]) {
         for &b in chunk {
             if b == b'\n' {
-                if !self.skipping {
+                if self.skipping {
+                    self.take_tail();
+                } else {
                     self.take_line();
                 }
                 self.line.clear();
                 self.skipping = false;
-            } else if !self.skipping {
+            } else {
                 self.line.push(b);
-                if self.line.len() > 1 << 20 {
-                    self.line.clear();
+                if self.skipping && self.line.len() > 2 * TAIL {
+                    self.line.drain(..self.line.len() - TAIL);
+                } else if !self.skipping && self.line.len() > MAX_LINE {
+                    self.line.drain(..self.line.len() - TAIL);
                     self.skipping = true;
                 }
             }
+        }
+    }
+    /// The end of a line too long to parse: a Responses terminal event's `usage`.
+    fn take_tail(&mut self) {
+        if self.format != Format::Responses {
+            return;
+        }
+        if let Some(u) = usage_in_tail(&self.line) {
+            self.usage.read(Format::Responses, &json!({ "usage": u }));
         }
     }
     fn take_line(&mut self) {
@@ -268,10 +502,13 @@ impl Sse {
         }
         if let Ok(v) = serde_json::from_str::<Value>(data) {
             self.usage.read(self.format, &v);
+            if let Some(e) = Usage::failure(self.format, &v) {
+                self.failed = Some(e);
+            }
             if let Some(t) = &mut self.text
                 && t.len() < 1 << 20
             {
-                guard::delta_text(self.format == Format::Anthropic, &v, t);
+                guard::delta_text(self.format.shape(), &v, t);
             }
         }
     }
@@ -342,11 +579,16 @@ impl Call {
                 "model": self.model,
                 "connection": self.connection,
                 "provider": self.kind,
-                "format": match self.format { Format::Anthropic => "anthropic", Format::OpenAi => "openai" },
+                "format": self.format.name(),
                 "response_model": usage.model,
                 "input_tokens": usage.metered().then_some(spend.input_tokens),
                 "output_tokens": usage.output,
                 "cached_input_tokens": usage.cache_read,
+                "cache_write_tokens": usage.cache_write + usage.cache_write_long,
+                "reasoning_tokens": usage.reasoning,
+                "response_id": usage.response_id,
+                "response_status": usage.status,
+                "tool_usage": usage.tool_usage,
                 "cost_usd": cost.map(usd),
                 "cost_micros": cost,
                 "status": self.status,
@@ -535,6 +777,15 @@ impl Gateway {
                 Fail::new(StatusCode::FORBIDDEN, "model_not_allowed", format!("{}/{model} isn't in the policy's models", conn.name)),
             ));
         }
+        let model_tools = who.rules.model_tools.as_deref();
+        let checked = match f {
+            Format::Responses => responses_policy(model_tools, &mut body),
+            Format::OpenAi => chat_policy(model_tools, &body),
+            Format::Anthropic => Ok(()),
+        };
+        if let Err(e) = checked {
+            return Err(self.refuse(&who, &asked_model, e));
+        }
         let price = agents.price_of(&model).await?;
         let spent = match &who.run {
             Some(r) => agents.run_spend(r).await?,
@@ -569,7 +820,7 @@ impl Gateway {
             ));
         }
         if g.checks_content() {
-            let hits = guard::apply(&g, Dir::Input, &mut body, guard::input, f == Format::Anthropic);
+            let hits = guard::apply(&g, Dir::Input, &mut body, guard::input, f.shape());
             if !hits.is_empty() {
                 self.guarded(&who, &hits).await;
             }
@@ -586,6 +837,7 @@ impl Gateway {
             Format::OpenAi if body.get("max_completion_tokens").is_some() => "max_completion_tokens",
             Format::OpenAi if conn.kind == "openai" && body.get("max_tokens").is_none() => "max_completion_tokens",
             Format::OpenAi => "max_tokens",
+            Format::Responses => "max_output_tokens",
         };
         let asked = body[limit_key].as_i64();
         let (hold, allowed) = match self.reserve(&who, &spent, day.as_ref(), price.as_ref(), b.len(), asked) {
@@ -600,7 +852,7 @@ impl Gateway {
             body[limit_key] = json!(n);
         }
         let stream = stream_asked;
-        if stream && conn.kind == "openai" {
+        if stream && f == Format::OpenAi && conn.kind == "openai" {
             body["stream_options"]["include_usage"] = json!(true);
         }
         let base = conn.base().ok_or_else(|| Fail::internal(format!("connection {} has no base_url", conn.name)))?;
@@ -622,7 +874,7 @@ impl Gateway {
                     req = req.header("anthropic-beta", beta.clone());
                 }
             }
-            Format::OpenAi => {
+            Format::OpenAi | Format::Responses => {
                 if let Some(k) = conn.secret_str("api_key") {
                     req = req.bearer_auth(k);
                 }
@@ -715,16 +967,20 @@ impl Gateway {
             }
         }
         let mut usage = Usage::default();
+        let mut failed = None;
         if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
             if status.is_success() {
                 usage.read(f, &v);
+                failed = Usage::failure(f, &v);
             }
         } else if is_sse {
             let mut sse = Sse::new(f);
             sse.feed(&bytes);
+            sse.feed(b"\n");
             usage = sse.usage;
+            failed = sse.failed;
         }
-        call.finish(usage, error.clone()).await;
+        call.finish(usage, error.clone().or(failed)).await;
         if let Some(e) = error {
             return Err(Fail::new(StatusCode::BAD_GATEWAY, "provider_failed", e));
         }
@@ -732,7 +988,7 @@ impl Gateway {
             && g.checks_output()
             && let Ok(mut answer) = serde_json::from_slice::<Value>(&bytes)
         {
-            let hits = guard::apply(&g, Dir::Output, &mut answer, guard::output, f == Format::Anthropic);
+            let hits = guard::apply(&g, Dir::Output, &mut answer, guard::output, f.shape());
             if !hits.is_empty() {
                 self.guarded(&who, &hits).await;
                 if worst(&hits) == Some(Act::Block) {
@@ -768,7 +1024,7 @@ impl Drop for MeterDrop {
         let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(call) = m.call.take() {
             let usage = m.sse.usage.clone();
-            let failed = m.failed.take();
+            let failed = m.failed.take().or_else(|| m.sse.failed.take());
             let gw = call.g.clone();
             let guard = m.guard.take();
             let text = m.sse.text.take();
@@ -823,7 +1079,7 @@ async fn models(State(g): State<Gateway>, h: HeaderMap) -> Response {
                 "openai" | "openai_compatible" => "openai",
                 _ => continue,
             };
-            conns.push(json!({ "connection": name, "kind": kind, "format": format }));
+            conns.push(json!({ "connection": name, "kind": kind, "format": format, "routes": if format == "openai" { json!(["chat/completions", "responses"]) } else { json!(["messages"]) } }));
             for p in prices["prices"].as_array().into_iter().flatten() {
                 let Some(m) = p["model"].as_str() else { continue };
                 let fits = if format == "anthropic" { m.starts_with("claude-") } else { !m.starts_with("claude-") };
@@ -906,7 +1162,87 @@ mod tests {
         let none = Usage::default();
         assert!(!none.metered());
         let p = Price { input: 1_000_000, output: 2_000_000, cached_input: Some(100_000) };
-        let u = Usage { input: Some(1000), cache_write: 400, cache_read: 1000, output: Some(500), model: None };
+        let u = Usage { input: Some(1000), cache_write: 400, cache_read: 1000, output: Some(500), ..Default::default() };
         assert_eq!(u.cost(&p), 1500 + 1000 + 100);
+    }
+
+    #[test]
+    fn responses_usage() {
+        // the prompt-caching guide's example: 12000 in, 4000 read, 3000 30-minute and 4000 12-hour writes
+        let mut u = Usage::default();
+        u.read(
+            Format::Responses,
+            &json!({ "id": "resp_1", "object": "response", "status": "completed", "model": "gpt-x", "usage": {
+                "input_tokens": 12000,
+                "input_tokens_details": { "cached_tokens": 4000, "cache_write_tokens": 7000, "cache_write_tokens_details": { "ttl_30m_tokens": 3000, "ttl_12h_tokens": 4000 } },
+                "output_tokens": 0, "output_tokens_details": { "reasoning_tokens": 0 } } }),
+        );
+        assert_eq!((u.input, u.cache_read, u.cache_write, u.cache_write_long), (Some(1000), 4000, 3000, 4000));
+        assert_eq!(u.input_total(), 12000);
+        let p = Price { input: 1_000_000, output: 2_000_000, cached_input: Some(100_000) };
+        // 1000 + 3000*1.25 + 4000*2.5 = 14750 input-priced tokens, 4000 read at 0.1
+        assert_eq!(u.cost(&p), 14_750 + 400);
+        assert_eq!(u.response_id.as_deref(), Some("resp_1"));
+        // no breakdown: every write is a 30-minute write
+        let mut u = Usage::default();
+        u.read(Format::Responses, &json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 100, "input_tokens_details": { "cached_tokens": 10, "cache_write_tokens": 20 }, "output_tokens": 5 } } }));
+        assert_eq!((u.input, u.cache_read, u.cache_write, u.output), (Some(70), 10, 20, Some(5)));
+        // created and in_progress carry no usage
+        let mut u = Usage::default();
+        u.read(Format::Responses, &json!({ "type": "response.created", "response": { "status": "in_progress", "usage": null } }));
+        assert!(!u.metered());
+        // Chat Completions' cache writes are counted too
+        let mut u = Usage::default();
+        u.read(Format::OpenAi, &json!({ "usage": { "prompt_tokens": 100, "completion_tokens": 1, "prompt_tokens_details": { "cached_tokens": 30, "cache_write_tokens": 50 } } }));
+        assert_eq!((u.input, u.cache_read, u.cache_write), (Some(20), 30, 50));
+    }
+
+    #[test]
+    fn responses_streams() {
+        let mut s = Sse::new(Format::Responses);
+        s.text = Some(String::new());
+        let text = "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\",\"usage\":null}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"delta\":\"Approve \"}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"delta\":\"claim c1.\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-x\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Approve claim c1.\"}]}],\"usage\":{\"input_tokens\":1200,\"input_tokens_details\":{\"cached_tokens\":200},\"output_tokens\":9}}}\n\n";
+        for c in text.as_bytes().chunks(11) {
+            s.feed(c);
+        }
+        assert_eq!((s.usage.input, s.usage.cache_read, s.usage.output), (Some(1000), 200, Some(9)));
+        assert_eq!(s.text.as_deref(), Some("Approve claim c1."), "the terminal event's text isn't read twice");
+        assert!(s.failed.is_none());
+        let mut f = Sse::new(Format::Responses);
+        f.feed(b"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"boom\"},\"usage\":null}}\n\n");
+        assert_eq!(f.failed.as_deref(), Some("boom"));
+        // a terminal event over 1 MB: its usage is read from the line's tail
+        let mut h = Sse::new(Format::Responses);
+        let long = "x".repeat(1_500_000);
+        let line = format!("data: {{\"type\":\"response.completed\",\"response\":{{\"output\":[{{\"type\":\"message\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{long}\"}}]}}],\"usage\":{{\"input_tokens\":50,\"input_tokens_details\":{{\"cached_tokens\":0}},\"output_tokens\":400000}}}}}}\n\n");
+        for c in line.as_bytes().chunks(65_536) {
+            h.feed(c);
+        }
+        assert_eq!((h.usage.input, h.usage.output), (Some(50), Some(400_000)));
+    }
+
+    #[test]
+    fn responses_requests() {
+        let mut ok = json!({ "model": "m", "input": "hi", "tools": [{ "type": "function", "name": "f" }, { "type": "namespace", "tools": [{ "type": "function", "name": "g" }] }] });
+        responses_policy(None, &mut ok).unwrap();
+        assert_eq!(ok["store"], false);
+        let code = |mut b: Value, allow: Option<&[String]>| responses_policy(allow, &mut b).unwrap_err().code;
+        assert_eq!(code(json!({ "previous_response_id": "resp_1" }), None), "responses_state");
+        assert_eq!(code(json!({ "conversation": "conv_1" }), None), "responses_state");
+        assert_eq!(code(json!({ "background": true }), None), "responses_background");
+        assert_eq!(code(json!({ "store": true }), None), "responses_store");
+        assert_eq!(code(json!({ "prompt": { "id": "p" } }), None), "responses_prompt");
+        assert_eq!(code(json!({ "tools": [{ "type": "web_search" }] }), None), "tool_not_allowed");
+        assert_eq!(code(json!({ "tools": [{ "type": "mcp", "server_url": "https://x" }] }), None), "tool_not_allowed");
+        assert_eq!(code(json!({ "tools": [{ "type": "namespace", "tools": [{ "type": "code_interpreter" }] }] }), None), "tool_not_allowed");
+        assert_eq!(code(json!({ "tools": [{ "type": "shell", "environment": { "type": "local" } }] }), None), "tool_not_allowed");
+        assert_eq!(code(json!({ "tools": [{ "name": "untyped" }] }), None), "bad_request");
+        let allow = vec!["function".to_string(), "web_search".to_string()];
+        responses_policy(Some(&allow), &mut json!({ "tools": [{ "type": "web_search" }, { "type": "function", "name": "f" }] })).unwrap();
+        responses_policy(None, &mut json!({ "tools": [{ "type": "tool_search", "execution": "client" }] })).unwrap();
+        assert_eq!(code(json!({ "tools": [{ "type": "tool_search" }] }), None), "tool_not_allowed");
+        assert!(chat_policy(None, &json!({ "web_search_options": {} })).is_err());
+        assert!(chat_policy(Some(&allow), &json!({ "web_search_options": {} })).is_ok());
+        assert!(chat_policy(None, &json!({ "messages": [] })).is_ok());
     }
 }

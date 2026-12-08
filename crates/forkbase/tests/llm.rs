@@ -1,7 +1,8 @@
 //! The model gateway (M11) end to end in both database modes, against a local stand-in for Anthropic, OpenAI and an
 //! OpenAI-compatible server: calls with a run's token reach the provider with the connection's key (never the
 //! token), streams pass through byte for byte, usage and cost land on the run, the policy's `models` and budgets
-//! refuse calls, hold or reject the run when it is proposed, and `max_tokens` is lowered to the tokens left.
+//! refuse calls, hold or reject the run when it is proposed, and `max_tokens` is lowered to the tokens left. OpenAI's
+//! Responses pass through statelessly: `store` false, state and hosted tools refused, usage from the terminal event.
 
 use crate::common::*;
 use axum::body::Bytes;
@@ -31,12 +32,71 @@ fn anthropic_sse(model: &str, max: i64) -> String {
     .concat()
 }
 
+/// A Responses answer: a message, or a call of the first function tool when the input doesn't end in its output.
+fn responses_answer(v: &Value) -> Value {
+    let model = v["model"].as_str().unwrap_or_default();
+    let max = v["max_output_tokens"].as_i64().unwrap_or(500);
+    let last_is_output = v["input"].as_array().and_then(|a| a.last()).is_some_and(|i| i["type"] == "function_call_output");
+    let tool = v["tools"].as_array().and_then(|t| t.iter().find(|t| t["type"] == "function")).map(|t| t["name"].clone());
+    let output = match tool {
+        Some(name) if !last_is_output => json!([{ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": name, "arguments": "{\"id\":\"c1\"}", "status": "completed" }]),
+        _ => json!([{ "type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{ "type": "output_text", "text": if model == "gpt-huge" { "y".repeat(1_200_000) } else { "Approve claim c1.".to_string() }, "annotations": [] }] }]),
+    };
+    let (status, usage) = match model {
+        "gpt-failed" => ("failed", Value::Null),
+        "gpt-incomplete" => ("incomplete", json!({ "input_tokens": 1200, "input_tokens_details": { "cached_tokens": 200, "cache_write_tokens": 0 }, "output_tokens": max.min(500), "output_tokens_details": { "reasoning_tokens": 50 }, "total_tokens": 1200 + max.min(500) })),
+        _ => ("completed", json!({ "input_tokens": 1200, "input_tokens_details": { "cached_tokens": 200, "cache_write_tokens": 0 }, "output_tokens": max.min(500), "output_tokens_details": { "reasoning_tokens": 50 }, "total_tokens": 1200 + max.min(500) })),
+    };
+    let mut r = json!({ "id": "resp_1", "object": "response", "status": status, "model": model, "output": output, "usage": usage });
+    if model == "gpt-failed" {
+        r["error"] = json!({ "code": "server_error", "message": "boom" });
+    }
+    if model == "gpt-incomplete" {
+        r["incomplete_details"] = json!({ "reason": "max_output_tokens" });
+    }
+    r
+}
+
+/// The Responses stream the stand-in sends for `v`, as is.
+fn responses_sse(v: &Value) -> String {
+    let done = responses_answer(v);
+    let mut start = done.clone();
+    start["status"] = json!("in_progress");
+    start["usage"] = Value::Null;
+    start["output"] = json!([]);
+    let terminal = match done["status"].as_str() {
+        Some("failed") => "response.failed",
+        Some("incomplete") => "response.incomplete",
+        _ => "response.completed",
+    };
+    let events = [
+        json!({ "type": "response.created", "response": start }),
+        json!({ "type": "response.in_progress", "response": start }),
+        json!({ "type": "response.output_item.added", "output_index": 0, "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] } }),
+        json!({ "type": "response.content_part.added", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "" } }),
+        json!({ "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "Approve " }),
+        json!({ "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "claim c1." }),
+        json!({ "type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": "Approve claim c1." }),
+        json!({ "type": "response.content_part.done", "output_index": 0, "content_index": 0 }),
+        json!({ "type": "response.output_item.done", "output_index": 0 }),
+        json!({ "type": terminal, "response": done }),
+    ];
+    events
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut e)| {
+            e["sequence_number"] = json!(i);
+            format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap())
+        })
+        .collect()
+}
+
 /// What the stand-in was sent: (path, headers as text, body).
 type Got = Arc<Mutex<Vec<(String, String, Value)>>>;
 
 async fn provider() -> (String, Got) {
     let got: Got = Arc::default();
-    let (g1, g2, g3) = (got.clone(), got.clone(), got.clone());
+    let (g1, g2, g3, g4, g5) = (got.clone(), got.clone(), got.clone(), got.clone(), got.clone());
     let headers_of = |h: &HeaderMap| h.iter().map(|(k, v)| format!("{k}: {}", v.to_str().unwrap_or(""))).collect::<Vec<_>>().join("\n");
     let app = axum::Router::new()
         .route(
@@ -93,6 +153,35 @@ async fn provider() -> (String, Got) {
             }),
         )
         .route(
+            "/openai/v1/responses",
+            axum::routing::post(move |h: HeaderMap, b: Bytes| {
+                let g = g4.clone();
+                async move {
+                    let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+                    g.lock().unwrap().push(("openai_responses".into(), headers_of(&h), v.clone()));
+                    if h.get("authorization").and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {OPENAI_KEY}")) {
+                        return (StatusCode::UNAUTHORIZED, "no").into_response();
+                    }
+                    if v["stream"] == true {
+                        return ([("content-type", "text/event-stream")], responses_sse(&v)).into_response();
+                    }
+                    axum::Json(responses_answer(&v)).into_response()
+                }
+            }),
+        )
+        .route(
+            "/compat/v1/responses",
+            axum::routing::post(move |h: HeaderMap, b: Bytes| {
+                let g = g5.clone();
+                async move {
+                    let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+                    g.lock().unwrap().push(("compat_responses".into(), headers_of(&h), v.clone()));
+                    // a local server that reports no usage
+                    axum::Json(json!({ "id": "resp_9", "object": "response", "status": "completed", "model": v["model"], "output": [] }))
+                }
+            }),
+        )
+        .route(
             "/compat/v1/chat/completions",
             axum::routing::post(move |h: HeaderMap, b: Bytes| {
                 let g = g3.clone();
@@ -143,6 +232,20 @@ impl T {
         self.seen.lock().unwrap().push(t.clone());
         (s, h, t)
     }
+    /// The run's `llm` ledger entries, once there are `n` that `keep` keeps (entries are written after the spend).
+    async fn llm_entries(&self, run: &str, token: &str, n: usize, keep: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            let (_, v) = self.call(M::GET, &format!("/agents/v1/runs/{run}/ledger"), token, None).await;
+            let got: Vec<Value> = v["entries"].as_array().into_iter().flatten().filter(|e| e["kind"] == "llm" && keep(e)).cloned().collect();
+            if got.len() >= n {
+                return got;
+            }
+            last = v;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("run {run} never had {n} such llm entries: {last}");
+    }
     /// A run of `agent`: (id, token).
     async fn open(&self, agent: &str) -> (String, String) {
         let (s, run) = self.svc(M::POST, "/agents/v1/runs", Some(json!({ "agent": agent }))).await;
@@ -172,6 +275,11 @@ const CAPPED: &str = "max_rows = 100\n\
     models = [\"anthropic/*\", \"openai/gpt-test\"]\n\
     max_cost_usd = 0.01\n";
 
+const HOSTED: &str = "max_rows = 100\n\
+    [forkbase]\n\
+    model_tools = [\"web_search\"]\n\
+    max_tokens = 100000\n";
+
 const TOKENS: &str = "max_rows = 100\n\
     [forkbase]\n\
     max_tokens = 1200\n\
@@ -194,6 +302,7 @@ async fn flow(mode: DbMode) {
     std::fs::create_dir_all(data.join("policies")).unwrap();
     std::fs::write(data.join("policies/capped.toml"), CAPPED).unwrap();
     std::fs::write(data.join("policies/tokens.toml"), TOKENS).unwrap();
+    std::fs::write(data.join("policies/hosted.toml"), HOSTED).unwrap();
     let cfg = config_with(mode, data.clone(), pg.as_ref().map(|p| p.url.clone()), None, &[]);
     let r = forkbase::start(cfg).await.unwrap();
     let t = T { base: format!("http://{}", r.addr), http: reqwest::Client::new(), service: r.keys.service_role.clone(), seen: Mutex::default() };
@@ -211,14 +320,14 @@ async fn flow(mode: DbMode) {
     assert_eq!(s, 200, "{v}");
     let haiku = v["prices"].as_array().unwrap().iter().find(|p| p["model"] == "claude-haiku-5-5").cloned().expect("a default price for claude-haiku-5-5");
     assert_eq!((haiku["source"].as_str(), haiku["input_usd"].as_f64()), (Some("default"), Some(0.1)), "{haiku}");
-    for (model, i, o) in [("claude-test", 10.0, 20.0), ("gpt-test", 1.0, 2.0)] {
-        let (s, v) = t.svc(M::PUT, &format!("/gateway/v1/prices/{model}"), Some(json!({ "input_usd": i, "output_usd": o }))).await;
+    for (model, i, o) in [("claude-test", 10.0, 20.0), ("gpt-test", 1.0, 2.0), ("gpt-resp", 1.0, 2.0)] {
+        let (s, v) = t.svc(M::PUT, &format!("/gateway/v1/prices/{model}"), Some(json!({ "input_usd": i, "output_usd": o, "cached_input_usd": 0.1 }))).await;
         assert_eq!((s, v["source"].as_str()), (200, Some("admin")), "{v}");
     }
     assert_eq!(t.svc(M::PUT, "/gateway/v1/prices/x", Some(json!({ "input_usd": -1, "output_usd": 1 }))).await.0, 400);
 
     t.svc(M::POST, "/platform/v1/sql", Some(json!({ "query": "create table public.notes (id text primary key, body text)" }))).await;
-    for (name, policy) in [("free", None), ("capped", Some("capped")), ("counted", Some("tokens"))] {
+    for (name, policy) in [("free", None), ("capped", Some("capped")), ("counted", Some("tokens")), ("hosted", Some("hosted"))] {
         let mut b = json!({ "name": name });
         if let Some(p) = policy {
             b["policy"] = json!(p);
@@ -371,6 +480,88 @@ async fn flow(mode: DbMode) {
     assert!(m.contains("forkbase_llm_tokens_total{model=\"gpt-test\",direction=\"output\"} 100"), "{m}");
     assert!(m.contains("forkbase_llm_requests_total{model=\"openai/gpt-other\",status=\"refused\"} 1"), "{m}");
     assert!(m.contains("forkbase_llm_first_byte_seconds_count"), "{m}");
+
+    // 5. OpenAI's Responses: stateless, usage from the answer or the stream's terminal event, hosted tools refused
+    let (run5, tok5) = t.open("free").await;
+    let resp = |model: &str, stream: bool| json!({ "model": model, "input": [{ "role": "user", "content": "Should claim c1 be approved?" }], "instructions": "You review claims.", "max_output_tokens": 300, "stream": stream });
+    let (s, h, body) = t.llm("responses", &tok5, true, resp("openai/gpt-resp", false)).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(h.get("x-forkbase-model").and_then(|v| v.to_str().ok()), Some("openai/gpt-resp"));
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((v["object"].as_str(), v["output"][0]["content"][0]["text"].as_str()), (Some("response"), Some("Approve claim c1.")), "{v}");
+    {
+        let g = got.lock().unwrap();
+        let (path, headers, sent) = g.last().unwrap();
+        assert_eq!(path, "openai_responses");
+        assert_eq!((sent["model"].as_str(), &sent["store"]), (Some("gpt-resp"), &json!(false)), "{sent}");
+        assert!(sent.get("stream_options").is_none(), "{sent}");
+        assert!(headers.contains(OPENAI_KEY) && !headers.contains(&tok5), "{headers}");
+    }
+    // streamed: the same bytes; a function tool is answered with a call
+    let mut with_tool = resp("openai/gpt-resp", true);
+    with_tool["tools"] = json!([{ "type": "function", "name": "approve", "parameters": { "type": "object", "properties": {} } }]);
+    let (s, h, body) = t.llm("responses", &tok5, true, with_tool.clone()).await;
+    assert_eq!(s, 200, "{body}");
+    assert!(h.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").starts_with("text/event-stream"));
+    let mut sent = with_tool.clone();
+    sent["model"] = json!("gpt-resp");
+    sent["store"] = json!(false);
+    assert_eq!(body, responses_sse(&sent), "passed on byte for byte");
+    assert!(body.contains("\"type\":\"function_call\""), "{body}");
+    // the stream ends incomplete, still metered; or failed, an error; a compatible server with no usage, unmetered
+    assert_eq!(t.llm("responses", &tok5, true, resp("openai/gpt-incomplete", true)).await.0, 200);
+    assert_eq!(t.llm("responses", &tok5, true, resp("openai/gpt-failed", true)).await.0, 200);
+    let (s, _, body) = t.llm("responses", &tok5, true, resp("local/llama", false)).await;
+    assert_eq!(s, 200, "{body}");
+    // a terminal event over 1 MB: usage is read from its end
+    assert_eq!(t.llm("responses", &tok5, true, resp("openai/gpt-huge", true)).await.0, 200);
+    let u = t.usage(&run5, 6).await;
+    // five metered calls of 1200 in (200 cached), 300 out each; the local one unmetered
+    assert_eq!((u["input_tokens"].as_i64(), u["output_tokens"].as_i64(), u["unmetered"].as_i64()), (Some(4 * 1200), Some(4 * 300), Some(2)), "{u}");
+    let llm = t.llm_entries(&run5, &tok5, 6, |_| true).await;
+    let v = json!(llm);
+    assert!(llm.iter().all(|e| e["detail"]["format"] == "openai_responses"), "{v}");
+    assert!(llm.iter().any(|e| e["detail"]["result"] == "error" && e["detail"]["error"] == "boom"), "{v}");
+    assert!(llm.iter().any(|e| e["detail"]["response_status"] == "incomplete" && e["detail"]["result"] == "ok"), "{v}");
+    assert!(llm.iter().any(|e| e["detail"]["response_id"] == "resp_1" && e["detail"]["reasoning_tokens"] == 50 && e["detail"]["cached_input_tokens"] == 200), "{v}");
+    // what isn't passed through: state, background, stored prompts, store, hosted tools; each a refused ledger entry
+    let refused = |extra: Value| {
+        let mut b = resp("openai/gpt-resp", false);
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        b
+    };
+    for (extra, status, code) in [
+        (json!({ "previous_response_id": "resp_0" }), 400, "responses_state"),
+        (json!({ "conversation": "conv_1" }), 400, "responses_state"),
+        (json!({ "background": true }), 400, "responses_background"),
+        (json!({ "store": true }), 400, "responses_store"),
+        (json!({ "prompt": { "id": "pmpt_1" } }), 400, "responses_prompt"),
+        (json!({ "tools": [{ "type": "web_search" }] }), 403, "tool_not_allowed"),
+        (json!({ "tools": [{ "type": "mcp", "server_label": "x", "server_url": "https://mcp.example.com" }] }), 403, "tool_not_allowed"),
+    ] {
+        let (s, _, body) = t.llm("responses", &tok5, true, refused(extra.clone())).await;
+        assert_eq!(s, status, "{extra}: {body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["error"]["code"], code, "{extra}: {v}");
+    }
+    let n = t.llm_entries(&run5, &tok5, 7, |e| e["detail"]["result"] == "refused").await.len();
+    assert_eq!(n, 7);
+    // Chat Completions' web search is the same rule
+    let mut search = ask("openai/gpt-test", 10, false);
+    search["web_search_options"] = json!({});
+    assert_eq!(t.llm("chat/completions", &tok5, true, search).await.0, 403);
+    // a policy's model_tools allows web_search; max_output_tokens is the limit a token budget lowers
+    let (_, tok6) = t.open("hosted").await;
+    let mut b = refused(json!({ "tools": [{ "type": "web_search" }] }));
+    b["max_output_tokens"] = json!(200_000);
+    let (s, _, body) = t.llm("responses", &tok6, true, b).await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(got.lock().unwrap().last().unwrap().2["max_output_tokens"], 100_000, "lowered to the run's budget");
+    // stored responses aren't kept
+    let (s, v) = t.call(M::GET, "/llm/v1/responses/resp_1", &tok5, None).await;
+    assert_eq!((s, v["error"]["code"].as_str()), (404, Some("responses_not_stored")), "{v}");
 
     // no response held a provider's key
     for body in t.seen.lock().unwrap().iter() {

@@ -336,6 +336,11 @@ pub struct Rules {
     /// `models`: the models its runs may call through `/llm/v1`, as `connection/model` or a model's name (`*` for any
     /// model, `connection/*` for any of a connection's). None: any.
     pub models: Option<Vec<String>>,
+    /// `model_tools`: the tool types a model call may declare beyond those the caller runs (`function`, `custom`,
+    /// `namespace`, client `tool_search`): hosted ones such as `web_search`, `file_search`, `code_interpreter`, `mcp`,
+    /// and ones acting on a machine Forkbase doesn't govern (`computer`, `local_shell`, `shell`, `apply_patch`).
+    /// None: none of them.
+    pub model_tools: Option<Vec<String>>,
     /// `max_cost_usd`: what one run may spend on models.
     pub max_cost_usd: Option<f64>,
     /// `max_tokens`: the tokens (input and output) one run may use.
@@ -373,6 +378,7 @@ impl Default for Rules {
             actions: None,
             hold_invalid: true,
             models: None,
+            model_tools: None,
             max_cost_usd: None,
             max_tokens: None,
             agent_daily_cost_usd: None,
@@ -556,6 +562,15 @@ impl Rules {
                         .collect::<Result<Vec<_>, _>>()?;
                     rules.models = Some(list);
                 }
+                "model_tools" => {
+                    let list = v
+                        .as_array()
+                        .ok_or("forkbase.model_tools: a list of tool types, such as [\"web_search\"]")?
+                        .iter()
+                        .map(|x| x.as_str().map(String::from).ok_or_else(|| "forkbase.model_tools: a list of tool types".to_string()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    rules.model_tools = Some(list);
+                }
                 "max_cost_usd" => rules.max_cost_usd = Some(dollars(k, v)?),
                 "agent_daily_cost_usd" => rules.agent_daily_cost_usd = Some(dollars(k, v)?),
                 "max_tokens" => {
@@ -590,7 +605,7 @@ impl Rules {
                 }
                 other => {
                     return Err(format!(
-                        "forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects, models, max_cost_usd, \
+                        "forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects, models, model_tools, max_cost_usd, \
                          max_tokens, agent_daily_cost_usd, over_budget, require_run, tools, guardrails, memory)"
                     ))
                 }
