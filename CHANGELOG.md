@@ -54,6 +54,14 @@
   query by thread, resource, ids and time, delete). Migration `0039` adds `agents.conv_threads` and
   `agents.conv_messages`.
 - Vector collections: `GET .../items?filter=` and `POST /vectors/v1/collections/<name>/remove` (`ids`, `filter`).
+- LangGraph.js: `@chronosdb/forkbase/langgraph` (`ForkbaseSaver`, `ForkbaseStore`, `withForkbaseRun`,
+  `forkbaseSession`), the Python adapter's behaviour for `@langchain/langgraph` 1: one run per thread, kept open across
+  an interrupt, discarded on a throw, time travel restoring the run's data, the store on Forkbase memory. Example:
+  `examples/langgraph-support/support.mjs`.
+- OpenAI Agents SDK for JavaScript: `@chronosdb/forkbase/openai-agents` (`runInForkbase`, `forkbaseRunner`,
+  `forkbaseAgent`, `forkbaseTools`, `forkbaseModelProvider`) for `@openai/agents`: the run's tools on every agent of
+  the run, models through the gateway, function tools and handoffs in the ledger, tracing off, a run left open for
+  tool approvals. Example: `examples/openai-agents-refunds/refunds.mjs`.
 
 ## 0.10.0 (2026-12-08)
 

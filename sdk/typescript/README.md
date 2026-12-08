@@ -30,6 +30,13 @@ if (outcome.status === "held") console.log("a person reviews it:", outcome.reaso
   `generateInForkbase(fb, opts, agent, messages)` and `streamInForkbase(...)`; `forkbaseStore(fb)` and
   `ForkbaseVector` for `@mastra/memory` (threads and messages in Forkbase, working memory in Forkbase memory, staged
   with the run). See `docs/frameworks/mastra.md`.
+- LangGraph.js (`@langchain/langgraph` 1): `@chronosdb/forkbase/langgraph` has `ForkbaseSaver` (checkpoints on
+  Forkbase threads), `ForkbaseStore` (the store on Forkbase memory) and `withForkbaseRun(graph, fb, opts)` (one run per
+  thread: proposed when the graph ends, kept open across an interrupt, rewound by time travel). See
+  `docs/frameworks/langgraph.md`.
+- The OpenAI Agents SDK (`@openai/agents`): `@chronosdb/forkbase/openai-agents` has `runInForkbase(agent, input, fb,
+  opts)` (the run's tools on every agent, the models through the gateway, handoffs and your tools in the ledger),
+  `forkbaseRunner(session)` and `forkbaseAgent(agent, session)`. See `docs/frameworks/openai-agents.md`.
 - `fb.agents`: `run(intent)`, `withRun(intent, fn)` (proposes on success, discards on a throw), `get`, `listRuns`;
   with the service key also `create`, `approve`, `reject`, `undo`.
 - `run`: `sql(query, params)`, `changes()`, `propose()` (`merged`, `held` or `conflict`; never throws for those),

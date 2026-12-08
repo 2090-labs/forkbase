@@ -97,8 +97,44 @@ Items' `created_at` and `updated_at` are the memory's. TTLs aren't supported.
 `await app.ainvoke(...)`, `app.stream(...)` and the async saver and store methods behave the same; the session follows
 the invocation into LangGraph's worker threads.
 
+## JavaScript: LangGraph.js
+
+The same adapter for [LangGraph.js](https://github.com/langchain-ai/langgraphjs), in `@chronosdb/forkbase/langgraph`:
+
+```bash
+npm install @chronosdb/forkbase @langchain/langgraph     # tested with @langchain/langgraph 1.7.7, -checkpoint 1.2.3
+```
+
+```js
+import { createClient } from "@chronosdb/forkbase";
+import { ForkbaseSaver, ForkbaseStore, forkbaseSession, withForkbaseRun } from "@chronosdb/forkbase/langgraph";
+
+const fb = createClient("http://127.0.0.1:8000", agentToken);
+
+async function refund(state, config) {
+  await forkbaseSession(config).run.sql("update orders set status = 'refunded' where id = $1", [state.order]);
+  return { note: "refunded" };
+}
+
+const graph = new StateGraph(State).addNode("refund", refund).addEdge(START, "refund").addEdge("refund", END)
+  .compile({ checkpointer: new ForkbaseSaver(fb), store: new ForkbaseStore(fb) });
+const app = withForkbaseRun(graph, fb, { intent: "refund an order" });
+await app.invoke({ order: 812 }, { configurable: { thread_id: "ticket-812" } });
+app.outcomes["ticket-812"];   // { status: "merged" }, or "held" with reasons, or "conflict"
+```
+
+Everything above holds, with JavaScript names:
+
+- `withForkbaseRun(graph, client, { intent, agent, user, tools, policy, ttlSeconds })`. Its `invoke` and `stream` (an
+  async iterable, the run proposed once it ends) decide the run as in the table above, and `app.session(threadId)` is
+  a thread's open session.
+- `forkbaseSession(config)` finds a node's session. The session follows the invocation through `AsyncLocalStorage`.
+- The store is `config.store` in a node (`put`, `get`, `search`, `delete`).
+
+Both savers store LangGraph's serialized values, so a thread is read back by the language that wrote it.
+
 ## An example
 
 [`examples/langgraph-support`](https://github.com/2090-labs/forkbase/tree/main/examples/langgraph-support): a support
 agent that looks up an order, asks a person before a refund (an interrupt), refunds it in the run and remembers the
-customer's preference, with the model called through the gateway.
+customer's preference, with the model called through the gateway. `support.py` in Python, `support.mjs` in JavaScript.

@@ -23,6 +23,7 @@ mod gateway;
 mod graphql;
 mod guardrails;
 mod jobs;
+mod js_frameworks;
 mod langgraph;
 mod llm;
 mod mastra_memory;

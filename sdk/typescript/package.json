@@ -9,22 +9,27 @@
     ".": { "types": "./index.d.ts", "default": "./index.mjs" },
     "./ai-sdk": { "types": "./ai-sdk.d.ts", "default": "./ai-sdk.mjs" },
     "./claude-agent-sdk": { "types": "./claude-agent-sdk.d.ts", "default": "./claude-agent-sdk.mjs" },
-    "./mastra": { "types": "./mastra.d.ts", "default": "./mastra.mjs" }
+    "./mastra": { "types": "./mastra.d.ts", "default": "./mastra.mjs" },
+    "./langgraph": { "types": "./langgraph.d.ts", "default": "./langgraph.mjs" },
+    "./openai-agents": { "types": "./openai-agents.d.ts", "default": "./openai-agents.mjs" }
   },
   "files": ["index.mjs", "index.d.ts", "ai-sdk.mjs", "ai-sdk.d.ts", "claude-agent-sdk.mjs",
-    "claude-agent-sdk.d.ts", "mastra.mjs", "mastra.d.ts", "README.md"],
+    "claude-agent-sdk.d.ts", "mastra.mjs", "mastra.d.ts", "langgraph.mjs", "langgraph.d.ts", "openai-agents.mjs", "openai-agents.d.ts",
+    "README.md"],
   "engines": { "node": ">=18" },
   "peerDependencies": { "@supabase/supabase-js": "^2", "ai": "^7", "@ai-sdk/openai": "^4", "@ai-sdk/anthropic": "^4",
-    "@anthropic-ai/claude-agent-sdk": ">=0.3", "@mastra/core": "^1" },
+    "@anthropic-ai/claude-agent-sdk": ">=0.3", "@mastra/core": "^1", "@langchain/langgraph-checkpoint": "^1", "@openai/agents": ">=0.23" },
   "peerDependenciesMeta": {
     "@supabase/supabase-js": { "optional": true },
     "ai": { "optional": true },
     "@ai-sdk/openai": { "optional": true },
     "@ai-sdk/anthropic": { "optional": true },
     "@anthropic-ai/claude-agent-sdk": { "optional": true },
-    "@mastra/core": { "optional": true }
+    "@mastra/core": { "optional": true },
+    "@langchain/langgraph-checkpoint": { "optional": true },
+    "@openai/agents": { "optional": true }
   },
   "license": "FSL-1.1-ALv2",
   "homepage": "https://chronos.2090.tech/forkbase",
-  "keywords": ["forkbase", "agents", "database", "mcp", "supabase", "ai-sdk", "claude-agent-sdk", "mastra"]
+  "keywords": ["forkbase", "agents", "database", "mcp", "supabase", "ai-sdk", "claude-agent-sdk", "mastra", "langgraph", "openai-agents"]
 }
