@@ -50,12 +50,14 @@ impl Op {
 /// A run's ops, in order; `waiting`: only those not applied yet.
 pub async fn ops(app: &App, run: &str, waiting: bool) -> Res<Vec<Op>> {
     let c = app.db.conn().await.map_err(db_err)?;
-    let sql = if waiting {
-        "select seq, op, memory_id, payload::text from memory.pending where run_id = $1 and applied_at is null order by seq"
+    let rows = if waiting {
+        let sql = "select seq, op, memory_id, payload::text from memory.pending where run_id = $1 \
+                   and (applied_at is null or (applied_at < 0 and applied_at > $2)) order by seq";
+        c.query(sql, &[&run, &stale_claim()]).await
     } else {
-        "select seq, op, memory_id, payload::text from memory.pending where run_id = $1 order by seq"
-    };
-    let rows = c.query(sql, &[&run]).await.map_err(db_err)?;
+        c.query("select seq, op, memory_id, payload::text from memory.pending where run_id = $1 order by seq", &[&run]).await
+    }
+    .map_err(db_err)?;
     Ok(rows
         .iter()
         .map(|r| Op {
@@ -65,6 +67,15 @@ pub async fn ops(app: &App, run: &str, waiting: bool) -> Res<Vec<Op>> {
             payload: r.get::<_, Option<String>>(3).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null),
         })
         .collect())
+}
+
+/// An op being applied holds `applied_at = -<when it was claimed>` until it is done. A claim older than this (its
+/// applier died) is claimed again by the next sweep.
+const CLAIM_MS: i64 = 10 * 60 * 1000;
+
+/// `applied_at` above this (and below 0): a claim gone stale.
+fn stale_claim() -> i64 {
+    CLAIM_MS - now_ms()
 }
 
 // ---- what a run sees ----
@@ -273,13 +284,17 @@ pub async fn stage(app: &App, run: &str, op: &str, id: &str, payload: Value, act
             return Err(Fail::conflict(format!("a run stages at most {MAX_OPS} memory changes")));
         }
         let seq = last + 1;
+        // only while the run is open: once it is proposed (merging), what it staged is what was checked
         let r = c
             .execute(
-                "insert into memory.pending (run_id, seq, op, memory_id, payload, created_at) values ($1, $2, $3, $4, cast($5::text as jsonb), $6)",
+                "insert into memory.pending (run_id, seq, op, memory_id, payload, created_at) \
+                 select $1, $2, $3, $4, cast($5::text as jsonb), $6 \
+                 where exists (select 1 from agents.runs where id = $1 and status = 'open')",
                 &[&run, &seq, &op, &id, &payload.to_string(), &now_ms()],
             )
             .await;
         match r {
+            Ok(0) => return Err(Fail::conflict(format!("run {run} is no longer open: memory is written in an open run"))),
             Ok(_) => {
                 if let Some(a) = &app.agents {
                     let content = payload["after"]["content"].as_str().or(payload["before"]["content"].as_str());
@@ -384,14 +399,30 @@ pub async fn check(app: &App, run: &str, rules: &Rules) -> Res<Vec<String>> {
         }
     }
     for k in &r.review_kinds {
-        let n = ops.iter().filter(|o| o.after().or(o.before()).is_some_and(|m| m["meta"]["kind"].as_str() == Some(k))).count();
+        // the kind it had or the kind it gets: re-kinding a reviewed memory is reviewed too
+        let is = |m: Option<&Value>| m.is_some_and(|m| m["meta"]["kind"].as_str() == Some(k));
+        let n = ops.iter().filter(|o| is(o.after()) || is(o.before())).count();
         if n > 0 {
             why.push(format!("changes {n} memories of kind {k:?}; the policy reviews them (review_kinds)"));
         }
     }
     for o in &ops {
-        if let Some(text) = o.after().and_then(|m| m["content"].as_str()) {
-            for (_, what) in guarded(rules, text) {
+        if let Some(m) = o.after() {
+            // all of its words: the content, tags, entities, kind, source and reason
+            let mut text = m["content"].as_str().unwrap_or_default().to_string();
+            for k in ["tags", "entities"] {
+                for w in super::keys(&m[k]) {
+                    text.push('\n');
+                    text.push_str(w.as_str().unwrap_or_default());
+                }
+            }
+            for k in ["kind", "source", "reason"] {
+                if let Some(w) = m["meta"][k].as_str() {
+                    text.push('\n');
+                    text.push_str(w);
+                }
+            }
+            for (_, what) in guarded(rules, &text) {
                 why.push(format!("memory {}: the guardrails found {what}", o.id));
             }
         }
@@ -400,47 +431,101 @@ pub async fn check(app: &App, run: &str, rules: &Rules) -> Res<Vec<String>> {
 }
 
 /// Applies a merged run's waiting ops, in order, each once. How many.
+///
+/// Each op is claimed first (`applied_at` set to minus the time, only where it is still waiting), so a merge hook and
+/// a sweep running at once never both apply it; done, it gets the time; failed, the claim is let go for the next sweep.
+/// An update or forget of a memory changed on main since the run read it is skipped (`conflicts` in the event): the
+/// run's approval was for the memory it saw.
 pub async fn apply(app: &App, run: &str) -> Res<usize> {
     let st = super::store(app);
     let actor = format!("run:{run}");
     let ops = ops(app, run, true).await?;
     let mut n = 0;
+    let mut conflicts: Vec<&str> = vec![];
+    // memories an earlier op of this run changed: their `before` is the run's own version, not main's
+    let mut touched: HashSet<&str> = HashSet::new();
     for o in &ops {
-        let changed = match o.op.as_str() {
-            "add" => {
-                let row = o.after().ok_or_else(|| Fail::internal("a staged add without its memory"))?;
-                let e: Option<Vec<f32>> = o.payload["embedding"].as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect());
-                st.insert(row, e.as_deref()).await?;
-                Some("added")
-            }
-            "update" if st.get(&o.id).await?.is_some() => {
-                let p = o.payload["patch"].as_object().cloned().unwrap_or_default();
-                st.update(&o.id, &p).await?;
-                Some("updated")
-            }
-            "forget" if st.get(&o.id).await?.is_some() => {
-                let hard = o.payload["hard"] == true;
-                st.forget(&o.id, o.payload["reason"].as_str(), hard).await?;
-                Some(if hard { "deleted" } else { "forgotten" })
-            }
-            // gone from main since: nothing to change
-            _ => None,
-        };
-        if let Some(what) = changed {
-            let row = st.get(&o.id).await?;
-            record(app, &o.id, what, row.as_ref(), &actor, Some(run)).await?;
-            n += 1;
-        }
         let c = app.db.conn().await.map_err(db_err)?;
-        c.execute("update memory.pending set applied_at = $3 where run_id = $1 and seq = $2", &[&run, &o.seq, &now_ms()])
+        let claimed = c
+            .execute(
+                "update memory.pending set applied_at = $3 where run_id = $1 and seq = $2 \
+                 and (applied_at is null or (applied_at < 0 and applied_at > $4))",
+                &[&run, &o.seq, &-now_ms(), &stale_claim()],
+            )
             .await
             .map_err(db_err)?;
+        if claimed == 0 {
+            continue;
+        }
+        drop(c);
+        let done = async {
+            let now = match o.op.as_str() {
+                "add" => None,
+                _ => st.get(&o.id).await?,
+            };
+            // main changed it since the run read it
+            let moved = |now: &Value| {
+                !touched.contains(o.id.as_str())
+                    && o.before().is_some_and(|b| b["updated_ms"].as_i64().is_some() && b["updated_ms"] != now["updated_ms"])
+            };
+            let changed = match (o.op.as_str(), &now) {
+                ("add", _) => {
+                    let row = o.after().ok_or_else(|| Fail::internal("a staged add without its memory"))?;
+                    let e: Option<Vec<f32>> =
+                        o.payload["embedding"].as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect());
+                    st.insert(row, e.as_deref()).await?.then_some("added")
+                }
+                ("update" | "forget", Some(now)) if moved(now) => {
+                    conflicts.push(o.id.as_str());
+                    None
+                }
+                ("update", Some(_)) => {
+                    let p = o.payload["patch"].as_object().cloned().unwrap_or_default();
+                    st.update(&o.id, &p).await?;
+                    Some("updated")
+                }
+                ("forget", Some(_)) => {
+                    let hard = o.payload["hard"] == true;
+                    st.forget(&o.id, o.payload["reason"].as_str(), hard).await?;
+                    Some(if hard { "deleted" } else { "forgotten" })
+                }
+                // gone from main since: nothing to change
+                _ => None,
+            };
+            if let Some(what) = changed {
+                let row = st.get(&o.id).await?;
+                record(app, &o.id, what, row.as_ref(), &actor, Some(run)).await?;
+                if what == "deleted" {
+                    super::scrub(app, &o.id).await?;
+                }
+            }
+            Ok::<_, Fail>(changed.is_some())
+        }
+        .await;
+        touched.insert(o.id.as_str());
+        let c = app.db.conn().await.map_err(db_err)?;
+        match done {
+            Ok(applied) => {
+                c.execute("update memory.pending set applied_at = $3 where run_id = $1 and seq = $2", &[&run, &o.seq, &now_ms()])
+                    .await
+                    .map_err(db_err)?;
+                n += usize::from(applied);
+            }
+            Err(e) => {
+                // let the claim go: the next sweep tries again
+                let _ = c.execute("update memory.pending set applied_at = null where run_id = $1 and seq = $2", &[&run, &o.seq]).await;
+                return Err(e);
+            }
+        }
     }
     if !ops.is_empty()
         && let Some(a) = &app.agents
     {
         let ids: Vec<&str> = ops.iter().map(|o| o.id.as_str()).collect();
-        a.emit_event("memory.applied", Some(run), json!({ "run": run, "applied": n, "memories": ids })).await;
+        if !conflicts.is_empty() {
+            tracing::warn!(run, ?conflicts, "memory changed on main since the run read it: its update or forget was skipped");
+        }
+        a.emit_event("memory.applied", Some(run), json!({ "run": run, "applied": n, "memories": ids, "conflicts": conflicts })).await;
     }
     Ok(n)
 }
@@ -551,7 +636,11 @@ pub async fn undo(app: &App, run: &str) -> Res<Value> {
 pub async fn sweep(app: &App) -> Res<()> {
     let c = app.db.conn().await.map_err(db_err)?;
     let rows = c
-        .query("select p.run_id, r.status from memory.pending p join agents.runs r on r.id = p.run_id where p.applied_at is null", &[])
+        .query(
+            "select p.run_id, r.status from memory.pending p join agents.runs r on r.id = p.run_id \
+             where p.applied_at is null or (p.applied_at < 0 and p.applied_at > $1)",
+            &[&stale_claim()],
+        )
         .await
         .map_err(db_err)?;
     let runs: HashMap<String, String> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();

@@ -296,13 +296,48 @@ impl T {
         self.seen.lock().unwrap().push(format!("{loc} {}", res.text().await.unwrap_or_default()));
         (s, loc)
     }
-    /// The whole link: the consent URL from Forkbase, the stand-in's redirect, the callback. Where the person lands.
+    /// The callback's confirm page: (status, the page, its sealed form value).
+    async fn page(&self, url: &str) -> (u16, String, String) {
+        let res = self.http.get(url).send().await.unwrap();
+        let s = res.status().as_u16();
+        let frame = res.headers().get("x-frame-options").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let page = res.text().await.unwrap_or_default();
+        let sealed = page.split("name=confirm value=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string();
+        if s == 200 {
+            assert_eq!(frame, "DENY", "the confirm page is never framed");
+        }
+        (s, page, sealed)
+    }
+    /// The confirm page's answer: status and Location.
+    async fn answer(&self, sealed: &str, yes: bool) -> (u16, String) {
+        let res = self
+            .http
+            .post(format!("{}/gateway/v1/accounts/callback", self.base))
+            .form(&[("confirm", sealed), ("answer", if yes { "yes" } else { "no" })])
+            .send()
+            .await
+            .unwrap();
+        let s = res.status().as_u16();
+        let loc = res.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        (s, loc)
+    }
+    /// The callback, then yes on its confirm page: status and where the person lands.
+    async fn finish(&self, to_callback: &str) -> (u16, String) {
+        let (s, page, sealed) = self.page(to_callback).await;
+        if s != 200 {
+            return self.hop(to_callback).await;
+        }
+        assert!(!sealed.is_empty(), "{page}");
+        self.answer(&sealed, true).await
+    }
+    /// The whole link: the consent URL from Forkbase, the stand-in's redirect, the callback, the confirm page. Where
+    /// the person lands.
     async fn link(&self, key: &str, body: Value) -> String {
         let (s, v) = self.call(M::POST, "/gateway/v1/accounts/link", key, Some(body)).await;
         assert_eq!(s, 200, "{v}");
         let (s, to_callback) = self.hop(v["url"].as_str().unwrap()).await;
         assert_eq!(s, 302);
-        let (s, landing) = self.hop(&to_callback).await;
+        let (s, landing) = self.finish(&to_callback).await;
         assert_eq!(s, 303, "{landing}");
         landing
     }
@@ -410,8 +445,20 @@ async fn flow(mode: DbMode) {
         bad.query_pairs_mut().append_pair(k, &if k == "state" { format!("x{v}") } else { v.clone() });
     }
     assert_eq!(t.hop(bad.as_str()).await.0, 400);
-    let (s, landing) = t.hop(&to_callback).await;
+    // the callback asks first: whose account goes to which person, never kept before a yes
+    let (s, page, sealed) = t.page(&to_callback).await;
+    assert_eq!(s, 200, "{page}");
+    assert!(page.contains("alice@acme.test") && page.contains("acme"), "the page names the account and the person: {page}");
+    assert!(!page.contains("stubtok") && !sealed.contains("alice"), "no token or name in the clear: {page}");
+    assert_eq!(t.call(M::GET, "/gateway/v1/accounts", &alice, None).await.1["accounts"], json!([]), "nothing kept yet");
+    let mut forged = sealed.clone();
+    forged.insert(5, 'x');
+    assert_eq!(t.answer(&forged, true).await.0, 400);
+    let (s, landing) = t.answer(&sealed, true).await;
     assert_eq!(s, 303);
+    // the same form again: refused
+    let (s, again) = t.answer(&sealed, true).await;
+    assert_eq!((s, query_of(&again).get("error").cloned()), (303, Some("state_used".to_string())), "{again}");
     let back = query_of(&landing);
     assert!(landing.starts_with(BACK) && back.contains_key("account") && back["provider"] == "acme", "{landing}");
     let account = back["account"].clone();
@@ -508,7 +555,7 @@ async fn flow(mode: DbMode) {
     let (s, v) = t.svc(M::POST, "/gateway/v1/accounts/link", Some(json!({ "provider": "acme", "user_id": bob_id, "redirect_to": BACK }))).await;
     assert_eq!(s, 200, "{v}");
     let (_, to_callback) = t.hop(v["url"].as_str().unwrap()).await;
-    assert_eq!(t.hop(&to_callback).await.0, 303);
+    assert_eq!(t.finish(&to_callback).await.0, 303);
     assert_eq!(t.svc(M::GET, &format!("/gateway/v1/accounts?user_id={bob_id}"), None).await.1["accounts"].as_array().map(Vec::len), Some(1));
     let (s, v) = t.svc(M::DELETE, &format!("/auth/v1/admin/users/{bob_id}"), None).await;
     assert!(s == 200 || s == 204, "{s} {v}");

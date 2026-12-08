@@ -185,6 +185,51 @@ pub struct Back {
     pub error: Option<String>,
 }
 
+/// The confirm page's form, posted back to the callback.
+#[derive(Debug, serde::Deserialize)]
+pub struct Confirm {
+    pub confirm: String,
+    pub answer: Option<String>,
+}
+
+/// What the callback answers: a redirect to the app's page (with the account kept, when it was), or the page asking
+/// the person to confirm whose account this is.
+pub enum Next {
+    Redirect(String, Option<Value>),
+    Confirm(String),
+}
+
+/// How long the confirm page's form works.
+const CONFIRM_TTL_MS: i64 = 5 * 60_000;
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// The page that asks before an account is kept: whose account it is and which person it goes to. A link started by
+/// someone else (a consent URL sent to a victim) shows the victim a stranger's name here.
+fn confirm_page(provider: &str, account: &str, person: &str, scopes: &[String], sealed: &str, action: &str) -> String {
+    let e = html_escape;
+    let scopes = if scopes.is_empty() { String::new() } else { format!("<p class=s>It may: {}</p>", e(&scopes.join(", "))) };
+    let account = if account.is_empty() { format!("your {provider} account") } else { format!("the {provider} account <b>{}</b>", e(account)) };
+    format!(
+        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
+<title>Link your account</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#222}}\
+.s{{color:#666;font-size:14px}}button{{font:inherit;padding:.5rem 1rem;margin-right:.5rem;border-radius:6px;border:1px solid #888;background:#fff}}\
+button[value=yes]{{background:#222;color:#fff;border-color:#222}}</style></head><body>\
+<h1>Link this account?</h1><p>Link {account} to <b>{}</b>.</p>{scopes}\
+<p class=s>Only continue if <b>{}</b> is you and you started this link. If not, cancel.</p>\
+<form method=post action=\"{}\"><input type=hidden name=confirm value=\"{}\">\
+<button name=answer value=yes>Link</button><button name=answer value=no>Cancel</button></form></body></html>",
+        e(person),
+        e(person),
+        e(action),
+        e(sealed),
+        account = account,
+        scopes = scopes,
+    )
+}
+
 /// The tokens of an account, as they are sealed.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Tokens {
@@ -334,32 +379,24 @@ impl Accounts {
     }
 
     /// `GET /accounts/callback`: where to send the browser next. An error before the state is known is a refusal; one
-    /// after goes back to the app's page as `?error=&error_description=`.
-    pub async fn callback(&self, back: &Back) -> Res<(String, Option<Value>)> {
+    /// after goes back to the app's page as `?error=&error_description=`. A good code is exchanged, then the person is
+    /// asked to confirm (`Next::Confirm`) before the account is kept: the state proves who started the link, not that
+    /// the browser finishing it is theirs.
+    pub async fn callback(&self, back: &Back, action: &str) -> Res<Next> {
         let st = back
             .state
             .as_deref()
             .and_then(|s| self.states.open(s))
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .filter(|v| v["k"].is_null())
             .ok_or_else(|| Fail::bad("this link's state isn't one this server made: start the link again"))?;
         let redirect = st["r"].as_str().unwrap_or_default().to_string();
-        let fail = |code: &str, words: &str| -> (String, Option<Value>) {
-            (with_query(&redirect, &[("error", &code_word(code)), ("error_description", words)]), None)
-        };
-        let now = crate::now_ms();
+        let fail = |code: &str, words: &str| -> Next { Next::Redirect(with_query(&redirect, &[("error", &code_word(code)), ("error_description", words)]), None) };
         let expires = st["e"].as_i64().unwrap_or(0);
-        if expires < now {
+        if expires < crate::now_ms() {
             return Ok(fail("expired", "the link took more than 10 minutes: start it again"));
         }
-        // a state works once
-        let c = self.db.conn().await?;
-        c.execute("delete from gateway.account_states where expires_at < $1", &[&now]).await?;
-        let nonce = st["n"].as_str().unwrap_or_default();
-        let n = c
-            .execute("insert into gateway.account_states (nonce, expires_at) values ($1, $2) on conflict (nonce) do nothing", &[&nonce, &expires])
-            .await?;
-        drop(c);
-        if n == 0 {
+        if !self.once(st["n"].as_str().unwrap_or_default(), expires).await? {
             return Ok(fail("state_used", "this link was already used: start it again"));
         }
         if let Some(e) = &back.error {
@@ -370,17 +407,82 @@ impl Accounts {
         };
         let (user, provider) = (st["u"].as_str().unwrap_or_default(), st["p"].as_str().unwrap_or_default());
         let asked: Vec<String> = st["s"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-        match self.finish(user, provider, &asked, code, st["c"].as_str().unwrap_or_default(), st["v"].as_str().unwrap_or_default()).await {
+        let got = match self.exchange(provider, &asked, code, st["c"].as_str().unwrap_or_default(), st["v"].as_str().unwrap_or_default()).await {
+            Ok(g) => g,
+            Err(f) => {
+                // the details stay in the log: the redirect lands in the browser's history and the app's logs
+                tracing::warn!(provider, code = f.code, error = %f.message, "linking an account failed");
+                return Ok(fail(f.code, "linking the account failed: the server's log says why"));
+            }
+        };
+        let person = self.person_name(user).await;
+        let shown_scopes: Vec<String> = got["scopes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        let account = got["account"].as_str().unwrap_or_default().to_string();
+        let sealed = self.states.seal(
+            json!({ "k": "confirm", "u": user, "p": provider, "g": got, "r": redirect, "n": fb_core::token(""), "e": crate::now_ms() + CONFIRM_TTL_MS })
+                .to_string()
+                .as_bytes(),
+        );
+        Ok(Next::Confirm(confirm_page(provider, &account, &person, &shown_scopes, &sealed, action)))
+    }
+
+    /// `POST /accounts/callback`: the confirm page's answer. Yes keeps the account and goes back to the app's page.
+    pub async fn confirm(&self, form: &Confirm) -> Res<Next> {
+        let st = self
+            .states
+            .open(&form.confirm)
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .filter(|v| v["k"] == "confirm")
+            .ok_or_else(|| Fail::bad("this form isn't one this server made: start the link again"))?;
+        let redirect = st["r"].as_str().unwrap_or_default().to_string();
+        let fail = |code: &str, words: &str| -> Next { Next::Redirect(with_query(&redirect, &[("error", code), ("error_description", words)]), None) };
+        let expires = st["e"].as_i64().unwrap_or(0);
+        if expires < crate::now_ms() {
+            return Ok(fail("expired", "the page was open more than 5 minutes: start the link again"));
+        }
+        if !self.once(st["n"].as_str().unwrap_or_default(), expires).await? {
+            return Ok(fail("state_used", "this link was already used: start it again"));
+        }
+        if form.answer.as_deref() != Some("yes") {
+            return Ok(fail("cancelled", "the person cancelled the link"));
+        }
+        let (user, provider) = (st["u"].as_str().unwrap_or_default(), st["p"].as_str().unwrap_or_default());
+        match self.keep(user, provider, &st["g"]).await {
             Ok(account) => {
                 let to = with_query(&redirect, &[("account", account["id"].as_str().unwrap_or_default()), ("provider", provider)]);
-                Ok((to, Some(account)))
+                Ok(Next::Redirect(to, Some(account)))
             }
-            Err(f) => Ok(fail(f.code, &f.message)),
+            Err(f) => {
+                tracing::warn!(provider, code = f.code, error = %f.message, "keeping a linked account failed");
+                Ok(fail("server_error", "keeping the account failed: the server's log says why"))
+            }
         }
     }
 
-    /// Exchanges the code, reads who the account is, and keeps it.
-    async fn finish(&self, user: &str, provider: &str, asked: &[String], code: &str, callback: &str, verifier: &str) -> Res<Value> {
+    /// Takes `nonce` once (false: it was taken before), clearing the expired ones.
+    async fn once(&self, nonce: &str, expires: i64) -> Res<bool> {
+        let c = self.db.conn().await?;
+        c.execute("delete from gateway.account_states where expires_at < $1", &[&crate::now_ms()]).await?;
+        let n = c
+            .execute("insert into gateway.account_states (nonce, expires_at) values ($1, $2) on conflict (nonce) do nothing", &[&nonce, &expires])
+            .await?;
+        Ok(n == 1)
+    }
+
+    /// The person's email (their id when they have none), for the confirm page.
+    async fn person_name(&self, user: &str) -> String {
+        let email = async {
+            let c = self.db.conn().await.ok()?;
+            let r = c.query_opt("select email from auth.users where id::text = $1", &[&user]).await.ok()??;
+            r.get::<_, Option<String>>(0)
+        }
+        .await;
+        email.filter(|e| !e.is_empty()).unwrap_or_else(|| user.to_string())
+    }
+
+    /// Exchanges the code and reads who the account is: `{subject, account, scopes, sealed, expires_at}`, the tokens
+    /// sealed, nothing kept yet.
+    async fn exchange(&self, provider: &str, asked: &[String], code: &str, callback: &str, verifier: &str) -> Res<Value> {
         let conn = self.app(provider).await?;
         let ep = Endpoints::of(&conn).map_err(Fail::bad)?;
         let mut form = vec![
@@ -404,9 +506,18 @@ impl Accounts {
             None => asked.to_vec(),
         };
         let (subject, account) = self.identity(&conn, &ep, access, &t).await?;
-        let now = crate::now_ms();
         let sealed = self.tokens.seal(serde_json::to_string(&tokens).unwrap_or_default().as_bytes());
-        let scopes_json = json!(scopes).to_string();
+        Ok(json!({ "subject": subject, "account": account, "scopes": scopes, "sealed": sealed, "expires_at": expires_at }))
+    }
+
+    /// Keeps an account `exchange` read, for `user`: the row as `show` gives it.
+    async fn keep(&self, user: &str, provider: &str, got: &Value) -> Res<Value> {
+        let subject = got["subject"].as_str().unwrap_or_default().to_string();
+        let account = got["account"].as_str().unwrap_or_default().to_string();
+        let sealed = got["sealed"].as_str().unwrap_or_default().to_string();
+        let expires_at = got["expires_at"].as_i64();
+        let scopes_json = got["scopes"].to_string();
+        let now = crate::now_ms();
         let c = self.db.conn().await?;
         let n = c
             .execute(
@@ -444,8 +555,15 @@ impl Accounts {
         let text = res.text().await.unwrap_or_default();
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let err = v["error"].as_str().map(String::from).or_else(|| (v["ok"] == false).then(|| "not_ok".to_string()));
-        if status.is_server_error() {
-            return Err((false, provider_fail("the provider's token endpoint", format!("HTTP {}", status.as_u16()))));
+        // the provider is busy or limiting: try again later, the grant is still good
+        let busy = matches!(status.as_u16(), 408 | 425 | 429)
+            || matches!(
+                err.as_deref(),
+                Some("temporarily_unavailable" | "slow_down" | "ratelimited" | "rate_limited" | "server_error" | "service_unavailable" | "request_timeout" | "internal_error" | "fatal_error")
+            );
+        if status.is_server_error() || busy {
+            let words = err.clone().map(|e| code_word(&e)).unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+            return Err((false, provider_fail("the provider's token endpoint", words)));
         }
         if !status.is_success() || err.is_some() || v.is_null() {
             let words = err.unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
@@ -566,6 +684,9 @@ impl Accounts {
             (Err(_), _) => (false, "the tokens can't be opened, so they weren't revoked".into()),
             (_, None) => (false, format!("the connection {provider} is gone, so the tokens weren't revoked")),
         };
+        if !revoked {
+            tracing::warn!(account = id, provider, detail = %detail, "unlinked an account whose tokens the provider did not revoke");
+        }
         let c = self.db.conn().await?;
         c.execute("delete from gateway.accounts where id = $1", &[&id]).await?;
         Ok(json!({ "id": id, "provider": provider, "account": shown["account"], "user_id": shown["user_id"], "revoked": revoked, "detail": detail }))
@@ -654,6 +775,25 @@ impl Accounts {
             if n == 0 {
                 continue;
             }
+            // read again under the lock: a refresh that finished meanwhile left a good token and, with providers that
+            // rotate them, a new refresh token (the one read before the lock would be refused)
+            let (tokens, expires_at, status, ..) = match self.opened(id).await {
+                Ok(o) => o,
+                Err(e) => {
+                    self.unlock(id).await;
+                    return Err(e);
+                }
+            };
+            if status != "ok" {
+                self.unlock(id).await;
+                return Err(Fail::conflict("needs_relink", format!("account {id} needs linking again: the provider refused its refresh")));
+            }
+            if expires_at.is_none_or(|e| e > crate::now_ms() + EARLY_MS) {
+                self.unlock(id).await;
+                self.touch(id).await;
+                return Ok(Access { conn, endpoints, token: tokens.access });
+            }
+            let refresh = tokens.refresh.unwrap_or(refresh);
             return self.refresh(id, &shown, conn, endpoints, &refresh, events).await;
         }
         Err(Fail::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "busy", format!("account {id}: another refresh is still running")))

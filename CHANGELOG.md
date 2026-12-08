@@ -26,6 +26,25 @@
   only for the actions listed. `fb.accounts` (`link`, `list`, `get`, `unlink`, `test`, `request`) in the
   TypeScript, Python, Dart, .NET and Swift SDKs.
 
+- Hardening (security review of memory in runs and people's accounts):
+  - Linking an account asks the person to confirm on a Forkbase page ("Link the Google account X to person Y?")
+    before the tokens are kept, so a consent URL sent to someone else can't link their account to the sender. The
+    page can't be framed; its form works once, for 5 minutes. `error=cancelled` on Cancel.
+  - A refresh re-reads the tokens after taking the lock (providers that rotate refresh tokens no longer see an old
+    one); a provider that is busy or rate-limiting (429, `temporarily_unavailable`) no longer marks an account
+    `needs_relink`. Redirects after a failed link carry a generic message; the details go to the log.
+  - A held run's write with an account goes out only as the account its approver saw (`acts_as`).
+  - Typed actions refuse ids that are only dots, and encode them in paths.
+  - A run that acts for a person reaches only that person's memories (and shared ones).
+  - Erasing a person's memories also drops changes runs staged for them, every version of their deleted memories,
+    and the memory text in run ledgers. A hard forget keeps no text in history.
+  - A merged run's memory changes are claimed one at a time (no double apply from the merge hook and the sweep at
+    once); a change to a memory edited on main since is skipped (`conflicts`); a run stages nothing after propose;
+    `review_kinds` sees the kind before and after a change; guardrails read tags, entities, kind, source and reason
+    too.
+  - Only the service key (or the embedding model) sets the memory embedding length; search queries are cut at 2,000
+    characters; `as_of` and `profile` read only the scope's memories.
+
 ## 0.11.0 (2026-12-08)
 
 - Run-scoped MCP: a run's `fbr_` token works on `/mcp` with tools for that run only (`describe_schema`, `sql_query`,

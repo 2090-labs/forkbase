@@ -36,7 +36,8 @@ curl -X PUT $FORKBASE/memory/v1/settings -H "apikey: $SERVICE_KEY" -H "Authoriza
 ```
 
 Then every memory's text and every search's `query` is embedded through it. You can also send your own `embedding`
-with a memory or a search. The first embedding sets the length (`dimension`); every later one must have the same.
+with a memory or a search. The first embedding the service key sends (or the model's first answer) sets the length
+(`dimension`); every later one must have the same. Until it is set, embeddings from a person or a run are refused.
 The length can't change while memories hold embeddings. Without a model and without embeddings, memory searches by
 words only.
 
@@ -82,7 +83,9 @@ search names.
 | `POST /memories/{id}/restore` | `{"version": n}` brings back that version's content and fields; with no version, only makes a forgotten memory active again. A deleted memory can't be restored (409) |
 | `GET /memories/{id}/history` | every version, newest first: `op` (`added`, `updated`, `forgotten`, `restored`, `deleted`), the memory then, who and when |
 | `GET /runs/{run}` | a run's memory changes, in order: `op`, the memory `before` and `after`, `applied_at` once merged |
-| `DELETE /users/{user_id}` | erases everything remembered about a person: their memories and their history |
+| `DELETE /users/{user_id}` | erases everything remembered about a person: their memories, their history, changes runs have staged for them (so no merge brings them back) and the text of those changes in run ledgers |
+
+Forgetting with `hard: true` deletes the memory for good: its history keeps when and who, not what it said.
 
 `GET /memories`, `GET /memories/{id}` and `GET /profile` take `as_of` (milliseconds since 1970) to read memory as it was
 then, from its history. Search doesn't take `as_of` yet.
@@ -98,7 +101,8 @@ dropped (`vector_dropped: true`), so it is found by its words only until you sen
   memories: those whose scope's `user_id` is them. Their `user_id` is filled in for them; another person's memories
   are 403 to ask for and 404 to read. A person can't add or change memories, or read history or settings.
 - A run's token (`fbr_`) searches, lists, reads, adds, changes and forgets; its writes are staged until the run merges
-  (below). An agent's token (`fba_`) reads main's memories; it writes only inside a run. Both see another agent's
+  (below). A run that acts for a person (`act_as` with their token) reaches only that person's memories and shared
+  ones (no `user_id`): its `user_id` is filled in for it, like a person's. An agent's token (`fba_`) reads main's memories; it writes only inside a run. Both see another agent's
   memories (scope `agent`) only when their policy names that agent in `read_agents`.
 - The anon key alone reaches nothing.
 
@@ -113,7 +117,9 @@ An agent's writes inside a run don't touch the memories everyone reads. Each add
 2. **Propose** reads them against the `[forkbase.memory]` rules of the run's policy and the policy's guardrails. Any
    that wants a person holds the whole run, with the reason beside the rows' reasons.
 3. **Merged**, the changes are applied in order, each once, and each is a version in the memory's history with the
-   run's id (`run`) and `actor: run:<id>`. A failed apply is tried again every 30 seconds. Event `memory.applied`.
+   run's id (`run`) and `actor: run:<id>`. A failed apply is tried again every 30 seconds. A change or forget of a
+   memory that someone changed on main since the run read it is skipped, not applied over theirs (`conflicts` in the
+   event). Event `memory.applied`. A run stages nothing once it is proposed.
 4. **Rejected, discarded or expired**: the staged changes are dropped.
 5. **Undo** (`POST /agents/v1/runs/{id}/undo`) puts each memory the run changed back as it was before the run (a
    memory it added is deleted), along with its rows. A memory someone changed since stops the undo (409

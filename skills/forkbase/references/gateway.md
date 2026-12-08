@@ -84,8 +84,11 @@ window.location.href = (await res.json()).url; // consent at Google, back to For
   that works once, for 10 minutes. Scopes beyond the app's are refused. `redirect_to` must be under `auth.site_url`
   or `auth.redirect_urls`, as for sign-in.
 - **Back.** The provider sends the browser to the callback; Forkbase exchanges the code, reads who the account is and
-  the scopes the provider granted, keeps the tokens sealed, and sends the browser on to `redirect_to` with
-  `?account=<id>&provider=<name>` (or `?error=&error_description=`). Linking the same account again replaces its
+  the scopes the provider granted, and shows a page asking the person to confirm: "Link the Google account
+  ann@gmail.com to ann@acme.com?" Only on **Link** does it keep the tokens sealed and send the browser on to
+  `redirect_to` with `?account=<id>&provider=<name>` (or `?error=&error_description=`, `error=cancelled` on
+  **Cancel**). The page is there because a consent URL sent to someone else would otherwise link *their* account to
+  the sender; it can't be framed and its form works once, for 5 minutes. Linking the same account again replaces its
   tokens and keeps its id. Event: `account.linked`.
 - **Read.** `GET /gateway/v1/accounts` lists a person's own (the service key: anyone's, `?user_id=`): provider,
   account (email or login), granted scopes, `status`, `linked_at`, `last_used_at`. Never a token.

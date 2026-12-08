@@ -79,7 +79,9 @@ enum Who {
     Service(String),
     Person(String),
     Agent { name: String, rules: Box<fb_agents::actions::Rules> },
-    Run { id: String, status: String, agent: Option<String>, rules: Box<fb_agents::actions::Rules> },
+    /// `person`: the user a run acts for (`act_as` with their token): it reads and writes only their memories and
+    /// shared ones (none filed under another user).
+    Run { id: String, status: String, agent: Option<String>, person: Option<String>, rules: Box<fb_agents::actions::Rules> },
 }
 
 impl Who {
@@ -116,7 +118,7 @@ async fn who(app: &App, h: &HeaderMap) -> Res<Who> {
             fb_agents::Who::Run(id) => {
                 let info = a.run_info(&id).await.map_err(from_agents)?;
                 let rules = a.run_rules(&id).await.map_err(from_agents)?;
-                Ok(Who::Run { id, status: info.status, agent: info.agent, rules: Box::new(rules) })
+                Ok(Who::Run { id, status: info.status, agent: info.agent, person: info.person, rules: Box::new(rules) })
             }
             fb_agents::Who::Service => Ok(Who::Service("service".into())),
         };
@@ -184,6 +186,12 @@ fn scope_of(v: &Value, who: &Who) -> Res<Map<String, Value>> {
     if let Who::Person(u) = who {
         if out.get("user_id").is_some_and(|x| x != u) {
             return Err(Fail::forbidden("a person reads only their own memories"));
+        }
+        out.insert("user_id".into(), json!(u));
+    }
+    if let Who::Run { person: Some(u), .. } = who {
+        if out.get("user_id").is_some_and(|x| x != u) {
+            return Err(Fail::forbidden("this run acts for a person: it reads and writes only their memories"));
         }
         out.insert("user_id".into(), json!(u));
     }
@@ -262,8 +270,9 @@ async fn save_dimension(app: &App, n: usize) -> Res<()> {
     Ok(())
 }
 
-/// The embedding a call sent, checked against the settings' length (the first one sets it).
-async fn embedding_of(app: &App, s: &Settings, v: &Value) -> Res<Option<Vec<f32>>> {
+/// The embedding a call sent, checked against the settings' length. With no length set yet, the service key's first
+/// one sets it (`set`); anyone else's is refused, so a person or a run can't pick the length for everyone.
+async fn embedding_of(app: &App, s: &Settings, v: &Value, set: bool) -> Res<Option<Vec<f32>>> {
     let a = match v {
         Value::Null => return Ok(None),
         Value::Array(a) if !a.is_empty() && a.len() <= 16_000 => a,
@@ -276,11 +285,18 @@ async fn embedding_of(app: &App, s: &Settings, v: &Value) -> Res<Option<Vec<f32>
         .ok_or_else(|| Fail::bad("embedding: numbers only"))?;
     match s.dimension {
         Some(d) if d != e.len() => return Err(Fail::bad(format!("embedding: {d} numbers (memory.settings), not {}", e.len()))),
-        None => save_dimension(app, e.len()).await?,
         _ => {}
     }
     if store::normalized(&e).is_none() {
         return Err(Fail::bad("embedding: at least one number that isn't 0"));
+    }
+    if s.dimension.is_none() {
+        if !set {
+            return Err(Fail::bad(
+                "embedding: memory has no embedding length yet: set an embedding model (PUT /memory/v1/settings) or add one with the service key",
+            ));
+        }
+        save_dimension(app, e.len()).await?;
     }
     Ok(Some(e))
 }
@@ -336,6 +352,13 @@ async fn record(app: &App, id: &str, op: &str, row: Option<&Value>, actor: &str,
     Err(Fail::conflict(format!("memory {id} is being changed by someone else: try again")))
 }
 
+/// A memory deleted for good: its earlier versions keep when and who, not what it said.
+pub(crate) async fn scrub(app: &App, id: &str) -> Res<()> {
+    let c = app.db.conn().await.map_err(Fail::internal)?;
+    c.execute("update memory.versions set memory = null where memory_id = $1", &[&id]).await.map_err(Fail::internal)?;
+    Ok(())
+}
+
 /// A memory as it was at `at` (ms): its last version then. None if it didn't exist then or was deleted.
 async fn as_of(app: &App, id: &str, at: i64) -> Res<Option<Value>> {
     let c = app.db.conn().await.map_err(Fail::internal)?;
@@ -354,10 +377,13 @@ async fn all_as_of(app: &App, scope: &Map<String, Value>, at: i64) -> Res<Vec<Va
     let c = app.db.conn().await.map_err(Fail::internal)?;
     let rows = c
         .query(
+            // the scope's memories first, then each one's last version by then (not every memory's, then the scope)
             "select v.memory::text from memory.versions v \
-             join (select memory_id, max(version) as mv from memory.versions where at <= $1 group by memory_id) l \
-               on l.memory_id = v.memory_id and l.mv = v.version \
-             where v.memory is not null and v.memory->'scope' @> cast($2::text as jsonb)",
+             where v.memory_id in (select distinct memory_id from memory.versions \
+                                   where at <= $1 and memory->'scope' @> cast($2::text as jsonb)) \
+               and v.at <= $1 \
+               and v.version = (select max(w.version) from memory.versions w where w.memory_id = v.memory_id and w.at <= $1) \
+               and v.memory is not null",
             &[&at, &Value::Object(scope.clone()).to_string()],
         )
         .await
@@ -372,7 +398,7 @@ fn status(m: &Value) -> &str {
 }
 
 /// A set's words: the engine keeps `{"a": true}` in rows and gives `["a"]` in searches.
-fn keys(v: &Value) -> Vec<Value> {
+pub(crate) fn keys(v: &Value) -> Vec<Value> {
     match v {
         Value::Object(o) => o.keys().map(|k| json!(k)).collect(),
         Value::Array(a) => a.clone(),
@@ -412,7 +438,10 @@ fn theirs(m: &Value, who: &Who) -> bool {
         Who::Service(_) => true,
         Who::Person(u) => m["scope"]["user_id"].as_str() == Some(u),
         Who::Agent { name, rules } => runs::readable(m, Some(name), rules),
-        Who::Run { agent, rules, .. } => runs::readable(m, agent.as_deref(), rules),
+        Who::Run { agent, rules, person, .. } => {
+            runs::readable(m, agent.as_deref(), rules)
+                && person.as_deref().is_none_or(|u| m["scope"]["user_id"].as_str().is_none_or(|x| x == u))
+        }
     }
 }
 
@@ -482,7 +511,7 @@ async fn add_inner(app: &App, who: &Who, v: &Value) -> Res<Value> {
         runs::screen(rules, &content)?;
     }
     let s = settings_of(app).await?;
-    let mut embedding = embedding_of(app, &s, &v["embedding"]).await?;
+    let mut embedding = embedding_of(app, &s, &v["embedding"], matches!(who, Who::Service(_))).await?;
     if embedding.is_none() {
         embedding = embed(app, &s, &content).await?;
     }
@@ -531,8 +560,11 @@ async fn search_inner(app: &App, who: &Who, v: &Value) -> Res<Value> {
         return Err(Fail::bad("scope: at least one of user_id, thread, agent, app"));
     }
     let query = v["query"].as_str().map(str::trim).filter(|q| !q.is_empty()).map(String::from);
+    if query.as_ref().is_some_and(|q| q.chars().count() > MAX_CONTENT) {
+        return Err(Fail::bad(format!("query: at most {MAX_CONTENT} characters")));
+    }
     let s = settings_of(app).await?;
-    let mut embedding = embedding_of(app, &s, &v["embedding"]).await?;
+    let mut embedding = embedding_of(app, &s, &v["embedding"], false).await?;
     if embedding.is_none() && let Some(q) = &query {
         embedding = embed(app, &s, q).await?;
     }
@@ -708,7 +740,7 @@ async fn patch_inner(app: &App, who: &Who, id: &str, v: &Value) -> Res<Value> {
         }
     }
     if o.contains_key("embedding") {
-        p.insert("embedding".into(), embedding_of(app, &s, &v["embedding"]).await?.map_or(Value::Null, |e| json!(e)));
+        p.insert("embedding".into(), embedding_of(app, &s, &v["embedding"], matches!(who, Who::Service(_))).await?.map_or(Value::Null, |e| json!(e)));
     }
     for k in ["tags", "entities"] {
         if o.contains_key(k) {
@@ -759,6 +791,9 @@ async fn forget_inner(app: &App, who: &Who, id: &str, v: &Value) -> Res<Value> {
         st.forget(&id, reason.as_deref(), hard).await?;
         let row = st.get(&id).await?;
         let version = record(&app, &id, if hard { "deleted" } else { "forgotten" }, row.as_ref(), &who.actor(), None).await?;
+        if hard {
+            scrub(&app, &id).await?;
+        }
         Ok(json!({ "id": id, "forgotten": true, "deleted": hard, "version": version }))
     }
     .await;
@@ -857,7 +892,7 @@ async fn run_ops(State(app): State<App>, h: HeaderMap, Path(run): Path<String>) 
                 "seq": r.get::<_, i32>(0), "op": r.get::<_, String>(1), "memory": r.get::<_, Option<String>>(2),
                 "before": side("before"), "after": side("after"),
                 "hard": p["hard"].as_bool().unwrap_or(false), "reason": p["reason"],
-                "created_at": r.get::<_, i64>(4), "applied_at": r.get::<_, Option<i64>>(5),
+                "created_at": r.get::<_, i64>(4), "applied_at": r.get::<_, Option<i64>>(5).filter(|t| *t > 0),
             })
         })
         .collect();
@@ -867,14 +902,40 @@ async fn run_ops(State(app): State<App>, h: HeaderMap, Path(run): Path<String>) 
 async fn erase(State(app): State<App>, h: HeaderMap, Path(user): Path<String>) -> Res<Json<Value>> {
     let actor = service(&app, &h).await?;
     let r = async {
-        let memories = store(&app).erase_user(&user).await?;
         let c = app.db.conn().await.map_err(Fail::internal)?;
-        let versions = c
-            .execute("delete from memory.versions where memory->'scope'->>'user_id' = $1", &[&user])
+        // staged changes first, so no open run's merge puts them back
+        let staged = c
+            .execute(
+                "delete from memory.pending where payload->'after'->'scope'->>'user_id' = $1 \
+                 or payload->'before'->'scope'->>'user_id' = $1",
+                &[&user],
+            )
             .await
             .map_err(Fail::internal)?;
-        tracing::info!(memories, versions, by = %actor, "erased a person's memories");
-        Ok(json!({ "user_id": user, "memories": memories, "versions": versions }))
+        let memories = store(&app).erase_user(&user).await?;
+        // every version of their memories, the deleted ones' too (whose last version holds no row)
+        let versions = c
+            .execute(
+                "delete from memory.versions where memory_id in \
+                 (select memory_id from memory.versions where memory->'scope'->>'user_id' = $1)",
+                &[&user],
+            )
+            .await
+            .map_err(Fail::internal)?;
+        // the run ledger's memory steps keep a copy of the text
+        let ledger = c
+            .execute(
+                "update observe.ledger set detail = '{\"erased\":true}' where kind like 'memory.%' \
+                 and (case when kind like 'memory.%' then cast(detail as jsonb)->'scope'->>'user_id' end) = $1",
+                &[&user],
+            )
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "erasing a person's memory steps from the ledger");
+                0
+            });
+        tracing::info!(memories, versions, staged, ledger, by = %actor, "erased a person's memories");
+        Ok(json!({ "user_id": user, "memories": memories, "versions": versions, "staged": staged }))
     }
     .await;
     counted("erase", r).map(Json)
@@ -939,7 +1000,7 @@ pub async fn tool(app: &App, agent: &fb_agents::Who, name: &str, args: &Value) -
             a.run_for(agent, run).await.map_err(from_agents)?;
             let info = a.run_info(run).await.map_err(from_agents)?;
             let rules = a.run_rules(run).await.map_err(from_agents)?;
-            Who::Run { id: run.to_string(), status: info.status, agent: info.agent, rules: Box::new(rules) }
+            Who::Run { id: run.to_string(), status: info.status, agent: info.agent, person: info.person, rules: Box::new(rules) }
         }
         None => Who::Agent { name: row.name.clone(), rules: Box::new(a.forkbase_rules_for(row.policy.as_deref())) },
     };

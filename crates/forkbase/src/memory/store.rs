@@ -235,6 +235,18 @@ impl Store {
 
     /// Memories whose scope holds `scope`, newest first, `before` an `updated_ms` (paging), active unless asked.
     pub async fn list(&self, scope: &Map<String, Value>, kind: Option<&str>, forgotten: bool, before: Option<i64>, limit: i64) -> Res<Vec<Value>> {
+        self.listed(scope, kind, forgotten, before, limit, "updated_ms desc, id").await
+    }
+
+    async fn listed(
+        &self,
+        scope: &Map<String, Value>,
+        kind: Option<&str>,
+        forgotten: bool,
+        before: Option<i64>,
+        limit: i64,
+        order: &str,
+    ) -> Res<Vec<Value>> {
         let c = self.db().conn().await.map_err(db_err)?;
         let sc = Value::Object(scope.clone()).to_string();
         let mut wh = vec!["scope @> cast($1::text as jsonb)".to_string()];
@@ -250,7 +262,7 @@ impl Store {
             params.push(Box::new(b));
             wh.push(format!("updated_ms < ${}", params.len()));
         }
-        let sql = format!("select {COLUMNS} from {TABLE} where {} order by updated_ms desc, id limit {limit}", wh.join(" and "));
+        let sql = format!("select {COLUMNS} from {TABLE} where {} order by {order} limit {limit}", wh.join(" and "));
         let refs: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> = params.iter().map(|p| p.as_ref() as _).collect();
         match c.query(&sql, &refs).await {
             Ok(rows) => Ok(rows.iter().map(row_json).collect()),
@@ -261,13 +273,8 @@ impl Store {
 
     /// A scope's active memories, most important first, then newest: for the start of a session.
     pub async fn profile(&self, scope: &Map<String, Value>, kind: Option<&str>, limit: i64) -> Res<Vec<Value>> {
-        let mut all = self.list(scope, kind, false, None, 10_000).await?;
-        all.sort_by(|a, b| {
-            let i = |m: &Value| m["importance"].as_f64().unwrap_or(0.5);
-            i(b).total_cmp(&i(a)).then(b["updated_ms"].as_i64().cmp(&a["updated_ms"].as_i64()))
-        });
-        all.truncate(limit as usize);
-        Ok(all)
+        let limit = limit.clamp(1, 500);
+        self.listed(scope, kind, false, None, limit, "coalesce(importance, 0.5) desc, updated_ms desc, id").await
     }
 
     /// Adds a memory (unless `dry_run`, or `skip` and it isn't new): `{id, written, near, suggestion}`.

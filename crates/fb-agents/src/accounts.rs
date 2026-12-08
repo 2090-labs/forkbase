@@ -59,6 +59,20 @@ impl Agents {
         Ok(person_of(&self.run(id).await?.act_as))
     }
 
+    /// The accounts at `provider` a held run's approval view showed its actions acting as (`acts_as` ids), so a write
+    /// goes out as the account that was approved. Empty for a run that merged without being held.
+    pub async fn approved_accounts(&self, id: &str, provider: &str) -> Res<Vec<String>> {
+        let run = self.run(id).await?;
+        let outcome = run.outcome.unwrap_or(Value::Null);
+        Ok(outcome["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["acts_as"]["provider"].as_str() == Some(provider))
+            .filter_map(|a| a["acts_as"]["id"].as_str().map(String::from))
+            .collect())
+    }
+
     /// Why the run's actions with people's accounts hold it beyond its policy's rules (no person, no such account, one
     /// that needs linking again, an email outside the person's domain), and on each the account it would act as
     /// (`acts_as`), for the approval view.

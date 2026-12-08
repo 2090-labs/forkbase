@@ -63,11 +63,13 @@ pub struct Call {
     pub summary: String,
 }
 
-/// A path segment or query value, percent-encoded.
+/// A path segment or query value, percent-encoded. A segment of dots alone (`.`, `..`) is encoded too, so a URL
+/// parser can't read it as "this folder" or "the folder above".
 pub fn enc(s: &str) -> String {
+    let dots = !s.is_empty() && s.bytes().all(|b| b == b'.');
     let mut out = String::new();
     for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+        if !dots && (b.is_ascii_alphanumeric() || b"-_.~".contains(&b)) {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -143,7 +145,7 @@ fn moment(p: &Value, key: &str, required: bool) -> Result<Option<String>, String
 fn ident(p: &Value, key: &str, required: bool) -> Result<Option<String>, String> {
     let v = text_field(p, key, 200, required)?;
     if let Some(s) = &v
-        && !s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@=".contains(&b))
+        && (!s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@=".contains(&b)) || s.bytes().all(|b| b == b'.'))
     {
         return Err(format!("{key} {s:?} isn't an id"));
     }
@@ -446,6 +448,15 @@ pub fn gmail_message(m: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dots_are_not_ids() {
+        assert!(ident(&serde_json::json!({ "id": ".." }), "id", true).is_err());
+        assert!(ident(&serde_json::json!({ "id": "." }), "id", true).is_err());
+        assert!(ident(&serde_json::json!({ "id": "a.b@c" }), "id", true).is_ok());
+        assert_eq!(enc(".."), "%2E%2E");
+        assert_eq!(enc("a.b"), "a.b");
+    }
+
     use super::*;
 
     #[test]

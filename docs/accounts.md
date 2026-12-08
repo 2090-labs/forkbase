@@ -168,6 +168,7 @@ expired, the password changed); send them through `link` again and the same acco
 
 | What you see | Why |
 |---|---|
+| Back on the app's page with `error=cancelled` | The person pressed **Cancel** on Forkbase's "Link this account?" page, which comes after the provider's consent. |
 | `redirect_uri_mismatch` at the provider | The registered URI isn't exactly `<auth.external_url>/gateway/v1/accounts/callback` (scheme, host, port, no trailing slash). |
 | `?error=access_denied` back in your app | The person declined, or (Google, testing) isn't a listed test user. |
 | `scope ... isn't one the google app allows` (400) | `link` asked for a scope the connection doesn't list. Add it to the connection, and at the provider. |
