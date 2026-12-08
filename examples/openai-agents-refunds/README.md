@@ -1,6 +1,6 @@
 # OpenAI Agents refunds
 
-Two agents from the [OpenAI Agents SDK](https://github.com/openai/openai-agents-python) working in one Forkbase run:
+Two agents from the [OpenAI Agents SDK](https://github.com/openai/openai-agents-python) (Python, or [JavaScript](https://github.com/openai/openai-agents-js)) working in one Forkbase run:
 
 - `triage` finds the order with the run's read-only `sql_query` tool, checks `refund_rules` (its own function tool)
   and hands off to `refunds`.
@@ -27,6 +27,13 @@ curl -s localhost:8000/agents/v1/agents -H "apikey: $SERVICE" -H "authorization:
 
 pip install -r requirements.txt
 FORKBASE_AGENT=fba_... python refunds.py "Order 812 arrived broken, refund it"
+```
+
+Or the same agents in JavaScript, with the OpenAI Agents SDK for JavaScript (`refunds.mjs`):
+
+```bash
+npm install
+FORKBASE_AGENT=fba_... node refunds.mjs "Order 812 arrived broken, refund it"
 ```
 
 `REFUNDS_MODEL` picks another of the connection's models (default `openai/gpt-5-mini`).
