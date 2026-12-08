@@ -62,6 +62,8 @@
   `forkbaseAgent`, `forkbaseTools`, `forkbaseModelProvider`) for `@openai/agents`: the run's tools on every agent of
   the run, models through the gateway, function tools and handoffs in the ledger, tracing off, a run left open for
   tool approvals. Example: `examples/openai-agents-refunds/refunds.mjs`.
+- Docs: `docs/frameworks.md`, every framework adapter on one page (what each does, what they share, agents without
+  a framework); the README's "Works with your agent framework" table; the skill's frameworks reference.
 
 ## 0.10.0 (2026-12-08)
 

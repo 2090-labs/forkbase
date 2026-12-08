@@ -39,6 +39,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 | [MCP](mcp.md) | Connect Claude, Cursor or any MCP client, with OAuth 2.1 |
 | [Observability](observability.md) | Each agent run's ledger, OpenTelemetry traces and metrics, log drains |
 | [SDKs](sdks.md) | `forkbase` for TypeScript, Python, Dart and Flutter, Swift and .NET, beside Supabase's own clients |
+| [Frameworks](frameworks.md) | LangGraph, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK and Mastra: an agent's work in a Forkbase run |
 | [Dashboard](dashboard.md) | The built-in studio at `/dashboard` |
 
 ## Run it
