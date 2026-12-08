@@ -184,6 +184,210 @@ export class Run {
   }
 }
 
+// ---- the agent toolkit -----------------------------------------------------------------------------------------
+
+/** The tool groups a session offers, by name: `sql`, `memory`, `actions`, `mcp` (the tool gateway's servers). */
+const GROUPS = {
+  sql: ["describe_schema", "sql_query", "sql_execute", "run_changes", "get_run"],
+  memory: ["memory_search", "memory_profile", "memory_add", "memory_update", "memory_forget"],
+  actions: ["email_send", "slack_post", "http_request"],
+};
+const DEFAULT_GROUPS = ["sql", "memory", "actions", "mcp"];
+
+function groupOf(name) {
+  for (const [g, names] of Object.entries(GROUPS)) if (names.includes(name)) return g;
+  return name.startsWith("account_") ? "accounts" : "mcp";
+}
+
+// a JWT's `sub`, unchecked: only the default memory scope of a session that acts as a person
+function subOf(token) {
+  try {
+    const part = String(token).split(".")[1];
+    const json = typeof atob === "function" ? atob(part.replace(/-/g, "+").replace(/_/g, "/")) : Buffer.from(part, "base64url").toString();
+    return JSON.parse(json).sub;
+  } catch {
+    return undefined;
+  }
+}
+
+function textOf(result) {
+  if (result && typeof result.structuredContent === "object" && result.structuredContent !== null) return result.structuredContent;
+  const parts = (result && result.content) || [];
+  const text = parts.filter((p) => p.type === "text").map((p) => p.text).join("\n");
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** The tools of a session: definitions in each model API's format, and calls that run in the session's run. */
+export class SessionTools {
+  constructor(session, list) {
+    this._s = session;
+    /** The tools as MCP lists them: `{ name, description, inputSchema, annotations }`. */
+    this.list = list;
+  }
+  /** Tool definitions for OpenAI Chat Completions (`tools: [...]`). */
+  openai() {
+    return this.list.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
+  }
+  /** Tool definitions for the OpenAI Responses API. */
+  responses() {
+    return this.list.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.inputSchema }));
+  }
+  /** Tool definitions for Anthropic Messages. */
+  anthropic() {
+    return this.list.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }));
+  }
+  /** Whether `name` is one of the session's tools. */
+  has(name) {
+    return this.list.some((t) => t.name === name);
+  }
+  /**
+   * Runs one tool in the session's run (recorded in its ledger) and returns its result. A tool that fails throws a
+   * `ForkbaseError` with `code: "tool_error"`: give its message to the model.
+   */
+  async call(name, args = {}) {
+    if (!this.has(name)) throw new ForkbaseError(400, "unknown_tool", `the session has no tool ${name}`);
+    const r = await this._s._rpc("tools/call", { name, arguments: this._s._fill(name, args || {}) });
+    if (r.isError) throw new ForkbaseError(200, "tool_error", String(textOf(r)), r);
+    return textOf(r);
+  }
+  async _answer(name, args) {
+    try {
+      const v = await this.call(name, args);
+      return { content: typeof v === "string" ? v : JSON.stringify(v), isError: false };
+    } catch (e) {
+      return { content: e instanceof ForkbaseError ? e.message : String(e), isError: true };
+    }
+  }
+  /**
+   * Answers an OpenAI Chat Completions message's `tool_calls`: the `role: "tool"` messages to send back. Calls the
+   * session doesn't know are answered as errors.
+   */
+  async runOpenAI(message) {
+    const out = [];
+    for (const c of (message && message.tool_calls) || []) {
+      let args = {};
+      try {
+        args = c.function.arguments ? JSON.parse(c.function.arguments) : {};
+      } catch {}
+      const a = await this._answer(c.function.name, args);
+      out.push({ role: "tool", tool_call_id: c.id, content: a.content });
+    }
+    return out;
+  }
+  /** Answers the `function_call` items of a Responses `output`: the `function_call_output` items to send back. */
+  async runResponses(output) {
+    const out = [];
+    for (const item of output || []) {
+      if (item.type !== "function_call") continue;
+      let args = {};
+      try {
+        args = item.arguments ? JSON.parse(item.arguments) : {};
+      } catch {}
+      const a = await this._answer(item.name, args);
+      out.push({ type: "function_call_output", call_id: item.call_id, output: a.content });
+    }
+    return out;
+  }
+  /** Answers an Anthropic message's `tool_use` blocks: the `user` message of `tool_result` blocks to send back. */
+  async runAnthropic(message) {
+    const content = [];
+    for (const b of (message && message.content) || []) {
+      if (b.type !== "tool_use") continue;
+      const a = await this._answer(b.name, b.input || {});
+      content.push({ type: "tool_result", tool_use_id: b.id, content: a.content, ...(a.isError ? { is_error: true } : {}) });
+    }
+    return { role: "user", content };
+  }
+}
+
+/**
+ * An agent's turn in a run, ready for any framework: the run, its tools in each model API's format, the model gateway
+ * and the run's MCP endpoint. `finish()` proposes it. Made by `client.agents.session(...)`.
+ */
+export class Session {
+  constructor(client, run, opts) {
+    this._c = client;
+    /** The run: `id`, `token`, `databaseUrl`. */
+    this.run = run;
+    this.thread = opts.thread;
+    this.userId = opts.userId;
+    this._groups = opts.groups;
+    this._id = 0;
+    /** The model gateway with the run's token: pass to the provider's SDK. */
+    this.llm = {
+      anthropic: { baseURL: `${client.url}/llm`, apiKey: run.token },
+      openai: { baseURL: `${client.url}/llm/v1`, apiKey: run.token },
+    };
+    /** The run's own MCP endpoint (its tools, no OAuth). */
+    this.mcp = { url: `${client.url}/mcp`, headers: { authorization: `Bearer ${run.token}` } };
+    this.tools = new SessionTools(this, []);
+    this.finished = null;
+  }
+  async _rpc(method, params) {
+    const r = await this._c._raw("POST", "/mcp", { jsonrpc: "2.0", id: ++this._id, method, params }, this.run.token);
+    if (!r.ok) throw fail("POST", `/mcp ${method}`, r);
+    if (r.data && r.data.error) throw new ForkbaseError(r.status, "mcp_error", `${method}: ${r.data.error.message}`, r.data);
+    return r.data.result;
+  }
+  async _load() {
+    const r = await this._rpc("tools/list", {});
+    const scoped = this.userId || this.thread;
+    const list = (r.tools || [])
+      .filter((t) => this._groups.includes(groupOf(t.name)))
+      // with a default scope, a memory tool's scope is the model's to leave out
+      .map((t) =>
+        scoped && t.name.startsWith("memory_") && Array.isArray(t.inputSchema?.required)
+          ? { ...t, inputSchema: { ...t.inputSchema, required: t.inputSchema.required.filter((x) => x !== "scope") } }
+          : t,
+      );
+    this.tools = new SessionTools(this, list);
+    return this;
+  }
+  // a memory tool without a scope gets the session's person and thread
+  _fill(name, args) {
+    if (!name.startsWith("memory_") || args.scope || !("scope" in ((this.tools.list.find((t) => t.name === name) || {}).inputSchema?.properties || {}))) return args;
+    const scope = compact({ user_id: this.userId, thread: this.thread });
+    return Object.keys(scope).length ? { ...args, scope } : args;
+  }
+  /** Adds the framework's own steps to the run's ledger: `{ kind: "step" | "tool" | "handoff" | "note", summary, name?, ok?, durationMs?, detail? }`. */
+  log(entries) {
+    const list = (Array.isArray(entries) ? entries : [entries]).map((e) =>
+      compact({ kind: e.kind || "step", summary: e.summary, name: e.name, ok: e.ok, duration_ms: e.durationMs ?? e.duration_ms, detail: e.detail }),
+    );
+    return this._c._do("POST", `/agents/v1/runs/${enc(this.run.id)}/ledger`, { entries: list }, this.run.token);
+  }
+  /** Names the run's world as it is now: `{ name, at }`. */
+  checkpoint(name) {
+    return this._c._do("POST", `/agents/v1/runs/${enc(this.run.id)}/checkpoints`, { name }, this.run.token);
+  }
+  /** Puts the run's world back as it was at a checkpoint. */
+  restore(checkpoint) {
+    return this._c._do("POST", `/agents/v1/runs/${enc(this.run.id)}/restore`, { checkpoint }, this.run.token);
+  }
+  /**
+   * Ends the session: proposes the run (`merged`, `held` with `reasons`, or `conflict`), or with `{ error }` discards it
+   * (`{ status: "discarded" }`). A second call answers the first's outcome.
+   */
+  async finish({ error } = {}) {
+    if (this.finished) return this.finished;
+    if (error !== undefined && error !== null) {
+      await this.run.discard().catch(() => {});
+      this.finished = { status: "discarded", error: String(error && error.message ? error.message : error) };
+    } else {
+      this.finished = await this.run.propose();
+    }
+    return this.finished;
+  }
+  /** Throws the run away. */
+  async discard() {
+    return this.finish({ error: "discarded" });
+  }
+}
+
 class Agents {
   constructor(c) {
     this._c = c;
@@ -220,6 +424,24 @@ class Agents {
     }
     const outcome = await run.propose();
     return { run, result, outcome };
+  }
+  /**
+   * Starts a session: a run with the toolkit around it (see `Session`). `user: { token }` acts as a signed-in person
+   * (their row-level security judges the merge) and scopes memory to them (`{ id }` scopes memory only); `thread` and
+   * `parent` group a conversation's runs; `tools` picks groups: `sql`, `memory`, `actions`, `mcp` (default all).
+   */
+  async session({ intent, agent, user, thread, parent, tools, ttlSeconds, meta, policy } = {}) {
+    const body = compact({ intent, agent, thread, parent, meta, policy, ttl_seconds: ttlSeconds });
+    if (user && user.token) body.act_as = { user_token: user.token };
+    const run = new Run(this._c, await this._c._do("POST", "/agents/v1/runs", body));
+    const userId = (user && (user.id || (user.token && subOf(user.token)))) || undefined;
+    const s = new Session(this._c, run, { thread, userId, groups: tools || DEFAULT_GROUPS });
+    try {
+      return await s._load();
+    } catch (e) {
+      await run.discard().catch(() => {});
+      throw e;
+    }
   }
   async get(id) {
     return new Run(this._c, await this._c._do("GET", `/agents/v1/runs/${enc(id)}`));
