@@ -161,6 +161,13 @@ U: a signed-in person, on their own memories only. R: a run's token (writes stag
 | GET | `/runs/{id}/ledger?after=&limit=&format=jsonl` | S, G, R |
 | GET | `/runs/{id}/snapshot` | S, G, R |
 | POST | `/runs/{id}/usage` (model calls made elsewhere) | S, G, R |
+| POST | `/runs/{id}/ledger` (client entries) | S, G, R |
+| POST, GET | `/runs/{id}/checkpoints` | S, G, R |
+| POST | `/runs/{id}/restore` | S, G, R |
+| GET | `/threads/{thread}/checkpoints?ns=&before=&limit=` | S, G, R |
+| GET, PUT | `/threads/{thread}/checkpoints/{id}` (`latest` to read the newest) | S, G, R |
+| PUT | `/threads/{thread}/checkpoints/{id}/writes` | S, G, R |
+| DELETE | `/threads/{thread}` | S, G, R |
 | GET | `/compare?a=&b=&ignore=` | S, G |
 | POST | `/runs/{id}/propose`, `/runs/{id}/discard` | S, G, R |
 | POST | `/runs/{id}/approve`, `/runs/{id}/reject`, `/runs/{id}/undo` | S |
@@ -194,6 +201,7 @@ U: a signed-in person, on their own memories only. R: a run's token (writes stag
 |---|---|---|
 | POST | `/messages` (Anthropic) | R, A |
 | POST | `/chat/completions` (OpenAI) | R, A |
+| POST | `/responses` (OpenAI Responses, not stored) | R, A |
 | GET | `/models` | R, A |
 
 ## `/jobs/v1`

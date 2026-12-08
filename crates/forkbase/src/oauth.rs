@@ -614,6 +614,8 @@ pub struct Granted {
     pub grant: Option<String>,
     /// A grant a person made for themself: the client works with their team role, not as an agent.
     pub member: Option<MemberGrant>,
+    /// A run's own `fbr_` token: the client works in that run only (its agent's name in `agent`, or empty).
+    pub run: Option<String>,
 }
 
 /// Who a member grant works as: the member ('' for the owner), the highest role it may use, and whether it only reads.
@@ -651,7 +653,7 @@ pub async fn granted(app: &App, token: &str) -> Res<Option<Granted>> {
     // last use, at most once a minute
     c.execute("update mcp.grants set last_used_at = $2 where id = $1 and (last_used_at is null or last_used_at < $3)", &[&id, &now, &(now - 60_000)])
         .await?;
-    Ok(Some(Granted { agent, scopes: scopes.split(' ').map(String::from).collect(), grant: Some(id), member }))
+    Ok(Some(Granted { agent, scopes: scopes.split(' ').map(String::from).collect(), grant: Some(id), member, run: None }))
 }
 
 /// `GET /oauth/grants` (service key): the connected clients, newest first.

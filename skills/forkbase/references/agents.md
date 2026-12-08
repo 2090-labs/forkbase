@@ -45,6 +45,8 @@ agent's token stops working.
 | `agent` | with the service key: whose run it is |
 | `policy` | with the service key: a policy for this run instead of the agent's |
 | `act_as` | `{"user_token": "<a signed-in person's access token>"}`: the run's changes merge only if that person could make them under row-level security. See [Acting as a person](#acting-as-a-person) for what this does and doesn't cover |
+| `thread` | the conversation the run belongs to (up to 200 characters), shown with it; a framework adapter sets it |
+| `parent` | a run (that the caller may see) this one was started from: a sub-agent's run, a retry |
 | `tenant` | with the service key: `{"column": "user_id", "value": "..."}`. In its world the run reads and changes only rows whose `column` holds `value`, in every table that has that column (tables without it read whole). [Chat](chat.md) holds each turn to its person this way |
 
 Answers 201 with the run: `id`, `status`, `agent`, `intent`, `world`, `token` (`fbr_`, shown once) and
@@ -122,6 +124,10 @@ those settings, under the same rules.
 | `POST /runs/{id}/approve` | service | merge a held run, exactly what was held |
 | `POST /runs/{id}/reject` | service | `{"reason": "..."}`; nothing merges |
 | `POST /runs/{id}/undo` | service | put back what a merged run changed; `{"skip_changed": true}` leaves rows changed since |
+| `POST /runs/{id}/ledger` | service, agent, run | add the client's own steps to the run's ledger (below) |
+| `POST /runs/{id}/checkpoints` | service, agent, run | `{"name": "..."}`: name the run's world as it is now (an open run) |
+| `GET /runs/{id}/checkpoints` | service, agent, run | its checkpoints, oldest first, each with `at` (ms) |
+| `POST /runs/{id}/restore` | service, agent, run | `{"checkpoint": "..."}`: put the run's world back as it was at that checkpoint (an open run); later changes are gone from the world, the ledger keeps the steps |
 
 | `GET /runs/{id}/snapshot` | service, agent, run | what the run changed, kept when it was proposed: rows with before and after, effects, and for a trial the policy's verdict and its checks |
 | `GET /compare?a=&b=&ignore=` | service, agent | two runs' snapshots, row by row |
@@ -129,6 +135,31 @@ those settings, under the same rules.
 
 Every run, listed or alone, has its `mode` (`live`, or a trial's `dry`, `eval`, `replay`) and, from its events,
 `held_at` (its first hold), `merged_at` (its last merge) and `undone_at` (its last undo), in ms; null when it has none.
+
+**Client ledger entries.** A framework adapter records its own steps on the run: `POST /runs/{id}/ledger` with one
+entry or `{"entries": [...]}` (at most 100). Each has `kind` (`step`, `tool`, `handoff` or `note`), `summary` (up
+to 500 characters), and optionally `name`, `ok` (default true), `duration_ms` and `detail` (a JSON object up to 16
+KB). They show in the run's ledger beside the server's own entries, with `detail.source = "client"` and the run's
+agent as the actor. Answers 201 `{run, recorded}`.
+
+**Checkpoints and restore** rewind a run's data while it is open: name a point with `POST /runs/{id}/checkpoints`,
+keep working, then `POST /runs/{id}/restore {"checkpoint": name}` to put the world back there. Both are ledger
+entries (`checkpoint`, `restore`). A run can't yet be started from another run's checkpoint (keeping both
+timelines): that waits for the engine to fork a world as it was at a moment for an agent.
+
+### A framework's checkpointer: `/threads`
+
+Frameworks that keep their own state between steps (LangGraph's checkpointer) store it on main through
+`/agents/v1/threads`, so it outlives the runs. Each caller sees its own threads: an agent's (and its runs'), or the
+service key's.
+
+| Route | |
+|---|---|
+| `PUT /threads/{thread}/checkpoints/{id}` | `{ns?, parent_id?, checkpoint, metadata?, run?}`: store or replace a checkpoint (JSON, up to 4 MB). A run's token records its run |
+| `PUT /threads/{thread}/checkpoints/{id}/writes` | `{ns?, task_id, task_path?, writes: [{idx?, channel, kind?, value}]}`: a task's writes after the checkpoint (an index already stored is replaced) |
+| `GET /threads/{thread}/checkpoints/{id}?ns=` | one checkpoint with its `writes`; `id` = `latest` for the newest |
+| `GET /threads/{thread}/checkpoints?ns=&before=&limit=` | newest first (by id), without writes; without `ns`, every namespace |
+| `DELETE /threads/{thread}` | its checkpoints and writes |
 
 A run started with `"mode": "dry"` (or `eval`, `replay`) is a **trial**: it can't merge, sends nothing and records no
 events; proposing it keeps its snapshot, asks its policy what it would decide and discards it. It may have `setup`

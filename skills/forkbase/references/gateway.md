@@ -245,6 +245,7 @@ back as the provider sent it (streams included), and counts its tokens and cost 
 |---|---|---|
 | `POST /llm/v1/messages` | Anthropic Messages | `anthropic` |
 | `POST /llm/v1/chat/completions` | OpenAI Chat Completions | `openai`, `openai_compatible` (OpenRouter, Ollama, vLLM, Groq...) |
+| `POST /llm/v1/responses` | OpenAI Responses | `openai`, `openai_compatible` |
 | `GET /llm/v1/models` | | the models the caller may name |
 
 Point the provider's SDK at Forkbase and use the run's token (`FORKBASE_RUN_TOKEN` in a job) as its key:
@@ -278,6 +279,31 @@ llm.chat.completions.create(model="openrouter/meta-llama/llama-4-scout", message
 
 Guardrails in the run's policy also apply here: see [Agents, Guardrails](agents.md#guardrails).
 
+### Responses
+
+`POST /llm/v1/responses` passes OpenAI's Responses API through like Chat Completions, streamed or not, with these
+differences:
+
+- **Nothing is stored.** Forkbase sends `store: false` (a request asking `store: true` is refused, 400
+  `responses_store`) and refuses what needs OpenAI to keep state: `previous_response_id` and `conversation` (400
+  `responses_state`; send the whole conversation as `input`), `background` (400 `responses_background`) and stored
+  `prompt` templates (400 `responses_prompt`). `GET`/`DELETE /llm/v1/responses/{id}` answer 404
+  `responses_not_stored`.
+- **Hosted tools are off** unless the policy lists them in `model_tools` (below): `web_search`, `file_search`,
+  `code_interpreter`, `computer_use_preview`, `image_generation`, a remote `mcp` server, `shell`, `tool_search` run at
+  OpenAI with no Forkbase run in the way, so by default a request naming one is refused (403 `tool_not_allowed`).
+  Your own tools (`function`, `custom`) always pass: they run in your code. Chat Completions' `web_search_options`
+  is held to the same rule.
+- **Limits.** A token budget lowers `max_output_tokens`. Usage comes from the final event (`response.completed`,
+  `response.incomplete`, or `response.failed`, counted as an error); reasoning tokens and cached input are kept on
+  the ledger entry with the response's id and status.
+
+```py
+from openai import OpenAI
+llm = OpenAI(base_url=f"{os.environ['FORKBASE_URL']}/llm/v1", api_key=os.environ["FORKBASE_RUN_TOKEN"])
+llm.responses.create(model="openai/gpt-5.2", input="Summarise ticket 42")
+```
+
 ### Budgets in policies
 
 ```toml
@@ -289,6 +315,7 @@ max_tokens = 200000          # per run, input and output
 agent_daily_cost_usd = 20    # per agent, per UTC day, its runs and its own token
 over_budget = "hold"         # at propose: "hold" (the default), "reject" or "allow"
 require_run = true           # the agent's own token may not call models
+model_tools = ["web_search"] # hosted tools the provider may run (Responses); default none
 ```
 
 - `models` lists `connection/model`, `connection/*`, a model alone (on any connection) or `*`. Absent: any.
@@ -306,8 +333,8 @@ require_run = true           # the agent's own token may not call models
   view shows it, and the overview shows what runs cost by outcome, and per merged run.
 - Usage is read from the answer (`usage`, or the stream's last events). A provider that reports none (some local
   servers) leaves the call `unmetered`: counted, never failed.
-- Cost comes from the price table, per million tokens: input, output, cached input (Anthropic's cache writes at 1.25
-  times input). Forkbase ships prices for Anthropic's current models; `PUT /gateway/v1/prices/{model}
+- Cost comes from the price table, per million tokens: input, output, cached input (cache writes at 1.25 times
+  input, OpenAI's 12-hour cache writes at 2.5 times). Forkbase ships prices for Anthropic's current models; `PUT /gateway/v1/prices/{model}
   {input_usd, output_usd, cached_input_usd?}` sets any other (an OpenAI model, a local one at 0) or overrides one
   (**Agents, Models** in the dashboard). A model with no price is counted in tokens (`unpriced`), at no cost.
 - A run's model calls made elsewhere count too: `POST /agents/v1/runs/{id}/usage {model, input_tokens,

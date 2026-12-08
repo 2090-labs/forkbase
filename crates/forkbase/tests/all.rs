@@ -37,6 +37,7 @@ mod rest;
 mod rest_correctness;
 mod rest_embeds;
 mod rpc;
+mod run_tools;
 mod slack;
 mod storage;
 mod storage_more;

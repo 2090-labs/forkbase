@@ -1,6 +1,6 @@
 //! MCP at `/mcp`: Streamable HTTP, stateless (each POST is one JSON-RPC message, answered with JSON; no sessions, no
-//! server-sent events). Every request needs a bearer token: an OAuth access token (`fbm_`, see `oauth.rs`) or an
-//! agent's own `fba_` token. Either way the client **works as one agent**: it reads and writes in its runs' worlds,
+//! server-sent events). Every request needs a bearer token: an OAuth access token (`fbm_`, see `oauth.rs`), an
+//! agent's own `fba_` token, or a run's `fbr_` token. Either way the client **works as one agent**: it reads and writes in its runs' worlds,
 //! and its changes reach the data only as that agent's merge policy allows or a person approves. No tool approves,
 //! rejects or undoes; that stays with people (the dashboard, the approval links).
 //!
@@ -8,6 +8,11 @@
 //! their role (or a lower one they chose, or read-only), checked again on every call. Its tools send requests through
 //! Forkbase's own HTTP API in-process, signed in as the member, so `team::gate` decides what the role may do and writes
 //! the audit log, exactly as for the dashboard. See `member_tools`.
+//!
+//! **A run's token** (`fbr_`) gives that one run's tools, named as a declared agent's: `describe_schema`, `sql_query`,
+//! `sql_execute`, `run_changes`, `get_run`, `email_send`, `slack_post`, `http_request` (sent after the merge), and,
+//! for a run of an agent, the memory tools and the agent's tool-gateway tools, with the run filled in. Nothing
+//! starts, proposes or discards a run: whoever made it does (the agent toolkit's `finish`). See `run_tools`.
 //!
 //! Agent tools: `describe_schema`; runs (`start_run`, `run_sql`, `run_changes`, `propose_run`, `discard_run`, `list_runs`,
 //! `get_run`); memory (`memory_search`, `memory_profile`, `memory_add`, `memory_update`, `memory_forget`: writes
@@ -27,6 +32,11 @@ use serde_json::{Value, json};
 
 /// The protocol versions this server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+const RUN_INSTRUCTIONS: &str = "Forkbase: you work in one run, a private copy of the data (a world). `sql_query` reads \
+it and `sql_execute` changes it; `run_changes` shows what you changed. Nothing reaches the data until the run is \
+proposed and merged under its policy, which whoever started the run does. Emails, Slack posts and HTTP requests you \
+queue are sent only after the merge. Read the schema first with `describe_schema`.";
 
 const INSTRUCTIONS: &str = "Forkbase: you work as one agent. Every change happens in a run: `start_run` with your \
 intent makes a world (a private copy of the data); `run_sql` reads and writes there; `run_changes` shows the rows you \
@@ -71,8 +81,20 @@ async fn caller(app: &App, h: &HeaderMap) -> Result<Granted, Response> {
         .map(str::trim)
         .filter(|t| !t.is_empty());
     let Some(token) = token else {
-        return Err(unauthorized(app, None, "sign in: this server uses OAuth (or an agent's fba_ token)"));
+        return Err(unauthorized(app, None, "sign in: this server uses OAuth (or an agent's fba_ token, or a run's fbr_ token)"));
     };
+    if token.starts_with("fbr_") {
+        let Some(agents) = &app.agents else {
+            return Err(unauthorized(app, Some("invalid_token"), "agents are off on this server"));
+        };
+        let Ok(Who::Run(run)) = agents.who(h).await else {
+            return Err(unauthorized(app, Some("invalid_token"), "the run token is not valid"));
+        };
+        return match agents.run_info(&run).await {
+            Ok(info) => Ok(Granted { agent: info.agent.unwrap_or_default(), scopes: vec!["run".into()], grant: None, member: None, run: Some(run) }),
+            Err(e) => Err(unauthorized(app, Some("invalid_token"), &e.message)),
+        };
+    }
     if token.starts_with("fbm_") {
         return match oauth::granted(app, token).await {
             Ok(Some(g)) => Ok(g),
@@ -85,7 +107,7 @@ async fn caller(app: &App, h: &HeaderMap) -> Result<Granted, Response> {
             return Err(unauthorized(app, Some("invalid_token"), "agents are off on this server"));
         };
         return match agents.who(h).await {
-            Ok(Who::Agent(a)) => Ok(Granted { agent: a.name, scopes: vec!["agent".into()], grant: None, member: None }),
+            Ok(Who::Agent(a)) => Ok(Granted { agent: a.name, scopes: vec!["agent".into()], grant: None, member: None, run: None }),
             _ => Err(unauthorized(app, Some("invalid_token"), "the agent token is not valid")),
         };
     }
@@ -149,9 +171,10 @@ async fn one(app: &App, who: &Granted, m: Value) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": { "name": "forkbase", "title": "Forkbase", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": match &who.member {
-                        Some(_) => MEMBER_INSTRUCTIONS.to_string(),
-                        None => format!("{INSTRUCTIONS} You work as agent `{}`.", who.agent),
+                    "instructions": match (&who.member, &who.run) {
+                        (Some(_), _) => MEMBER_INSTRUCTIONS.to_string(),
+                        (None, Some(run)) => format!("{RUN_INSTRUCTIONS} Your run is `{run}`."),
+                        (None, None) => format!("{INSTRUCTIONS} You work as agent `{}`.", who.agent),
                     },
                 }),
             )
@@ -172,8 +195,8 @@ async fn one(app: &App, who: &Granted, m: Value) -> Option<Value> {
             };
             // reads of a run record nothing themselves: the ledger notes them as tool calls
             if ok
-                && matches!(name, "run_changes" | "get_run")
-                && let (Some(run), Some(agents)) = (args["run"].as_str(), app.agents.as_ref())
+                && matches!(name, "run_changes" | "get_run" | "describe_schema")
+                && let (Some(run), Some(agents)) = (args["run"].as_str().or(who.run.as_deref()), app.agents.as_ref())
             {
                 agents.observe().record(
                     run,
@@ -212,8 +235,11 @@ fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&s
     })
 }
 
-/// The tools this caller may use: a member grant's by its role, an agent's by its scopes.
+/// The tools this caller may use: a member grant's by its role, a run's, an agent's by its scopes.
 async fn tools(app: &App, who: &Granted) -> Vec<Value> {
+    if let Some(run) = &who.run {
+        return run_tools(app, who, run).await;
+    }
     match &who.member {
         Some(m) => member_tools(app, m).await,
         None => {
@@ -379,6 +405,9 @@ fn run_arg(args: &Value) -> Result<String, Value> {
 }
 
 async fn call(app: &App, who: &Granted, name: &str, args: &Value) -> Result<Value, Value> {
+    if let Some(run) = &who.run {
+        return run_call(app, who, run, name, args).await;
+    }
     if let Some(m) = &who.member {
         return member_call(app, m, name, args).await;
     }
@@ -451,6 +480,178 @@ async fn call(app: &App, who: &Granted, name: &str, args: &Value) -> Result<Valu
         }
         _ => Err(failed("bad_request", format!("no tool {name}"), None)),
     }
+}
+
+/// Removes a property from a tool's input schema (a run's tools are given their run).
+fn without_arg(mut t: Value, arg: &str) -> Value {
+    if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
+        p.remove(arg);
+    }
+    if let Some(r) = t["inputSchema"]["required"].as_array_mut() {
+        r.retain(|x| x != arg);
+    }
+    t
+}
+
+/// The built-in action channels, as tools: (tool, channel, title, description, properties, required).
+fn action_tools() -> Vec<Value> {
+    let after = "It is sent only once the run merges, never if it is rejected; the policy's [forkbase.actions] decides \
+                 where it may go (anything else holds the run for a person).";
+    vec![
+        tool(
+            "email_send",
+            "Send an email after the merge",
+            &format!("Queues an email. {after}"),
+            json!({
+                "to": { "description": "an address, or a list of up to 20" },
+                "subject": { "type": "string" },
+                "text": { "type": "string" },
+                "html": { "type": "string" },
+                "connection": { "type": "string", "description": "the email connection (default: the only one)" },
+            }),
+            &["to", "subject"],
+            false,
+        ),
+        tool(
+            "slack_post",
+            "Post to Slack after the merge",
+            &format!("Queues a Slack message. {after}"),
+            json!({
+                "channel": { "type": "string", "description": "#channel or an id" },
+                "text": { "type": "string" },
+                "blocks": { "type": "array", "items": {} },
+                "thread_ts": { "type": "string" },
+                "connection": { "type": "string" },
+            }),
+            &["channel", "text"],
+            false,
+        ),
+        tool(
+            "http_request",
+            "Call an HTTP API after the merge",
+            &format!("Queues a request to an http connection's API (a path under its base URL). {after}"),
+            json!({
+                "connection": { "type": "string" },
+                "path": { "type": "string" },
+                "method": { "type": "string", "description": "default POST" },
+                "body": {},
+                "headers": { "type": "object" },
+            }),
+            &["connection", "path"],
+            false,
+        ),
+    ]
+}
+
+/// A run token's tools: its world's SQL, its changes, actions after the merge, and for an agent's run its memory and
+/// tool-gateway tools, each with the run filled in.
+async fn run_tools(app: &App, who: &Granted, _run: &str) -> Vec<Value> {
+    let sql = json!({
+        "sql": { "type": "string" },
+        "params": { "type": "array", "description": "values for $1, $2, ...", "items": {} },
+    });
+    let mut list = vec![
+        tool("describe_schema", "Describe the schema", "The app's tables: columns, types, primary and foreign keys.", json!({}), &[], true),
+        tool(
+            "sql_query",
+            "Query the run's world",
+            "Runs one read-only SQL query (SELECT or WITH) in the run's world and returns its rows. Use $1, $2, ... with params for values.",
+            sql.clone(),
+            &["sql"],
+            true,
+        ),
+        tool(
+            "sql_execute",
+            "Change rows in the run's world",
+            "Runs one INSERT, UPDATE or DELETE in the run's world. Nothing you change is final until the run is proposed and merged under its policy. Use $1, $2, ... with params for values.",
+            sql,
+            &["sql"],
+            false,
+        ),
+        tool(
+            "run_changes",
+            "Show the run's changes",
+            "The rows the run inserted, updated and deleted, against the data it forked from.",
+            json!({ "limit": { "type": "integer", "description": "rows per table (default 200)" } }),
+            &[],
+            true,
+        ),
+        tool("get_run", "Get the run", "The run: its status, intent, policy and outcome.", json!({}), &[], true),
+    ];
+    list.extend(action_tools());
+    if !who.agent.is_empty() {
+        for (name, title, desc, props, required, read_only) in crate::memory::tool_defs() {
+            list.push(without_arg(tool(name, title, desc, props, required, read_only), "run"));
+        }
+        let more: Vec<Value> = gateway_tools(app, who).await.into_iter().map(|t| without_arg(t, fb_gateway::tools::RUN_ARG)).collect();
+        if more.len() > fb_gateway::tools::LIST_MAX {
+            list.extend(fb_gateway::tools::search_and_call());
+        } else {
+            list.extend(more);
+        }
+    }
+    list
+}
+
+/// A call with a run's token: in that run only.
+async fn run_call(app: &App, who: &Granted, run: &str, name: &str, args: &Value) -> Result<Value, Value> {
+    if name == "describe_schema" {
+        return crate::studio::tables_json(app).await.map_err(|e| failed(e.code, e.message, None));
+    }
+    let agents = app.agents.as_ref().ok_or_else(|| failed("agents_off", "agents are off on this server (no chronos engine)", None))?;
+    let me = Who::Run(run.to_string());
+    let sql_of = |write: bool| -> Result<Value, Value> {
+        let q = args["sql"].as_str().ok_or_else(|| failed("bad_request", "sql: one statement", None))?;
+        fb_jobs::agent::sql::check(q, write).map_err(|e| failed("bad_request", e, None))?;
+        Ok(json!({ "sql": q, "params": args.get("params").cloned().unwrap_or(json!([])) }))
+    };
+    match name {
+        "sql_query" => return agents.run_sql(&me, run, &sql_of(false)?).await.map_err(from_agents),
+        "sql_execute" => return agents.run_sql(&me, run, &sql_of(true)?).await.map_err(from_agents),
+        "run_changes" => {
+            let limit = args["limit"].as_u64().unwrap_or(200).min(1000);
+            return agents.changes(&me, run, limit, None).await.map_err(from_agents);
+        }
+        "get_run" => {
+            let r = agents.run_for(&me, run).await.map_err(from_agents)?;
+            return Ok(agents.show(&r));
+        }
+        "email_send" | "slack_post" | "http_request" => {
+            let channel = name.replacen('_', ".", 1);
+            let payload = args.to_string();
+            if payload.len() > 64 * 1024 {
+                return Err(failed("too_large", "the payload is larger than 64 KB", None));
+            }
+            let q = format!("notify on merge \"{channel}\", '{}'", payload.replace('\'', "''"));
+            agents.run_sql(&me, run, &json!({ "sql": q })).await.map_err(from_agents)?;
+            return Ok(json!({ "queued": true, "channel": channel, "sends": "after the merge" }));
+        }
+        _ => {}
+    }
+    if who.agent.is_empty() {
+        return Err(failed("bad_request", format!("no tool {name}"), None));
+    }
+    let agent = agents.as_agent(&who.agent).await.map_err(from_agents)?;
+    if name.starts_with("memory_") {
+        let mut a = args.clone();
+        a["run"] = json!(run);
+        return crate::memory::tool(app, &agent, name, &a).await.map_err(|e| failed(e.code, e.message, None));
+    }
+    let Who::Agent(row) = &agent else { return Err(failed("bad_request", format!("no tool {name}"), None)) };
+    let gw = app.gateway.tools();
+    let (target, inner) = match name {
+        "search_tools" => {
+            let q = args["query"].as_str().unwrap_or_default();
+            let found: Vec<Value> = fb_gateway::tools::search(&gateway_tools(app, who).await, q).into_iter().map(|t| without_arg(t, fb_gateway::tools::RUN_ARG)).collect();
+            return Ok(json!({ "tools": found }));
+        }
+        "call_tool" => (args["name"].as_str().ok_or_else(|| failed("bad_request", "name: the tool's name, from search_tools", None))?, args["arguments"].clone()),
+        n if n.contains("__") => (n, args.clone()),
+        _ => return Err(failed("bad_request", format!("no tool {name}"), None)),
+    };
+    let mut inner = if inner.is_object() { inner } else { json!({}) };
+    inner[fb_gateway::tools::RUN_ARG] = json!(run);
+    gw.call(agents, &me, row, None, target, &inner).await.map_err(from_agents)
 }
 
 /// The `jobs` tools (checked against the scope in `tools`), or None for another tool.
