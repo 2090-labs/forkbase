@@ -33,6 +33,8 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Guardrails: personal data, keys, prompt injection, tool argument limits, checks before merge, call and run limits | [references/guardrails.md](references/guardrails.md) |
 | Chat with a declared agent: threads, SSE turns, per-person rows | [references/chat.md](references/chat.md) |
 | Functions, jobs, retries, steps, sleep, schedules, triggers, agent functions | [references/jobs.md](references/jobs.md) |
+| Gateway: connections, actions after the merge, the model and tool gateways | [references/gateway.md](references/gateway.md) |
+| People's linked accounts: each provider's app setup, linking, account tools, typed actions | [references/accounts.md](references/accounts.md) |
 | MCP server, its tools, OAuth 2.1, connecting clients | [references/mcp.md](references/mcp.md) |
 | `forkbase` SDK (TS, Python), supabase-js | [references/sdks.md](references/sdks.md) |
 | An agent framework in a run: LangGraph, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK, Mastra | [references/frameworks.md](references/frameworks.md) (each in `references/frameworks/`) |

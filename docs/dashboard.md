@@ -37,6 +37,7 @@ it ends that person's other sign-ins. Ten wrong passwords lock an address for 15
 | **Agents, Policies** | the merge policies: edit their files, try one against an open or held run before saving, delete |
 | **Agents, Guardrails** | each policy's guardrails as a form (personal data, keys, words, prompt injection, tool arguments, checks, limits), try them on text, and what they found in the last day; an agent's page shows its own |
 | **Agents, Connected apps** | MCP clients that were granted access; disconnect them |
+| **Agents, Accounts** | People's linked accounts: provider, scopes, status, last use; test, unlink, make a link for a person |
 | **Jobs** | jobs with each attempt's output (live while it runs) and a timeline of its steps; functions (deploy, run); schedules; triggers |
 | **Reports** | [charts per area](#reports): API, auth, storage, realtime, database, jobs and agents, over the last hour, day or week |
 | **Logs** | API requests (time range, status and method facets, a histogram, each request's detail, live tail), sign-in events, agent events |

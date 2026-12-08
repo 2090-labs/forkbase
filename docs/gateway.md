@@ -59,6 +59,8 @@ an unknown field is refused, so a secret under the wrong name is never stored in
 
 ### People's own accounts
 
+Setting up each provider's app, and Google's verification: [People's accounts](accounts.md).
+
 An OAuth connection is an app your users link their own Google, Microsoft, GitHub or Slack account through (or an
 account at any OAuth 2 server, with `oauth2`). Register the app at the provider with this redirect URI:
 `<auth.external_url>/gateway/v1/accounts/callback`. Its `scopes` are the most a person may grant; Google's take their
