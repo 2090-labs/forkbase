@@ -48,8 +48,52 @@ which here is the run's token. Pass `trace=True` only after replacing the proces
 (`set_trace_processors([...])`), and never put an `fbr_` token in `OPENAI_API_KEY`. The run's ledger and the
 gateway's OpenTelemetry spans ([Observability](../observability.md)) cover the run either way.
 
+## JavaScript
+
+The same adapter for the [OpenAI Agents SDK for JavaScript](https://github.com/openai/openai-agents-js), in
+`@chronosdb/forkbase/openai-agents`:
+
+```bash
+npm install @chronosdb/forkbase @openai/agents     # tested with @openai/agents 0.23.1
+```
+
+```js
+import { Agent } from "@openai/agents";
+import { createClient } from "@chronosdb/forkbase";
+import { runInForkbase } from "@chronosdb/forkbase/openai-agents";
+
+const fb = createClient("http://127.0.0.1:8000", agentToken);
+const refunds = new Agent({ name: "refunds", model: "openai/gpt-5-mini", instructions: "Refund the order with sql_execute." });
+const triage = new Agent({ name: "triage", model: "openai/gpt-5-mini", handoffs: [refunds], instructions: "..." });
+
+const result = await runInForkbase(triage, "Order 812 arrived broken", fb, { intent: "refund 812", user: { id: "dana" } });
+result.finalOutput;
+result.forkbase.outcome;      // { status: "merged" }, "held" with reasons, or "conflict"
+```
+
+`runInForkbase(agent, input, client, { intent, user, thread, parent, tools, policy, ttlSeconds, session, api, trace,
+runConfig, ...options })` behaves as above. Here `options` are `Runner.run`'s (`maxTurns`, `context`, ...). The
+JavaScript names:
+- for approvals, `result.state` (approve each of `result.interruptions` on it), then `runInForkbase(agent, result.state, fb, { session: result.forkbase.session })`;
+- an exception is `MaxTurnsExceededError`.
+
+For a streamed run, build it from the parts and finish the session yourself:
+
+```js
+import { forkbaseAgent, forkbaseRunner } from "@chronosdb/forkbase/openai-agents";
+
+const s = await fb.agents.session({ intent: "refund 812" });
+const stream = await forkbaseRunner(s).run(forkbaseAgent(triage, s), "Order 812 arrived broken", { stream: true });
+for await (const event of stream) { /* ... */ }
+await stream.completed;
+await s.finish();             // or s.finish({ error }) to discard it
+```
+
+`forkbaseTools(session)` (the run's tools as function tools) and `forkbaseModelProvider(session)` (the gateway as a
+model provider) are there too.
+
 ## An example
 
 [`examples/openai-agents-refunds`](https://github.com/2090-labs/forkbase/tree/main/examples/openai-agents-refunds):
 a triage agent with a function tool hands off to a refunds agent that refunds in the run and remembers the
-customer's preference.
+customer's preference. `refunds.py` in Python, `refunds.mjs` in JavaScript.

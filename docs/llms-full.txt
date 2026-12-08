@@ -6985,11 +6985,47 @@ Items' `created_at` and `updated_at` are the memory's. TTLs aren't supported.
 `await app.ainvoke(...)`, `app.stream(...)` and the async saver and store methods behave the same; the session follows
 the invocation into LangGraph's worker threads.
 
+## JavaScript: LangGraph.js
+
+The same adapter for [LangGraph.js](https://github.com/langchain-ai/langgraphjs), in `@chronosdb/forkbase/langgraph`:
+
+```bash
+npm install @chronosdb/forkbase @langchain/langgraph     # tested with @langchain/langgraph 1.7.7, -checkpoint 1.2.3
+```
+
+```js
+import { createClient } from "@chronosdb/forkbase";
+import { ForkbaseSaver, ForkbaseStore, forkbaseSession, withForkbaseRun } from "@chronosdb/forkbase/langgraph";
+
+const fb = createClient("http://127.0.0.1:8000", agentToken);
+
+async function refund(state, config) {
+  await forkbaseSession(config).run.sql("update orders set status = 'refunded' where id = $1", [state.order]);
+  return { note: "refunded" };
+}
+
+const graph = new StateGraph(State).addNode("refund", refund).addEdge(START, "refund").addEdge("refund", END)
+  .compile({ checkpointer: new ForkbaseSaver(fb), store: new ForkbaseStore(fb) });
+const app = withForkbaseRun(graph, fb, { intent: "refund an order" });
+await app.invoke({ order: 812 }, { configurable: { thread_id: "ticket-812" } });
+app.outcomes["ticket-812"];   // { status: "merged" }, or "held" with reasons, or "conflict"
+```
+
+Everything above holds, with JavaScript names:
+
+- `withForkbaseRun(graph, client, { intent, agent, user, tools, policy, ttlSeconds })`. Its `invoke` and `stream` (an
+  async iterable, the run proposed once it ends) decide the run as in the table above, and `app.session(threadId)` is
+  a thread's open session.
+- `forkbaseSession(config)` finds a node's session. The session follows the invocation through `AsyncLocalStorage`.
+- The store is `config.store` in a node (`put`, `get`, `search`, `delete`).
+
+Both savers store LangGraph's serialized values, so a thread is read back by the language that wrote it.
+
 ## An example
 
 [`examples/langgraph-support`](https://github.com/2090-labs/forkbase/tree/main/examples/langgraph-support): a support
 agent that looks up an order, asks a person before a refund (an interrupt), refunds it in the run and remembers the
-customer's preference, with the model called through the gateway.
+customer's preference, with the model called through the gateway. `support.py` in Python, `support.mjs` in JavaScript.
 
 
 ---
@@ -7045,11 +7081,55 @@ which here is the run's token. Pass `trace=True` only after replacing the proces
 (`set_trace_processors([...])`), and never put an `fbr_` token in `OPENAI_API_KEY`. The run's ledger and the
 gateway's OpenTelemetry spans ([Observability](../observability.md)) cover the run either way.
 
+## JavaScript
+
+The same adapter for the [OpenAI Agents SDK for JavaScript](https://github.com/openai/openai-agents-js), in
+`@chronosdb/forkbase/openai-agents`:
+
+```bash
+npm install @chronosdb/forkbase @openai/agents     # tested with @openai/agents 0.23.1
+```
+
+```js
+import { Agent } from "@openai/agents";
+import { createClient } from "@chronosdb/forkbase";
+import { runInForkbase } from "@chronosdb/forkbase/openai-agents";
+
+const fb = createClient("http://127.0.0.1:8000", agentToken);
+const refunds = new Agent({ name: "refunds", model: "openai/gpt-5-mini", instructions: "Refund the order with sql_execute." });
+const triage = new Agent({ name: "triage", model: "openai/gpt-5-mini", handoffs: [refunds], instructions: "..." });
+
+const result = await runInForkbase(triage, "Order 812 arrived broken", fb, { intent: "refund 812", user: { id: "dana" } });
+result.finalOutput;
+result.forkbase.outcome;      // { status: "merged" }, "held" with reasons, or "conflict"
+```
+
+`runInForkbase(agent, input, client, { intent, user, thread, parent, tools, policy, ttlSeconds, session, api, trace,
+runConfig, ...options })` behaves as above. Here `options` are `Runner.run`'s (`maxTurns`, `context`, ...). The
+JavaScript names:
+- for approvals, `result.state` (approve each of `result.interruptions` on it), then `runInForkbase(agent, result.state, fb, { session: result.forkbase.session })`;
+- an exception is `MaxTurnsExceededError`.
+
+For a streamed run, build it from the parts and finish the session yourself:
+
+```js
+import { forkbaseAgent, forkbaseRunner } from "@chronosdb/forkbase/openai-agents";
+
+const s = await fb.agents.session({ intent: "refund 812" });
+const stream = await forkbaseRunner(s).run(forkbaseAgent(triage, s), "Order 812 arrived broken", { stream: true });
+for await (const event of stream) { /* ... */ }
+await stream.completed;
+await s.finish();             // or s.finish({ error }) to discard it
+```
+
+`forkbaseTools(session)` (the run's tools as function tools) and `forkbaseModelProvider(session)` (the gateway as a
+model provider) are there too.
+
 ## An example
 
 [`examples/openai-agents-refunds`](https://github.com/2090-labs/forkbase/tree/main/examples/openai-agents-refunds):
 a triage agent with a function tool hands off to a refunds agent that refunds in the run and remembers the
-customer's preference.
+customer's preference. `refunds.py` in Python, `refunds.mjs` in JavaScript.
 
 
 ---

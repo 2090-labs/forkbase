@@ -29,4 +29,11 @@ pip install -r requirements.txt
 FORKBASE_AGENT=fba_... python support.py "Refund order 812, it arrived broken"
 ```
 
+Or the same agent in JavaScript, with LangGraph.js (`support.mjs`):
+
+```bash
+npm install
+FORKBASE_AGENT=fba_... node support.mjs "Refund order 812, it arrived broken"
+```
+
 `SUPPORT_MODEL` picks another of the connection's models (default `openai/gpt-5-mini`).
