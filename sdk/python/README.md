@@ -23,6 +23,9 @@ print(scope.outcome["status"])  # merged | held | conflict
 - `run`: `sql(query, params)`, `changes()`, `propose()`, `discard()`, `refresh()`.
 - `fb.jobs` (service key): `deploy`, `functions`, `invoke(name, payload, wait=..., delay_s=..., run_at=...,
   idempotency_key=...)`, `get`, `list`, `cancel`, `retry`, `schedule`.
+- LangGraph (`pip install "forkbase[langgraph]"`): `forkbase.integrations.langgraph` has `ForkbaseSaver` (the
+  checkpointer), `ForkbaseStore` (the store, on Forkbase memory) and `with_forkbase_run(graph, fb, intent=...)` (one
+  run per thread; time travel rewinds the run's data). See `docs/frameworks/langgraph.md`.
 - Inside a job: `step(name, fn)`, `sleep(name, seconds)`, `sql(query, params)`, `context()`. The job runtime ships
   this module, so functions import it without installing it.
 

@@ -21,6 +21,7 @@ mod gateway;
 mod graphql;
 mod guardrails;
 mod jobs;
+mod langgraph;
 mod llm;
 mod mcp;
 mod memory;
