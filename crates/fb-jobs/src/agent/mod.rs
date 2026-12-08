@@ -404,6 +404,15 @@ impl Jobs {
                     json!({ "type": "object", "properties": { "message": { "type": "string" } }, "required": ["message"] }),
                 ));
             }
+            if !d.accounts.is_empty() {
+                for t in fb_gateway::account_runs::tool_defs() {
+                    out.push((
+                        t["name"].as_str().unwrap_or_default().to_string(),
+                        format!("{} You may: {}.", t["description"].as_str().unwrap_or_default(), d.accounts.join(", ")),
+                        t["inputSchema"].clone(),
+                    ));
+                }
+            }
         }
         out
     }
@@ -577,6 +586,15 @@ impl Jobs {
                     Ok(v) => Ok(v.to_string()),
                     Err(Stop::Fatal(e)) | Err(Stop::Retry(e)) => Err(ToolErr::Model(format!("{name} couldn't answer: {e}"))),
                     Err(Stop::Canceled) => Err(ToolErr::Stop(Stop::Canceled)),
+                }
+            }
+            n if top && !d.accounts.is_empty() && fb_gateway::account_runs::TOOLS.contains(&n) => {
+                let accounts = self.accounts().ok_or_else(|| ToolErr::Model("people's accounts are off on this server".into()))?;
+                let who = fb_agents::Who::Run(cx.run.clone());
+                match accounts.tool(agents, &who, &cx.run, n, &call.input, Some(&d.accounts)).await {
+                    Ok(v) => Ok(clip(&v.to_string(), MAX_RESULT_BYTES)),
+                    Err(e) if e.status.as_u16() >= 500 => Err(ToolErr::Stop(Stop::Retry(format!("{n}: {}", e.message)))),
+                    Err(e) => Err(ToolErr::Model(e.message)),
                 }
             }
             n if n.contains("__") && !d.mcp.is_empty() => {

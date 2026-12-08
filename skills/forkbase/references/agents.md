@@ -203,6 +203,7 @@ tools:
   - fn: [lookup-customer]          # a deployed function, run in its world
   - agent: [fraud_check]           # another declared agent, asked a question
   - mcp: [github__*]               # tools of MCP servers (the tool gateway)
+  - account: [google.calendar.*]   # the run's person's linked accounts (see gateway.md)
 triggers:
   - table: claims
     on: [insert]
@@ -247,6 +248,7 @@ without a tool call.
 | `fn_<name>` | runs that function as a job in the agent's world (its changes are the agent's, proposed with them) and returns its result |
 | `agent_<name>` | asks another declared agent; it reads the world under its own grants and changes nothing |
 | `<server>__<tool>` (one per `mcp` tool) | calls that tool through the [tool gateway](gateway.md#tools). A read tool runs at once; a write tool is queued in the run and called after the merge. Only tools also given to its `agent`, approved and on, and allowed by its policy, are offered; an `agent_<name>` it asks sees only read tools |
+| `account_list`, `account_read`, `account_write` (with `account`) | the run's person's [linked accounts](gateway.md#in-runs): their list, a read at once (a typed read or `account.request`), and a write queued until the merge. Only the actions its `account` list names, and its policy's `[forkbase.accounts]` allows; its runs must act for a person (a chat turn, or a job started with `act_as`). Not offered to an `agent_<name>` it asks |
 
 Its SQL runs as a database role of its own, `fbagent_<name>_<hash>`, granted SELECT on its `read` tables and INSERT,
 UPDATE, DELETE on its `write` tables (write tables are readable too), so any other table is "permission denied".

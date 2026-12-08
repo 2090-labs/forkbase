@@ -52,3 +52,49 @@ public struct Gateway: Sendable {
         try await client.call("POST", "/gateway/v1/actions/\(enc(id))/dismiss")
     }
 }
+
+/// People's linked accounts (Google, Microsoft, GitHub, Slack) through the gateway's OAuth connections. Each call takes
+/// the client's service key (`userId` names the person) or, with `token`, a person's access token for their own.
+public struct Accounts: Sendable {
+    let client: Forkbase
+
+    private func auth(_ token: String?) -> Forkbase.Auth? {
+        token.map { Forkbase.Auth(bearer: $0, apikey: client.key) }
+    }
+
+    /// Starts linking: `{url}` to send the person's browser to; the provider sends it back to `redirectTo`.
+    public func link(_ provider: String, userId: String? = nil, scopes: [String]? = nil, redirectTo: String? = nil, token: String? = nil) async throws -> JSONValue {
+        let body = object([("provider", .string(provider)), ("user_id", userId.map { .string($0) }), ("scopes", scopes.map { JSONValue($0) }), ("redirect_to", redirectTo.map { .string($0) })])
+        return try await client.call("POST", "/gateway/v1/accounts/link", body: body, auth: auth(token))
+    }
+
+    public func list(userId: String? = nil, provider: String? = nil, token: String? = nil) async throws -> [JSONValue] {
+        let v = try await client.call("GET", "/gateway/v1/accounts" + queryString([("user_id", userId), ("provider", provider)]), auth: auth(token))
+        return v["accounts"].arrayValue ?? []
+    }
+
+    public func get(_ id: String, token: String? = nil) async throws -> JSONValue {
+        try await client.call("GET", "/gateway/v1/accounts/\(enc(id))", auth: auth(token))
+    }
+
+    /// Revokes the provider's token where it can, and forgets the account.
+    @discardableResult
+    public func unlink(_ id: String, token: String? = nil) async throws -> JSONValue {
+        try await client.call("DELETE", "/gateway/v1/accounts/\(enc(id))", auth: auth(token))
+    }
+
+    /// One cheap call with the account: `{ok, account, detail}`.
+    public func test(_ id: String, token: String? = nil) async throws -> JSONValue {
+        try await client.call("POST", "/gateway/v1/accounts/\(enc(id))/test", auth: auth(token))
+    }
+
+    /// A read with the run's person's account: `path` on `provider`, or a typed read (`action`
+    /// `google.calendar.list_events` with `args`). The body comes back marked `untrusted`.
+    public func request(_ run: String, provider: String? = nil, path: String? = nil, action: String? = nil, args: JSONValue? = nil, account: String? = nil, token: String? = nil) async throws -> JSONValue {
+        let body = object([
+            ("run", .string(run)), ("provider", provider.map { .string($0) }), ("path", path.map { .string($0) }),
+            ("action", action.map { .string($0) }), ("args", args), ("account", account.map { .string($0) }),
+        ])
+        return try await client.call("POST", "/gateway/v1/accounts/request", body: body, auth: auth(token))
+    }
+}

@@ -545,7 +545,7 @@ fn action_tools() -> Vec<Value> {
 
 /// A run token's tools: its world's SQL, its changes, actions after the merge, and for an agent's run its memory and
 /// tool-gateway tools, each with the run filled in.
-async fn run_tools(app: &App, who: &Granted, _run: &str) -> Vec<Value> {
+async fn run_tools(app: &App, who: &Granted, run: &str) -> Vec<Value> {
     let sql = json!({
         "sql": { "type": "string" },
         "params": { "type": "array", "description": "values for $1, $2, ...", "items": {} },
@@ -579,6 +579,13 @@ async fn run_tools(app: &App, who: &Granted, _run: &str) -> Vec<Value> {
         tool("get_run", "Get the run", "The run: its status, intent, policy and outcome.", json!({}), &[], true),
     ];
     list.extend(action_tools());
+    // a run that acts for a person: that person's own accounts, under the policy's [forkbase.accounts]
+    if let Some(agents) = app.agents.as_ref()
+        && let Ok(r) = agents.run_for(&Who::Run(run.to_string()), run).await
+        && fb_agents::accounts::person_of(&r.act_as).is_some()
+    {
+        list.extend(fb_gateway::account_runs::tool_defs());
+    }
     if !who.agent.is_empty() {
         for (name, title, desc, props, required, read_only) in crate::memory::tool_defs() {
             // a run's scope defaults to its person and thread (see run_call), so the model may leave it out
@@ -617,6 +624,9 @@ async fn run_call(app: &App, who: &Granted, run: &str, name: &str, args: &Value)
         "get_run" => {
             let r = agents.run_for(&me, run).await.map_err(from_agents)?;
             return Ok(agents.show(&r));
+        }
+        n if fb_gateway::account_runs::TOOLS.contains(&n) => {
+            return app.gateway.accounts().tool(agents, &me, run, n, args, None).await.map_err(from_agents);
         }
         "email_send" | "slack_post" | "http_request" => {
             let channel = name.replacen('_', ".", 1);

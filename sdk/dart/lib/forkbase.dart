@@ -52,6 +52,7 @@ class Forkbase {
   late final Vectors vectors = Vectors._(this);
   late final Gateway gateway = Gateway._(this);
   late final Memory memory = Memory._(this);
+  late final Accounts accounts = Accounts._(this);
 
   /// [accessToken] is asked for on each chat call made as the signed-in person, for example
   /// `() => Supabase.instance.client.auth.currentSession?.accessToken`. [httpClient] defaults to a new

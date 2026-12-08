@@ -80,6 +80,9 @@ public sealed class ForkbaseClient : IDisposable
     /// <summary>Memory: facts agents learn about people and work.</summary>
     public Memory Memory { get; }
 
+    /// <summary>People's linked accounts (Google, Microsoft, GitHub, Slack).</summary>
+    public Accounts Accounts { get; }
+
     /// <param name="url">The server's URL.</param>
     /// <param name="key">The service key, an agent's <c>fba_</c> token, or the anon key.</param>
     /// <param name="options">The HTTP client, the person's access token, extra headers.</param>
@@ -100,6 +103,7 @@ public sealed class ForkbaseClient : IDisposable
         Vectors = new Vectors(this);
         Gateway = new Gateway(this);
         Memory = new Memory(this);
+        Accounts = new Accounts(this);
     }
 
     /// <summary>Any route, with the client's key: <c>await fb.RequestAsync(HttpMethod.Get, "/platform/v1/project")</c>.</summary>

@@ -80,6 +80,8 @@ struct Inner {
     triggers: tokio::sync::RwLock<Vec<store::Trigger>>,
     /// Log drains: each attempt's end goes to the ones that take `functions`.
     observe: Option<fb_observe::Observe>,
+    /// The gateway's accounts, for declared agents' `account` tools.
+    accounts: Option<fb_gateway::Accounts>,
 }
 
 /// What `Jobs::new` needs beside the database and the other services.
@@ -93,6 +95,8 @@ pub struct Setup {
     pub base_url: String,
     /// For the log drains (None: no attempt is logged there).
     pub observe: Option<fb_observe::Observe>,
+    /// People's linked accounts, for declared agents' `tools: - account:` (None: those tools are refused).
+    pub accounts: Option<fb_gateway::Accounts>,
 }
 
 impl Jobs {
@@ -131,6 +135,7 @@ impl Jobs {
                 wake: tokio::sync::Notify::new(),
                 triggers: tokio::sync::RwLock::new(vec![]),
                 observe: s.observe,
+                accounts: s.accounts,
                 cfg: s.cfg,
             }),
         }
@@ -153,6 +158,9 @@ impl Jobs {
     }
     pub(crate) fn tools(&self) -> &fb_gateway::Tools {
         &self.inner.tools
+    }
+    pub(crate) fn accounts(&self) -> Option<&fb_gateway::Accounts> {
+        self.inner.accounts.as_ref()
     }
     pub(crate) fn connections(&self) -> &fb_gateway::Connections {
         &self.inner.connections

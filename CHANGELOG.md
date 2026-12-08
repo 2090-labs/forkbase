@@ -21,6 +21,10 @@
   `google.calendar.list_events`, `google.gmail.search`, `microsoft.mail.search`, `microsoft.calendar.list_events`,
   `github.list_issues` (`POST /gateway/v1/accounts/request {action, args}`, shaped small). An email or invitation to
   an address outside the person's domain holds the run unless `external_recipients = "allow"`.
+- Account tools: a run that acts for a person gets `account_list`, `account_read` and `account_write` on `/mcp` and
+  in the SDK toolkits (group `accounts`, on by default); declared agents offer them with `tools: - account: [...]`,
+  only for the actions listed. `fb.accounts` (`link`, `list`, `get`, `unlink`, `test`, `request`) in the
+  TypeScript, Python, Dart, .NET and Swift SDKs.
 
 ## 0.11.0 (2026-12-08)
 
