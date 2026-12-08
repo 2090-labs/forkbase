@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-08)
 
 - Run-scoped MCP: a run's `fbr_` token works on `/mcp` with tools for that run only (`describe_schema`, `sql_query`,
   `sql_execute`, `run_changes`, `get_run`, and `email_send`, `slack_post`, `http_request` queued until the merge),
@@ -64,6 +64,7 @@
   tool approvals. Example: `examples/openai-agents-refunds/refunds.mjs`.
 - Docs: `docs/frameworks.md`, every framework adapter on one page (what each does, what they share, agents without
   a framework); the README's "Works with your agent framework" table; the skill's frameworks reference.
+- Vault: a key rotation that finished while its status was read no longer shows as `stopped`.
 
 ## 0.10.0 (2026-12-08)
 
