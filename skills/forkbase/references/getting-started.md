@@ -2,7 +2,8 @@
 
 # Getting started
 
-Ten minutes from nothing to an agent's change waiting for your review.
+Ten minutes from nothing to your agent's change waiting for your review. Have an agent already (LangGraph, the
+Vercel AI SDK, the OpenAI Agents SDK, the Claude Agent SDK, Mastra)? Step 5 wraps it; nothing else in it changes.
 
 Prefer to let a coding agent do this? Paste the prompt from [Set up with an AI agent](agent-setup.md) into Claude
 Code or Codex and answer its questions.
@@ -109,9 +110,17 @@ curl "$URL/rest/v1/tickets?select=id,title&status=eq.open" -H "apikey: $ANON"
 
 supabase-js works too: `createClient(URL, ANON).from('tickets').select()`.
 
-## 5. Run an agent
+## 5. Add Forkbase to your agent
 
-An agent is a name, a merge policy and a token. Make one with the service key:
+An agent is a name, a merge policy and a token. Give it a policy: make `policies/careful.toml` beside
+`forkbase.toml`, then restart Forkbase.
+
+```toml
+max_rows = 50       # more rows than this: a person reviews it
+max_deletes = 0     # any delete: a person reviews it
+```
+
+Make the agent with the service key (or in **Agents ▸ Agents**):
 
 ```bash
 curl -X POST $URL/agents/v1/agents -H "apikey: $SERVICE" -H "authorization: Bearer $SERVICE" \
@@ -119,14 +128,56 @@ curl -X POST $URL/agents/v1/agents -H "apikey: $SERVICE" -H "authorization: Bear
 # {"id": "...", "name": "cleanup", "policy": "careful", "token": "fba_..."}
 ```
 
-Give it a policy: make `policies/careful.toml` beside `forkbase.toml`, then restart Forkbase.
+Now wrap your agent's work in a run. Its tools write to the run's fork, its model calls go through Forkbase's
+[model gateway](gateway.md) on the run's budget (add an `anthropic` or `openai` connection in **Settings ▸
+Connections** first), and when it is done the policy decides.
 
-```toml
-max_rows = 50       # more rows than this: a person reviews it
-max_deletes = 0     # any delete: a person reviews it
+**Vercel AI SDK** (`npm install @chronosdb/forkbase ai @ai-sdk/openai`):
+
+```ts
+import { createClient } from "@chronosdb/forkbase";
+import { withForkbaseRun, forkbaseModel, forkbaseTools } from "@chronosdb/forkbase/ai-sdk";
+import { generateText, stepCountIs } from "ai";
+
+const fb = createClient("http://127.0.0.1:8000", process.env.FORKBASE_AGENT_TOKEN!);   // the fba_ token
+const { outcome } = await withForkbaseRun(fb, { intent: "delete closed tickets" }, (s) =>
+  generateText({
+    model: forkbaseModel(s, "openai/gpt-5-mini"),
+    tools: forkbaseTools(s),
+    stopWhen: stepCountIs(5),
+    prompt: "Delete the tickets whose status is closed.",
+  }));
+console.log(outcome.status);   // "held": the policy allows 0 deletes
 ```
 
-Now the agent starts a run, works in its world, and proposes:
+**LangGraph** (`pip install "forkbase[langgraph]"`): compile your graph with Forkbase's checkpointer and wrap it.
+
+```python
+from forkbase import create_client
+from forkbase.integrations.langgraph import ForkbaseSaver, forkbase_session, with_forkbase_run
+
+fb = create_client("http://127.0.0.1:8000", agent_token)
+
+def clean(state, config):
+    forkbase_session(config).run.sql("delete from tickets where status = $1", ["closed"])
+    return {}
+
+graph = builder.compile(checkpointer=ForkbaseSaver(fb))   # your StateGraph, with the node above
+app = with_forkbase_run(graph, fb, intent="delete closed tickets")
+app.invoke({}, {"configurable": {"thread_id": "cleanup-1"}})
+app.outcomes["cleanup-1"]   # {"status": "held", "reasons": [...]}
+```
+
+The OpenAI Agents SDK, the Claude Agent SDK and Mastra work the same way: [Frameworks](frameworks.md). An MCP
+client (Claude, Cursor) works as an agent through [MCP](mcp.md).
+
+Your `tickets` table still has all three rows. Open **Dashboard, Agents, Approvals**: the run is there with the two
+rows it would delete. Approve it and they go; reject it and nothing happened. If you approve and change your mind,
+**Undo** puts the rows back.
+
+### Without a framework
+
+A run is also plain HTTP and a Postgres URL:
 
 ```bash
 AGENT=fba_...
@@ -142,24 +193,21 @@ curl -X POST $URL/agents/v1/runs/$RUN/propose -H "authorization: Bearer $RUNTOKE
 # 202 {"status": "held", "reasons": [...]}   the policy allows 0 deletes
 ```
 
-Your `tickets` table still has all three rows. Open **Dashboard, Agents, Approvals**: the run is there with the two
-rows it would delete. Approve it and they go; reject it and nothing happened. If you approve and change your mind,
-**Undo** puts the rows back.
+Or from the SDK: `fb.agents.withRun("delete closed tickets", (run) => run.sql(...))` ([SDKs](sdks.md)).
 
-The same in TypeScript:
+## 6. Memory and your users' accounts
 
-```ts
-import { createClient } from "@chronosdb/forkbase";
-const fb = createClient("http://127.0.0.1:8000", process.env.FORKBASE_AGENT_TOKEN!);
-const { outcome } = await fb.agents.withRun("delete closed tickets", (run) =>
-  run.sql("delete from tickets where status = $1", ["closed"]),
-);
-console.log(outcome.status); // "held"
-```
+- **Memory.** An agent remembers facts about people and work (`memory_add`, `memory_search` among its tools, or
+  `ForkbaseStore` in LangGraph). What it writes in a run merges with the run, so a rejected run forgets it too:
+  [Memory](memory.md).
+- **Your users' accounts.** A person links their Google, Microsoft, GitHub or Slack account from your app
+  (`fb.accounts.link`); a run that acts for them reads their calendar or mail at once, and sends as them only after
+  it merges, under the policy's `[forkbase.accounts]`: [People's accounts](accounts.md).
 
 ## Next
 
-- [Concepts](concepts.md): the model behind runs, policies and undo.
+- [Concepts](concepts.md): the model behind runs, policies, memory, accounts and undo.
+- [Frameworks](frameworks.md): LangGraph, the OpenAI Agents SDK, the Vercel AI SDK, the Claude Agent SDK, Mastra.
 - [Agents](agents.md): every policy rule, approvals by Slack and email, webhooks.
 - [MCP](mcp.md): connect Claude or Cursor to the same database, as one agent.
 - [Self-hosting](self-hosting.md): put it on a server.

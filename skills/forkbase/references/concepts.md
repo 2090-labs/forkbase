@@ -83,6 +83,56 @@ one of those rows since, the undo stops and tells you, unless you ask it to skip
 (`skip_changed`). In chronos mode undo reaches back `agents.undo_window` (seven days by default). Undo puts back
 the memories the run changed too.
 
+## Memory
+
+Agents learn things worth keeping: "Ann prefers email", "order 812 was refunded once already". **Memory** keeps
+them as short facts, each in a **scope** (a person, a thread, an agent, or your app), searched by words and by
+meaning. Every change is a version, so a fact can be corrected, forgotten, or erased with everything about a person.
+
+Memory follows runs. A fact an agent adds, changes or forgets inside a run is staged with the run's rows: the run sees
+it at once, nobody else does, and it reaches memory only when the run merges. A rejected run forgets it; undo puts the
+old facts back. See [Memory](memory.md).
+
+## People's accounts
+
+Your app's people can link their own Google, Microsoft, GitHub or Slack account. Forkbase keeps the tokens sealed,
+refreshes them and revokes them on unlink; an agent never sees one.
+
+A run that **acts for a person** (started with their token, a chat turn, a job with `act_as`) may use that person's
+accounts, and only theirs, as its policy's `[forkbase.accounts]` allows:
+
+- **Reads** happen at once (their calendar, a mail search), cut to a size and marked as untrusted text.
+- **Writes** (send an email, create an event, open an issue) are effects, like Slack posts and emails from your own
+  connections: queued in the run, checked at propose, and sent once after it merges, never if it is rejected. The
+  policy can send writes, or a mail to another domain, to a person first.
+
+See [People's accounts](accounts.md).
+
+## A run, end to end
+
+```text
+ your agent (LangGraph, AI SDK, ... or plain SQL)
+    │  start a run for a person: intent, policy
+    ▼
+ ┌──────────────────────────── run (its own world) ─────────────────────────────┐
+ │  model calls ──▶ model gateway ── guardrails, budget, ledger                 │
+ │  SQL        ──▶ the fork of your data            (rows: staged)              │
+ │  memory_add ──▶ memory, in the run               (facts: staged)             │
+ │  read mail  ──▶ the person's account, at once    (untrusted text back)       │
+ │  send mail  ──▶ an effect, queued                (nothing sent yet)          │
+ └───────────────────────────────────┬──────────────────────────────────────────┘
+                                     │ propose: the merge policy reads the diff
+              ┌──────────────────────┼───────────────────────┐
+              ▼                      ▼                       ▼
+           merged                  held                  conflict
+   rows and facts land;    a person sees rows, facts,   nothing lands;
+   effects are sent once   and each effect, approves     start again on
+   (as the person)         or rejects                    fresh data
+              │
+              ▼
+           undo: rows and facts put back (an email that went stays sent)
+```
+
 ## Keys and tokens
 
 Every credential has a prefix so you can tell them apart in a log.
@@ -134,6 +184,9 @@ One `forkbase` process serves every API on one port:
 | `/realtime/v1` | changes and broadcast over WebSocket |
 | `/storage/v1` | files in buckets |
 | `/agents/v1` | agents, runs, approvals, webhooks |
+| `/memory/v1` | what agents remember |
+| `/llm/v1` | the model gateway: calls metered on a run |
+| `/gateway/v1` | connections, actions after the merge, people's linked accounts |
 | `/jobs/v1` | functions, jobs, schedules, triggers |
 | `/mcp`, `/oauth` | the MCP server and its OAuth 2.1 |
 | `/dashboard` | the studio |
