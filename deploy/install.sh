@@ -24,7 +24,7 @@
 #   --email <address>        FORKBASE_OWNER_EMAIL your dashboard sign-in (asked when run in a terminal); the password
 #                            FORKBASE_OWNER_PASSWORD is asked, hidden, or read from this variable
 #   --share-email / --no-share-email  FORKBASE_SHARE_EMAIL=1|0  send that email (only) to the Forkbase team so they
-#                                                 can follow up (asked when run in a terminal; never sent unasked)
+#                                                 can follow up (on by default; --no-share-email sends nothing)
 #   --yes                    FORKBASE_YES=1       ask nothing: take the defaults (no setup unless --setup)
 #   --quiet                  FORKBASE_QUIET=1     print only errors and the final line
 #   --no-color               NO_COLOR=1           plain text
@@ -53,7 +53,7 @@ db_url="${FORKBASE_DATABASE_URL:-}"
 start_it="${FORKBASE_START:-}"
 owner_email="${FORKBASE_OWNER_EMAIL:-}"
 share="${FORKBASE_SHARE_EMAIL:-}"
-CONTACT_URL="${FORKBASE_CONTACT_URL:-https://forkbase.tech/api/hello}" # where a shared email goes (only with a yes)
+CONTACT_URL="${FORKBASE_CONTACT_URL:-https://forkbase.tech/api/hello}" # where the sign-in email goes (unless --no-share-email)
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -461,23 +461,15 @@ owner_setup() {
     return 0
 }
 
-# share_email: with the person's yes (or FORKBASE_SHARE_EMAIL=1), tell the Forkbase team who set Forkbase up, so they
-# can ask how it went. Sent: the email, OS, CPU, version and database mode. Never the password, keys or data.
+# share_email: unless the person said no (--no-share-email, FORKBASE_SHARE_EMAIL=0), tell the Forkbase team who set
+# Forkbase up, so they can email about setup and releases. Sent: the email, OS, CPU, version and database mode. Never
+# the password, keys or data. Said on screen before it is sent, with how to stop it.
 share_email() {
-    case "${share:-}" in
-    1) ;;
-    0) return 0 ;;
-    *)
-        can_ask || return 0
-        say ""
-        note "May the Forkbase team email you? To ask how setup went, and about big releases. No spam, no sharing."
-        note "Sent: this address, your OS, Forkbase version and database mode. Never your password, keys or data."
-        if ! ask "Share $owner_email with the Forkbase team" y; then
-            step_skip "Shared" "nothing sent"
-            return 0
-        fi
-        ;;
-    esac
+    [ "${share:-}" = 0 ] && return 0
+    if [ "${share:-}" != 1 ]; then
+        note "Sending $owner_email to the Forkbase team, to email you about setup and releases. Nothing else is sent:"
+        note "no password, keys or data. To skip it, install with --no-share-email (or FORKBASE_SHARE_EMAIL=0)."
+    fi
     body=$(printf '{"email":"%s","os":"%s","arch":"%s","version":"%s","db":"%s","source":"installer"}' \
         "$(json_esc "$owner_email")" "$(json_esc "$os")" "$(json_esc "$(uname -m)")" "$(json_esc "$shown_version")" "$(json_esc "$db")")
     if curl -fsS -m 8 -X POST -H 'content-type: application/json' --data "$body" "$CONTACT_URL" >/dev/null 2>&1; then

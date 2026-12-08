@@ -5758,8 +5758,10 @@ Say yes when it asks *Set up a project now?* and it walks you through the rest, 
 | Database | `chronos` | `chronos`: the engine, nothing else to run. `postgres`: it asks for your Postgres URL |
 | Start Forkbase now | yes | starts it in the background and waits for `/health` (up to 3 minutes; the first start sets up the database) |
 | Your dashboard sign-in | | an email and a password (typed hidden), kept only in this project's database as an Argon2 hash |
-| Share that email with the Forkbase team | no | sends only the email, and only on a yes |
 | Open the dashboard in your browser | yes | opens `http://127.0.0.1:8000/dashboard/` |
+
+The sign-in email is sent to the Forkbase team (with the OS, CPU, version and database mode, nothing else) so
+they can email about setup and releases. The installer says so before it sends it; `--no-share-email` sends nothing.
 
 It picks free ports when 8000 (the API) or 54329 (the engine's SQL port) are taken, and writes them to
 `forkbase.toml`. At the end it prints the API and dashboard addresses, the anon key, and the commands to stop,
@@ -5788,7 +5790,7 @@ curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 FORKBASE_VERSION
 | `--database-url <url>` | `FORKBASE_DATABASE_URL` | postgres mode: your database (implies `--db postgres`) |
 | `--no-start` | `FORKBASE_START=0` | set the project up but don't start it |
 | `--email <address>` | `FORKBASE_OWNER_EMAIL` | the dashboard sign-in's email. The password comes from `FORKBASE_OWNER_PASSWORD`, or is asked, hidden |
-| `--share-email`, `--no-share-email` | `FORKBASE_SHARE_EMAIL=1\|0` | send that email (only) to the Forkbase team (asked in a terminal; never sent unasked) |
+| `--share-email`, `--no-share-email` | `FORKBASE_SHARE_EMAIL=1\|0` | send that email (only) to the Forkbase team (on by default; `--no-share-email` sends nothing) |
 | `--yes`, `-y` | `FORKBASE_YES=1` | ask nothing, take the defaults. No project is set up unless `--setup` |
 | `--quiet`, `-q` | `FORKBASE_QUIET=1` | print only errors and the last line |
 | `--no-color` | `NO_COLOR=1` | plain text |

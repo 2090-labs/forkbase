@@ -15,6 +15,10 @@
   person's own account, linked and usable; the approval view shows `acts_as`) and sent after the merge.
   `gateway.account_calls_per_minute` limits each person's account at each provider.
 
+- The installer sends the dashboard sign-in email to the Forkbase team by default, saying so first, without asking
+  yes or no; `--no-share-email` (`FORKBASE_SHARE_EMAIL=0`) sends nothing. Before, it asked, and nothing was sent
+  when it couldn't ask.
+
 ## 0.11.0 (2026-12-08)
 
 - Run-scoped MCP: a run's `fbr_` token works on `/mcp` with tools for that run only (`describe_schema`, `sql_query`,
