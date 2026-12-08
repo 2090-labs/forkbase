@@ -47,6 +47,13 @@
   the gateway. Docs: `docs/frameworks/mastra.md`.
 - Run MCP: `memory_add`, `memory_search` and `memory_profile` without a `scope` are scoped to the run's person and
   thread; sessions put the `user.id` they were given in the run's meta.
+- Mastra memory: `forkbaseStore(fb)` (a Mastra storage whose memory domain keeps threads and messages in Forkbase and
+  resource working memory in Forkbase memory, staged with the run and applied at its merge) and `ForkbaseVector` (the
+  vector API on Forkbase's vector collections), in `@chronosdb/forkbase/mastra`.
+- A conversation store: `/agents/v1/conversations` threads and messages, kept on main per agent (store, read, list,
+  query by thread, resource, ids and time, delete). Migration `0039` adds `agents.conv_threads` and
+  `agents.conv_messages`.
+- Vector collections: `GET .../items?filter=` and `POST /vectors/v1/collections/<name>/remove` (`ids`, `filter`).
 
 ## 0.10.0 (2026-12-08)
 

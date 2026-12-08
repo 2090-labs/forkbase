@@ -27,3 +27,22 @@ export function streamInForkbase(
   messages: any,
   options?: Record<string, any>,
 ): Promise<{ stream: any; outcome: Promise<ForkbaseOutcome>; run: string; session: Session }>;
+
+import type { MastraCompositeStore, MemoryStorage } from "@mastra/core/storage";
+import type { MastraVector } from "@mastra/core/vector";
+
+/**
+ * The memory domain of a Mastra storage on Forkbase: threads and messages in Forkbase's conversation store (on main,
+ * per agent), resource working memory in Forkbase memory (staged in the run the call is in, applied at its merge).
+ */
+export declare class ForkbaseMemoryStorage extends MemoryStorage {
+  constructor(fb: ForkbaseClient);
+}
+
+/** A Mastra storage on Forkbase with the memory domain: `new Memory({ storage: forkbaseStore(fb) })`. */
+export function forkbaseStore(fb: ForkbaseClient, opts?: { id?: string }): MastraCompositeStore;
+
+/** A `MastraVector` on Forkbase's vector collections; `fb` needs the service key or a member's key. */
+export declare class ForkbaseVector extends MastraVector {
+  constructor(fb: ForkbaseClient, opts?: { id?: string });
+}

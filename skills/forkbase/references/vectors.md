@@ -47,7 +47,9 @@ reads one or deletes it with all its items.
 It answers the ids and how many were embedded. The texts of one call go to the model in batches of 128.
 
 `GET /vectors/v1/collections/<name>/items?limit=50&offset=0` pages through them, newest first
-(`&include=embedding` adds the embeddings); `GET` or `DELETE .../items/<id>` reads or deletes one.
+(`&include=embedding` adds the embeddings, `&filter={"user_id":"u1"}` keeps the items whose metadata contains it);
+`GET` or `DELETE .../items/<id>` reads or deletes one. `POST /vectors/v1/collections/<name>/remove` with
+`{"ids": [...]}`, `{"filter": {...}}` or both deletes many.
 
 ## Search
 

@@ -26,6 +26,11 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/threads/{{thread}}/checkpoints"), get(list_checkpoints))
         .route(&format!("{p}/threads/{{thread}}/checkpoints/{{cid}}"), get(get_checkpoint).put(put_checkpoint))
         .route(&format!("{p}/threads/{{thread}}/checkpoints/{{cid}}/writes"), put(put_writes))
+        .route(&format!("{p}/conversations/threads"), get(list_conv_threads))
+        .route(&format!("{p}/conversations/threads/{{id}}"), get(get_conv_thread).put(put_conv_thread).delete(delete_conv_thread))
+        .route(&format!("{p}/conversations/messages"), post(put_conv_messages))
+        .route(&format!("{p}/conversations/messages/query"), post(query_conv_messages))
+        .route(&format!("{p}/conversations/messages/delete"), post(delete_conv_messages))
         .route(&format!("{p}/compare"), get(compare))
         .route(&format!("{p}/runs/{{id}}/propose"), post(propose))
         .route(&format!("{p}/runs/{{id}}/approve"), post(approve))
@@ -371,6 +376,43 @@ async fn list_checkpoints(
 async fn delete_thread(State(a): State<Agents>, h: HeaderMap, Path(thread): Path<String>) -> Out {
     let who = a.who(&h).await?;
     ok(a.delete_thread(&who, &thread).await?)
+}
+
+async fn put_conv_thread(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.put_conv_thread(&who, &id, &body(&b)?).await?)
+}
+
+async fn get_conv_thread(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.get_conv_thread(&who, &id).await?)
+}
+
+async fn delete_conv_thread(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.delete_conv_thread(&who, &id).await?)
+}
+
+async fn list_conv_threads(State(a): State<Agents>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
+    let who = a.who(&h).await?;
+    let num = |k: &str, d: i64| q.get(k).and_then(|x| x.parse().ok()).unwrap_or(d);
+    let s = |k: &str| q.get(k).map(String::as_str);
+    ok(a.list_conv_threads(&who, s("resource_id"), s("order"), s("dir"), num("limit", 100), num("offset", 0)).await?)
+}
+
+async fn put_conv_messages(State(a): State<Agents>, h: HeaderMap, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.put_conv_messages(&who, &body(&b)?).await?)
+}
+
+async fn query_conv_messages(State(a): State<Agents>, h: HeaderMap, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.query_conv_messages(&who, &body(&b)?).await?)
+}
+
+async fn delete_conv_messages(State(a): State<Agents>, h: HeaderMap, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.delete_conv_messages(&who, &body(&b)?).await?)
 }
 
 async fn propose(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
