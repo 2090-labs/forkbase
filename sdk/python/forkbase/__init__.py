@@ -211,7 +211,7 @@ _GROUPS = {
     "memory": ["memory_search", "memory_profile", "memory_add", "memory_update", "memory_forget"],
     "actions": ["email_send", "slack_post", "http_request"],
 }
-_DEFAULT_GROUPS = ("sql", "memory", "actions", "mcp")
+_DEFAULT_GROUPS = ("sql", "memory", "actions", "mcp", "accounts")
 
 
 def _group_of(name):
@@ -652,6 +652,39 @@ class Chat:
         return last
 
 
+class Accounts:
+    """People's linked accounts (Google, Microsoft, GitHub, Slack) through the gateway's OAuth connections. Each call
+    takes the service key (``user_id=`` names the person) or, with ``token=``, a person's access token for their own."""
+
+    def __init__(self, c):
+        self._c = c
+
+    def link(self, provider, user_id=None, scopes=None, redirect_to=None, token=None):
+        """Start linking: ``{"url": ...}`` to send the person's browser to; the provider sends it back to ``redirect_to``."""
+        body = {k: v for k, v in {"provider": provider, "user_id": user_id, "scopes": scopes, "redirect_to": redirect_to}.items() if v is not None}
+        return self._c._do("POST", "/gateway/v1/accounts/link", body, token=token)
+
+    def list(self, user_id=None, provider=None, token=None):
+        q = {k: v for k, v in {"user_id": user_id, "provider": provider}.items() if v}
+        return self._c._do("GET", "/gateway/v1/accounts" + (f"?{urllib.parse.urlencode(q)}" if q else ""), token=token)["accounts"]
+
+    def get(self, account_id, token=None):
+        return self._c._do("GET", f"/gateway/v1/accounts/{_q(account_id)}", token=token)
+
+    def unlink(self, account_id, token=None):
+        """Revokes the provider's token where it can, and forgets the account."""
+        return self._c._do("DELETE", f"/gateway/v1/accounts/{_q(account_id)}", token=token)
+
+    def test(self, account_id, token=None):
+        return self._c._do("POST", f"/gateway/v1/accounts/{_q(account_id)}/test", token=token)
+
+    def request(self, run, provider=None, path=None, action=None, args=None, account=None, token=None):
+        """A read with the run's person's account: ``path=`` on ``provider``, or a typed read (``action=
+        "google.calendar.list_events", args={...}``). The body comes back marked ``untrusted``."""
+        body = {k: v for k, v in {"run": run, "provider": provider, "path": path, "action": action, "args": args, "account": account}.items() if v is not None}
+        return self._c._do("POST", "/gateway/v1/accounts/request", body, token=token)
+
+
 class Client:
     def __init__(self, url, key, headers=None):
         if not url:
@@ -665,6 +698,7 @@ class Client:
         self.jobs = Jobs(self)
         self.chat = Chat(self)
         self.memory = Memory(self)
+        self.accounts = Accounts(self)
 
     def _raw(self, method, path, body=None, token=None, timeout=120):
         return _request(self.url, token or self.key, method, path, body, self._headers, timeout)

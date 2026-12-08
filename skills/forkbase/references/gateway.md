@@ -132,6 +132,15 @@ Without the table a run uses no account. A pattern may end in `*` (`google.calen
 - **Limits.** `gateway.account_calls_per_minute` (60) per person and provider, reads and writes together, on each
   server: a read past it is refused (429, `retry_after_s`), a write waits for the next minute.
 
+**As tools.** A run that acts for a person gets three MCP tools on `/mcp` (with the run's token) and in the SDKs'
+toolkit (the `accounts` group, on by default): `account_list` (the person's accounts, without tokens),
+`account_read` (`{action, args}` for a typed read, or `{provider, path}`) and `account_write` (`{action, args}`: a
+typed write or `account.http`, queued with `NOTIFY ON MERGE` and sent after the merge). A declared agent offers them
+when its file lists `tools: - account: [google.calendar.*, account.request]`, and only for those actions. The
+policy's table still decides: a tool doesn't widen it.
+
+From an app, `fb.accounts` in every SDK wraps the routes: `link`, `list`, `get`, `unlink`, `test`, `request`.
+
 #### Typed actions
 
 Typed actions check their arguments, make one request, and keep a small result: a write keeps the ids and links the

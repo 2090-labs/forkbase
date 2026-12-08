@@ -268,20 +268,6 @@ async fn bring_up(
     let agents =
         agents(cfg, secrets, &db, &auth, engine.clone(), auth_cfg.external_url.as_deref().unwrap_or_default(), &observe).await?;
     workers.extend(agents.as_ref().map(|a| a.start()).unwrap_or_default());
-    let jobs = fb_jobs::Jobs::new(
-        db.clone(),
-        auth.clone(),
-        agents.clone(),
-        realtime.clone(),
-        fb_jobs::Setup {
-            cfg: cfg.jobs.clone(),
-            secret: secrets.jwt_secret.clone(),
-            data: cfg.data.clone(),
-            base_url: format!("http://{}", host_port(addr)),
-            observe: Some(observe.clone()),
-        },
-    );
-    workers.extend(jobs.start().await);
     let gateway = fb_gateway::Gateway::new(
         db.clone(),
         auth.clone(),
@@ -295,6 +281,21 @@ async fn bring_up(
     );
     gateway.prepare().await.map_err(|e| format!("the gateway's prices: {e}"))?;
     workers.extend(gateway.start());
+    let jobs = fb_jobs::Jobs::new(
+        db.clone(),
+        auth.clone(),
+        agents.clone(),
+        realtime.clone(),
+        fb_jobs::Setup {
+            cfg: cfg.jobs.clone(),
+            secret: secrets.jwt_secret.clone(),
+            data: cfg.data.clone(),
+            base_url: format!("http://{}", host_port(addr)),
+            observe: Some(observe.clone()),
+            accounts: Some(gateway.accounts().clone()),
+        },
+    );
+    workers.extend(jobs.start().await);
     let pruning = auth.start_pruning();
     let backups = backups::Backups::new(cfg.backups.clone(), cfg.mode, cfg.data.clone(), &cfg.storage).map_err(|e| format!("backups: {e}"))?;
     let child = |kind| projects::Setup {

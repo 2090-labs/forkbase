@@ -186,13 +186,14 @@ export class Run {
 
 // ---- the agent toolkit -----------------------------------------------------------------------------------------
 
-/** The tool groups a session offers, by name: `sql`, `memory`, `actions`, `mcp` (the tool gateway's servers). */
+/** The tool groups a session offers, by name: `sql`, `memory`, `actions`, `mcp` (the tool gateway's servers),
+ * `accounts` (the run's person's linked accounts, when it acts for one). */
 const GROUPS = {
   sql: ["describe_schema", "sql_query", "sql_execute", "run_changes", "get_run"],
   memory: ["memory_search", "memory_profile", "memory_add", "memory_update", "memory_forget"],
   actions: ["email_send", "slack_post", "http_request"],
 };
-const DEFAULT_GROUPS = ["sql", "memory", "actions", "mcp"];
+const DEFAULT_GROUPS = ["sql", "memory", "actions", "mcp", "accounts"];
 
 function groupOf(name) {
   for (const [g, names] of Object.entries(GROUPS)) if (names.includes(name)) return g;
@@ -428,7 +429,7 @@ class Agents {
   /**
    * Starts a session: a run with the toolkit around it (see `Session`). `user: { token }` acts as a signed-in person
    * (their row-level security judges the merge) and scopes memory to them (`{ id }` scopes memory only); `thread` and
-   * `parent` group a conversation's runs; `tools` picks groups: `sql`, `memory`, `actions`, `mcp` (default all).
+   * `parent` group a conversation's runs; `tools` picks groups: `sql`, `memory`, `actions`, `mcp`, `accounts` (default all).
    */
   async session({ intent, agent, user, thread, parent, tools, ttlSeconds, meta, policy } = {}) {
     // a person named by id only goes in meta.user_id: the run's MCP tools default memory's scope to it
@@ -592,6 +593,41 @@ async function readEvents(res, onEvent) {
   }
 }
 
+/**
+ * People's linked accounts (Google, Microsoft, GitHub, Slack) through the gateway's OAuth connections. Each call takes
+ * the client's service key (`userId` names the person) or, with `token`, a person's access token for their own.
+ */
+export class Accounts {
+  constructor(client) {
+    this._c = client;
+  }
+  /** Starts linking: `{ url }` to send the person's browser to; the provider sends it back to `redirectTo`. */
+  link(provider, { userId, scopes, redirectTo, token } = {}) {
+    return this._c._do("POST", "/gateway/v1/accounts/link", compact({ provider, user_id: userId, scopes, redirect_to: redirectTo }), token);
+  }
+  async list({ userId, provider, token } = {}) {
+    const q = new URLSearchParams(compact({ user_id: userId, provider })).toString();
+    return (await this._c._do("GET", `/gateway/v1/accounts${q ? `?${q}` : ""}`, undefined, token)).accounts;
+  }
+  get(id, { token } = {}) {
+    return this._c._do("GET", `/gateway/v1/accounts/${enc(id)}`, undefined, token);
+  }
+  /** Revokes the provider's token where it can, and forgets the account. */
+  unlink(id, { token } = {}) {
+    return this._c._do("DELETE", `/gateway/v1/accounts/${enc(id)}`, undefined, token);
+  }
+  test(id, { token } = {}) {
+    return this._c._do("POST", `/gateway/v1/accounts/${enc(id)}/test`, undefined, token);
+  }
+  /**
+   * A read with the run's person's account: `path` on `provider`, or a typed read (`action:
+   * "google.calendar.list_events", args`). The body comes back marked `untrusted`.
+   */
+  request(run, { provider, path, action, args, account, token } = {}) {
+    return this._c._do("POST", "/gateway/v1/accounts/request", compact({ run, provider, path, action, args, account }), token);
+  }
+}
+
 export class ForkbaseClient {
   constructor(url, key, { fetch: fetchImpl, headers } = {}) {
     if (!url) throw new Error("createClient: the server's URL");
@@ -604,6 +640,7 @@ export class ForkbaseClient {
     this.jobs = new Jobs(this);
     this.chat = new Chat(this);
     this.memory = new Memory(this);
+    this.accounts = new Accounts(this);
   }
   _raw(method, path, body, token) {
     return request(this.url, token || this.key, method, path, body, this._fetch, this._headers);

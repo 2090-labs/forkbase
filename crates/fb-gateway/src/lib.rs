@@ -20,7 +20,7 @@
 //! Every `/gateway/v1` route takes the service key (the dashboard's admins reach it through the team gate), except
 //! `/accounts`: a person manages their own accounts with their own token.
 
-mod account_runs;
+pub mod account_runs;
 pub mod accounts;
 mod actions;
 mod complete;

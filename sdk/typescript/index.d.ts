@@ -160,7 +160,7 @@ export class Run {
   refresh(): Promise<this>;
 }
 
-export type ToolGroup = "sql" | "memory" | "actions" | "mcp";
+export type ToolGroup = "sql" | "memory" | "actions" | "mcp" | "accounts";
 
 export interface SessionOptions {
   intent?: string;
@@ -315,6 +315,39 @@ export interface Chat {
   send(threadId: string, content: string, opts: ChatWho & { onEvent: (name: "message" | "text" | "tool" | "done" | "error", data: any) => void }): Promise<ChatMessage>;
 }
 
+export interface LinkedAccount {
+  id: string;
+  user_id?: string;
+  provider: string;
+  kind: string;
+  account: string;
+  scopes: string[];
+  status: "ok" | "needs_relink" | string;
+  [k: string]: unknown;
+}
+
+export interface AccountRead {
+  provider: string;
+  account: string;
+  status: number;
+  body: unknown;
+  truncated: boolean;
+  untrusted: true;
+  injection: string[];
+}
+
+export class Accounts {
+  link(provider: string, options?: { userId?: string; scopes?: string[]; redirectTo?: string; token?: string }): Promise<{ url: string; [k: string]: unknown }>;
+  list(options?: { userId?: string; provider?: string; token?: string }): Promise<LinkedAccount[]>;
+  get(id: string, options?: { token?: string }): Promise<LinkedAccount>;
+  unlink(id: string, options?: { token?: string }): Promise<{ id: string; revoked: boolean; [k: string]: unknown }>;
+  test(id: string, options?: { token?: string }): Promise<{ ok: boolean; [k: string]: unknown }>;
+  request(
+    run: string,
+    options: { provider?: string; path?: string; action?: string; args?: Record<string, unknown>; account?: string; token?: string },
+  ): Promise<AccountRead>;
+}
+
 export class ForkbaseClient {
   url: string;
   key: string;
@@ -322,6 +355,7 @@ export class ForkbaseClient {
   jobs: Jobs;
   chat: Chat;
   memory: Memory;
+  accounts: Accounts;
   constructor(url: string, key: string, options?: ClientOptions);
   request(method: string, path: string, body?: unknown): Promise<any>;
   /** A supabase-js client for tables, auth, storage and realtime (needs `@supabase/supabase-js`). */

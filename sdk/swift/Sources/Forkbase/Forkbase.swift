@@ -30,6 +30,7 @@ public final class Forkbase: Sendable {
     public var vectors: Vectors { Vectors(client: self) }
     public var gateway: Gateway { Gateway(client: self) }
     public var memory: Memory { Memory(client: self, run: nil) }
+    public var accounts: Accounts { Accounts(client: self) }
 
     /// - Parameters:
     ///   - url: the server's URL.

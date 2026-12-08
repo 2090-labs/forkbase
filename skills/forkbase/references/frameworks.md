@@ -22,7 +22,7 @@ Each adapter ships inside the SDK, with no extra package. Install the framework 
 
 | | |
 |---|---|
-| The run | started with [`agents.session()`](sdks.md): `intent`, `user` (a person's token acts as them; an id scopes memory), `thread`, `parent`, `tools` (the groups `sql`, `memory`, `actions`, `mcp`), `policy`, `ttl` |
+| The run | started with [`agents.session()`](sdks.md): `intent`, `user` (a person's token acts as them; an id scopes memory), `thread`, `parent`, `tools` (the groups `sql`, `memory`, `actions`, `mcp`, `accounts`), `policy`, `ttl` |
 | The tools | the run's own: `describe_schema`, `sql_query` (read-only), `sql_execute`, the queued actions (`email_send`, `slack_post`, `http_request`, sent only after the merge), memory. A refused call goes back to the model as an error |
 | The model | a Forkbase `provider/model` id (`openai/gpt-5-mini`, `anthropic/claude-haiku-5-5`) called through the [model gateway](gateway.md) with the run's token: the provider's key stays in Forkbase, each call is metered on the run |
 | The ledger | model calls are recorded by the gateway and the run's tools by the server; the framework's own tools and handoffs are added by the adapter |

@@ -56,6 +56,9 @@ pub struct Def {
     pub agents: Vec<String>,
     /// The tool gateway's tools it may call (`linear__create_issue`, `linear__*`), of those assigned to its agent.
     pub mcp: Vec<String>,
+    /// What it may do with the run's person's linked accounts (`google.calendar.*`, `account.request`, `*`):
+    /// typed actions, `account.request` for reads and `account.http` for raw writes. Its runs must act for a person.
+    pub accounts: Vec<String>,
     pub triggers: Vec<Trigger>,
     pub max_steps: u64,
     pub max_cost_usd: Option<f64>,
@@ -214,6 +217,7 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
         functions: vec![],
         agents: vec![],
         mcp: vec![],
+        accounts: vec![],
         triggers: vec![],
         max_steps: 20,
         max_cost_usd: None,
@@ -316,10 +320,21 @@ pub fn parse(text: &str, files: &Map<String, Value>) -> Result<Def, String> {
                     def.mcp.push(t);
                 }
             }
-            other => return Err(format!("tools: {other} isn't a tool (sql, action, fn, agent, mcp)")),
+            "account" | "accounts" => {
+                for a in strings(&v, "tools.account")? {
+                    if !account_pattern(&a) {
+                        return Err(format!(
+                            "tools.account: {a} isn't an account action (google.calendar.create_event, google.calendar.*, account.request, account.http, *)"
+                        ));
+                    }
+                    def.accounts.push(a);
+                }
+            }
+            other => return Err(format!("tools: {other} isn't a tool (sql, action, fn, agent, mcp, account)")),
         }
     }
-    let n_tools = usize::from(!def.read.is_empty()) * 2 + def.actions.len() + def.functions.len() + def.agents.len() + def.mcp.len();
+    let n_tools = usize::from(!def.read.is_empty()) * 2 + def.actions.len() + def.functions.len() + def.agents.len() + def.mcp.len()
+        + usize::from(!def.accounts.is_empty()) * 3;
     if n_tools > 64 {
         return Err("tools: at most 64".into());
     }
@@ -512,6 +527,17 @@ mod tests {
     }
 
     #[test]
+    fn account_tools() {
+        let d = parse("---\nname: a\nmodel: m\ntools:\n  - account: [google.calendar.*, google.gmail.send, account.request]\n---\nhi\n", &Map::new()).unwrap();
+        assert_eq!(d.accounts, vec!["google.calendar.*", "google.gmail.send", "account.request"]);
+        for bad in ["google.calendar.nuke", "slack.post", "zzz.*", ""] {
+            let e = parse(&format!("---\nname: a\nmodel: m\ntools:\n  - account: [\"{bad}\"]\n---\nhi\n"), &Map::new()).unwrap_err();
+            assert!(e.contains("tools.account"), "{bad}: {e}");
+        }
+        assert!(parse("---\nname: a\nmodel: m\n---\nhi\n", &Map::new()).unwrap().accounts.is_empty());
+    }
+
+    #[test]
     fn chat_settings() {
         let d = parse("---\nname: a\nmodel: m\nchat: true\n---\nhi\n", &Map::new()).unwrap();
         assert_eq!(d.chat, Some(Chat { owner_column: "user_id".into(), history: 20 }));
@@ -521,5 +547,17 @@ mod tests {
         assert!(parse("---\nname: a\nmodel: m\nchat: { owner_column: \"a b\" }\n---\nhi\n", &Map::new()).unwrap_err().contains("owner_column"));
         assert!(parse("---\nname: a\nmodel: m\nchat: { size: 3 }\n---\nhi\n", &Map::new()).unwrap_err().contains("chat.size"));
         assert!(parse("---\nname: a\nmodel: m\nchat: { history: 900 }\n---\nhi\n", &Map::new()).unwrap_err().contains("history"));
+    }
+}
+
+/// `tools.account`: `*`, a typed action, a prefix of one ending in `*`, `account.request` or `account.http`.
+fn account_pattern(a: &str) -> bool {
+    use fb_agents::account_actions::TYPED;
+    match a {
+        "*" | "account.request" | "account_request" | "account.http" => true,
+        _ => match a.strip_suffix('*') {
+            Some(stem) => !stem.is_empty() && TYPED.iter().any(|t| t.0.starts_with(stem)),
+            None => TYPED.iter().any(|t| t.0 == a),
+        },
     }
 }

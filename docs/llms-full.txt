@@ -2374,6 +2374,7 @@ tools:
   - fn: [lookup-customer]          # a deployed function, run in its world
   - agent: [fraud_check]           # another declared agent, asked a question
   - mcp: [github__*]               # tools of MCP servers (the tool gateway)
+  - account: [google.calendar.*]   # the run's person's linked accounts (see gateway.md)
 triggers:
   - table: claims
     on: [insert]
@@ -2418,6 +2419,7 @@ without a tool call.
 | `fn_<name>` | runs that function as a job in the agent's world (its changes are the agent's, proposed with them) and returns its result |
 | `agent_<name>` | asks another declared agent; it reads the world under its own grants and changes nothing |
 | `<server>__<tool>` (one per `mcp` tool) | calls that tool through the [tool gateway](gateway.md#tools). A read tool runs at once; a write tool is queued in the run and called after the merge. Only tools also given to its `agent`, approved and on, and allowed by its policy, are offered; an `agent_<name>` it asks sees only read tools |
+| `account_list`, `account_read`, `account_write` (with `account`) | the run's person's [linked accounts](gateway.md#in-runs): their list, a read at once (a typed read or `account.request`), and a write queued until the merge. Only the actions its `account` list names, and its policy's `[forkbase.accounts]` allows; its runs must act for a person (a chat turn, or a job started with `act_as`). Not offered to an `agent_<name>` it asks |
 
 Its SQL runs as a database role of its own, `fbagent_<name>_<hash>`, granted SELECT on its `read` tables and INSERT,
 UPDATE, DELETE on its `write` tables (write tables are readable too), so any other table is "permission denied".
@@ -3930,6 +3932,15 @@ Without the table a run uses no account. A pattern may end in `*` (`google.calen
 - **Limits.** `gateway.account_calls_per_minute` (60) per person and provider, reads and writes together, on each
   server: a read past it is refused (429, `retry_after_s`), a write waits for the next minute.
 
+**As tools.** A run that acts for a person gets three MCP tools on `/mcp` (with the run's token) and in the SDKs'
+toolkit (the `accounts` group, on by default): `account_list` (the person's accounts, without tokens),
+`account_read` (`{action, args}` for a typed read, or `{provider, path}`) and `account_write` (`{action, args}`: a
+typed write or `account.http`, queued with `NOTIFY ON MERGE` and sent after the merge). A declared agent offers them
+when its file lists `tools: - account: [google.calendar.*, account.request]`, and only for those actions. The
+policy's table still decides: a tool doesn't widen it.
+
+From an app, `fb.accounts` in every SDK wraps the routes: `link`, `list`, `get`, `unlink`, `test`, `request`.
+
 #### Typed actions
 
 Typed actions check their arguments, make one request, and keep a small result: a write keeps the ids and links the
@@ -4657,7 +4668,7 @@ const outcome = await s.finish();                       // merged | held (reason
 
 | | |
 |---|---|
-| `session({ intent?, agent?, user?, thread?, parent?, tools?, ttlSeconds?, meta?, policy? })` | starts the run and loads its tools. `user: { token }` acts as a signed-in person (their RLS judges the merge) and scopes memory to them; `{ id }` scopes memory only. `tools`: groups `sql`, `memory`, `actions`, `mcp` (default all) |
+| `session({ intent?, agent?, user?, thread?, parent?, tools?, ttlSeconds?, meta?, policy? })` | starts the run and loads its tools. `user: { token }` acts as a signed-in person (their RLS judges the merge) and scopes memory to them; `{ id }` scopes memory only. `tools`: groups `sql`, `memory`, `actions`, `mcp`, `accounts` (default all; `accounts` only in a run that acts for a person) |
 | `s.run` | the `Run` (`id`, `token`, `databaseUrl`) |
 | `s.tools.openai()`, `.responses()`, `.anthropic()` | tool definitions for Chat Completions, Responses, Messages |
 | `s.tools.call(name, args)` | runs one tool in the run; a failing tool throws `ForkbaseError` with `code: "tool_error"` |
@@ -7028,7 +7039,7 @@ Each adapter ships inside the SDK, with no extra package. Install the framework 
 
 | | |
 |---|---|
-| The run | started with [`agents.session()`](sdks.md): `intent`, `user` (a person's token acts as them; an id scopes memory), `thread`, `parent`, `tools` (the groups `sql`, `memory`, `actions`, `mcp`), `policy`, `ttl` |
+| The run | started with [`agents.session()`](sdks.md): `intent`, `user` (a person's token acts as them; an id scopes memory), `thread`, `parent`, `tools` (the groups `sql`, `memory`, `actions`, `mcp`, `accounts`), `policy`, `ttl` |
 | The tools | the run's own: `describe_schema`, `sql_query` (read-only), `sql_execute`, the queued actions (`email_send`, `slack_post`, `http_request`, sent only after the merge), memory. A refused call goes back to the model as an error |
 | The model | a Forkbase `provider/model` id (`openai/gpt-5-mini`, `anthropic/claude-haiku-5-5`) called through the [model gateway](gateway.md) with the run's token: the provider's key stays in Forkbase, each call is metered on the run |
 | The ledger | model calls are recorded by the gateway and the run's tools by the server; the framework's own tools and handoffs are added by the adapter |

@@ -483,6 +483,7 @@ async fn flow(mode: DbMode) {
     if engine_at_least((0, 9, 2)) {
         in_runs(&t, &st, &alice, &bob, &account).await;
         typed_actions(&t, &st, &alice, &oauth).await;
+        mcp_tools(&t, &st, &alice).await;
     }
 
     // the provider said no at consent: back on the app's page with its error, nothing kept
@@ -528,6 +529,17 @@ async fn flow(mode: DbMode) {
 
 impl T {
     /// A run of `agent` acting for the person whose token is `person` (None: for nobody): (id, its token).
+    /// An MCP tool call with `token`: (isError, its structured result or text).
+    async fn mcp(&self, token: &str, method: &str, params: Value) -> Value {
+        let (s, v) = self.call(M::POST, "/mcp", token, Some(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))).await;
+        assert_eq!(s, 200, "{method}: {v}");
+        v["result"].clone()
+    }
+    async fn mcp_tool(&self, token: &str, name: &str, args: Value) -> (bool, Value) {
+        let r = self.mcp(token, "tools/call", json!({ "name": name, "arguments": args })).await;
+        let out = if r["structuredContent"].is_object() { r["structuredContent"].clone() } else { r["content"][0]["text"].clone() };
+        (r["isError"].as_bool().unwrap_or(false), out)
+    }
     async fn run_for(&self, agent: &str, person: Option<&str>) -> (String, String) {
         let mut body = json!({ "agent": agent });
         if let Some(p) = person {
@@ -776,6 +788,44 @@ async fn typed_actions(t: &T, st: &Arc<Mutex<Stub>>, alice: &str, oauth: &str) {
     let (s, v) = t.propose(&bad, &bad_token, "insert into public.notes values ('g4'); notify on merge \"google.gmail.send\", '{\"to\": \"not an address\"}'").await;
     assert_eq!((s, v["status"].as_str()), (202, Some("held")), "{v}");
     assert!(v["reasons"].as_str().unwrap().contains("google.gmail.send effect isn't valid"), "{v}");
+}
+
+
+/// The account tools over MCP, for a run that acts for a person: list, read, and a write queued until the merge.
+async fn mcp_tools(t: &T, st: &Arc<Mutex<Stub>>, alice: &str) {
+    let names = |r: &Value| -> Vec<String> { r["tools"].as_array().unwrap().iter().filter_map(|x| x["name"].as_str().map(String::from)).collect() };
+    let (_, nobody) = t.run_for("assistant", None).await;
+    let list = names(&t.mcp(&nobody, "tools/list", json!({})).await);
+    assert!(!list.iter().any(|n| n.starts_with("account_")), "a run for nobody: {list:?}");
+    let (run, token) = t.run_for("assistant", Some(alice)).await;
+    let list = names(&t.mcp(&token, "tools/list", json!({})).await);
+    for n in ["account_list", "account_read", "account_write"] {
+        assert!(list.iter().any(|x| x == n), "{n}: {list:?}");
+    }
+    let (err, v) = t.mcp_tool(&token, "account_list", json!({})).await;
+    assert!(!err, "{v}");
+    let providers: Vec<&str> = v["accounts"].as_array().unwrap().iter().filter_map(|a| a["provider"].as_str()).collect();
+    assert!(providers.contains(&"google") && providers.contains(&"acme"), "{v}");
+    assert!(v["accounts"].as_array().unwrap().iter().all(|a| a.get("user_id").is_none()), "{v}");
+    let (err, v) = t.mcp_tool(&token, "account_read", json!({ "action": "google.calendar.list_events", "args": {} })).await;
+    assert!(!err && v["untrusted"] == true, "{v}");
+    assert_eq!(v["body"]["events"][0]["summary"].as_str(), Some("Standup"), "{v}");
+    let (err, v) = t.mcp_tool(&token, "account_write", json!({ "action": "slack.post", "args": { "text": "x" } })).await;
+    assert!(err, "not a write with an account: {v}");
+    let (err, v) = t.mcp_tool(&token, "account_write", json!({ "action": "google.calendar.create_event", "args": { "summary": "x" } })).await;
+    assert!(err, "its arguments are checked: {v}");
+    let event = json!({ "summary": "Retro", "start": "2026-12-11T15:00:00Z", "end": "2026-12-11T16:00:00Z" });
+    let (err, v) = t.mcp_tool(&token, "account_write", json!({ "action": "google.calendar.create_event", "args": event })).await;
+    assert!(!err && v["queued"] == true, "{v}");
+    let before = st.lock().unwrap().typed.len();
+    assert!(t.actions(&run).await.is_empty(), "nothing is sent before the merge");
+    let (s, v) = t.propose(&run, &token, "insert into public.notes values ('m1')").await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("merged")), "{v}");
+    let acts = t.settled(&run, 1).await;
+    assert_eq!((acts[0]["status"].as_str(), acts[0]["channel"].as_str()), (Some("done"), Some("google.calendar.create_event")), "{acts:?}");
+    let s = st.lock().unwrap();
+    assert_eq!(s.typed.len(), before + 1);
+    assert_eq!(s.typed[before].1["summary"].as_str(), Some("Retro"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

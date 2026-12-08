@@ -101,7 +101,7 @@ const outcome = await s.finish();                       // merged | held (reason
 
 | | |
 |---|---|
-| `session({ intent?, agent?, user?, thread?, parent?, tools?, ttlSeconds?, meta?, policy? })` | starts the run and loads its tools. `user: { token }` acts as a signed-in person (their RLS judges the merge) and scopes memory to them; `{ id }` scopes memory only. `tools`: groups `sql`, `memory`, `actions`, `mcp` (default all) |
+| `session({ intent?, agent?, user?, thread?, parent?, tools?, ttlSeconds?, meta?, policy? })` | starts the run and loads its tools. `user: { token }` acts as a signed-in person (their RLS judges the merge) and scopes memory to them; `{ id }` scopes memory only. `tools`: groups `sql`, `memory`, `actions`, `mcp`, `accounts` (default all; `accounts` only in a run that acts for a person) |
 | `s.run` | the `Run` (`id`, `token`, `databaseUrl`) |
 | `s.tools.openai()`, `.responses()`, `.anthropic()` | tool definitions for Chat Completions, Responses, Messages |
 | `s.tools.call(name, args)` | runs one tool in the run; a failing tool throws `ForkbaseError` with `code: "tool_error"` |
