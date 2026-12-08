@@ -275,6 +275,21 @@ lands on the run.
 More: [Agents](docs/agents.md) · [Guardrails](docs/guardrails.md) · [Gateway](docs/gateway.md) ·
 [Concepts](docs/concepts.md)
 
+## Works with your agent framework
+
+Keep the framework you use. An adapter puts its work in a Forkbase run: the run's tools on its agents, models
+through the gateway, one proposal when the agent is done.
+
+| Framework | Python | TypeScript |
+|---|---|---|
+| [LangGraph](docs/frameworks/langgraph.md) | `forkbase.integrations.langgraph` | `@chronosdb/forkbase/langgraph` |
+| [OpenAI Agents SDK](docs/frameworks/openai-agents.md) | `forkbase.integrations.openai_agents` | `@chronosdb/forkbase/openai-agents` |
+| [Claude Agent SDK](docs/frameworks/claude-agent-sdk.md) | `forkbase.integrations.claude_agent_sdk` | `@chronosdb/forkbase/claude-agent-sdk` |
+| [Vercel AI SDK](docs/frameworks/ai-sdk.md) | | `@chronosdb/forkbase/ai-sdk` |
+| [Mastra](docs/frameworks/mastra.md) | | `@chronosdb/forkbase/mastra` |
+
+Anything else works through the run's [MCP endpoint](docs/mcp.md) or its Postgres URL. [Frameworks](docs/frameworks.md)
+
 ## Bring your Supabase code
 
 Tables, auth, storage and realtime speak Supabase's protocols, so `supabase-js` and `supabase-py` point at Forkbase
@@ -417,7 +432,7 @@ dashboard screenshots above are this app. `docker compose up` in that folder, th
 | [Concepts](docs/concepts.md) | [Realtime](docs/realtime.md) · [Storage](docs/storage.md) · [Vectors](docs/vectors.md) | [CLI](docs/cli.md) |
 | [Set up with an AI agent](docs/agent-setup.md) | [Agents](docs/agents.md) · [Guardrails](docs/guardrails.md) · [Chat](docs/chat.md) | [Install](docs/install.md) · [Docker](docs/docker.md) |
 | [Docs home](docs/README.md) | [Jobs](docs/jobs.md) · [Evals](docs/evals.md) · [Gateway](docs/gateway.md) | [Self-hosting](docs/self-hosting.md) |
-| [Roadmap](docs/ROADMAP.md) | [MCP](docs/mcp.md) · [Observability](docs/observability.md) · [SDKs](docs/sdks.md) | [HTTP reference](docs/http-reference.md) |
+| [Roadmap](docs/ROADMAP.md) | [MCP](docs/mcp.md) · [Observability](docs/observability.md) · [SDKs](docs/sdks.md) · [Frameworks](docs/frameworks.md) | [HTTP reference](docs/http-reference.md) |
 | | [Dashboard](docs/dashboard.md) · [Skills](docs/skills.md) | [Troubleshooting](docs/troubleshooting.md) |
 
 **For language models:** [llms.txt](llms.txt) and [docs/llms-full.txt](docs/llms-full.txt), also served by every

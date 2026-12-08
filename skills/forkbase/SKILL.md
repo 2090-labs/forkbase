@@ -35,6 +35,7 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Functions, jobs, retries, steps, sleep, schedules, triggers, agent functions | [references/jobs.md](references/jobs.md) |
 | MCP server, its tools, OAuth 2.1, connecting clients | [references/mcp.md](references/mcp.md) |
 | `forkbase` SDK (TS, Python), supabase-js | [references/sdks.md](references/sdks.md) |
+| An agent framework in a run: LangGraph, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK, Mastra | [references/frameworks.md](references/frameworks.md) (each in `references/frameworks/`) |
 | Dashboard, `/platform/v1` | [references/dashboard.md](references/dashboard.md) |
 | Every `forkbase.toml` key and `FORKBASE_*` variable | [references/configuration.md](references/configuration.md) |
 | CLI: init, start, migrate, keys, status, deploy, invoke | [references/cli.md](references/cli.md) |

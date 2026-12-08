@@ -25,6 +25,7 @@ Key facts for agents:
 - [MCP](docs/mcp.md): the MCP server, its tools, OAuth 2.1, connecting Claude Code, Cursor, Codex
 - [Observability](docs/observability.md): the run ledger (every step of every agent run), OpenTelemetry GenAI traces, metrics
 - [SDKs](docs/sdks.md): `forkbase` for TypeScript and Python, supabase-js
+- [Frameworks](docs/frameworks.md): LangGraph, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK and Mastra in Forkbase runs
 - [Dashboard](docs/dashboard.md): the studio at `/dashboard`, `/platform/v1`
 
 ## Reference
