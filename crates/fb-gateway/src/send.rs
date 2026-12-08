@@ -31,7 +31,7 @@ fn retry_after(h: &reqwest::header::HeaderMap) -> Option<Duration> {
 }
 
 /// What an HTTP status means for a try.
-fn by_status(s: reqwest::StatusCode, h: &reqwest::header::HeaderMap) -> Option<Sent> {
+pub(crate) fn by_status(s: reqwest::StatusCode, h: &reqwest::header::HeaderMap) -> Option<Sent> {
     if s.is_success() {
         return None;
     }
@@ -49,8 +49,8 @@ fn request_error(e: &reqwest::Error) -> Sent {
 
 /// Performs `action` (whose effect id is `id`) once.
 pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
-    if let Action::Tool { .. } = action {
-        return Sent::Failed("a tool is called by the tool gateway".into());
+    if let Action::Tool { .. } | Action::Account { .. } = action {
+        return Sent::Failed("a tool is called by the tool gateway, an account's request by the accounts".into());
     }
     let conn = match conns.pick(action.connection(), action.kind()).await {
         Ok(Ok(c)) => c,
@@ -172,6 +172,7 @@ pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
             Sent::Done(json!({ "status": status.as_u16(), "body": body, "truncated": bytes.len() > BODY_MAX }))
         }
         Action::Tool { .. } => Sent::Failed("a tool is called by the tool gateway".into()),
+        Action::Account { .. } => Sent::Failed("a request with a person's account is sent by the accounts".into()),
     }
 }
 

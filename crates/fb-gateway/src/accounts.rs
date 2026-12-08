@@ -30,7 +30,7 @@ const STATE_TTL_MS: i64 = 10 * 60_000;
 const EARLY_MS: i64 = 60_000;
 /// How long a refresh may hold the lock before another caller takes over.
 const LOCK_MS: i64 = 30_000;
-const TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The scopes a provider adds for the account's identity: never asked for, never shown.
 const IDENTITY: [&str; 5] = ["openid", "email", "profile", "offline_access", "User.Read"];
@@ -196,12 +196,17 @@ struct Tokens {
 /// The accounts store. Cheap to clone.
 #[derive(Clone)]
 pub struct Accounts {
-    db: Db,
-    connections: Connections,
+    pub(crate) db: Db,
+    pub(crate) connections: Connections,
     /// Seals the tokens.
     tokens: Sealer,
     /// Seals a link's state.
     states: Sealer,
+    /// `gateway.account_calls_per_minute` (0: no limit) and `account_max_read_bytes`.
+    pub(crate) per_minute: u32,
+    pub(crate) read_max: usize,
+    /// This minute's calls, per person and provider: (the minute, the calls in it).
+    pub(crate) calls: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, String), (i64, u32)>>>,
 }
 
 /// An account's token, ready to use, and the connection it goes through.
@@ -212,7 +217,7 @@ pub struct Access {
 }
 
 /// A refusal from a provider, its words cut short (never a token: the providers' error answers don't hold one).
-fn provider_fail(what: &str, detail: impl std::fmt::Display) -> Fail {
+pub(crate) fn provider_fail(what: &str, detail: impl std::fmt::Display) -> Fail {
     let mut d = detail.to_string();
     d.truncate(300);
     Fail::new(axum::http::StatusCode::BAD_GATEWAY, "provider", format!("{what}: {d}"))
@@ -241,12 +246,15 @@ fn with_query(to: &str, pairs: &[(&str, &str)]) -> String {
 }
 
 impl Accounts {
-    pub fn new(db: Db, connections: Connections, secret: &str) -> Accounts {
+    pub fn new(db: Db, connections: Connections, secret: &str, cfg: &fb_core::GatewayConfig) -> Accounts {
         Accounts {
             db,
             connections,
             tokens: Sealer::from_secret(&format!("{secret}:gateway-accounts")),
             states: Sealer::from_secret(&format!("{secret}:gateway-account-state")),
+            per_minute: cfg.account_calls_per_minute,
+            read_max: cfg.account_max_read_bytes,
+            calls: Default::default(),
         }
     }
 

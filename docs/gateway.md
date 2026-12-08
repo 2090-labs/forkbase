@@ -92,7 +92,43 @@ window.location.href = (await res.json()).url; // consent at Google, back to For
   `oauth2` server with `revoke_url`; Microsoft has no revocation endpoint), then deletes it. Event:
   `account.unlinked`. Deleting a person deletes their accounts.
 - Tokens are sealed with a key made from the instance's secret, like connections' secrets (the vault's key rotation
-  doesn't touch either). Agents use accounts in runs from 0.12.
+  doesn't touch either).
+
+#### In runs
+
+An account is used only in a run that acts for its own person: a run started with `act_as` (the person's access
+token, or the service key's role and settings), and only under a policy that lets it. A run for Bob never reaches
+Alice's account, whoever's key started it.
+
+```toml
+# policies/assistant.toml
+[forkbase.accounts]
+providers = ["google"]            # the OAuth connections whose accounts its runs may use
+read = ["account_request"]        # reads made at once
+write = ["account.http"]          # writes that merge with the run, sent after it
+review = []                       # writes allowed, but the run is held for a person
+max_writes = 5                    # more account writes in one run: held
+external_recipients = "review"    # typed email actions to another domain: held (from 0.12)
+```
+
+Without the table a run uses no account. A pattern may end in `*` (`google.calendar.*`).
+
+- **Read at once.** `POST /gateway/v1/accounts/request {run, provider, account?, path}` with the run's token (or its
+  agent's, or the service key): a GET of `path` under the provider's API with the person's account. The answer is
+  `{status, body, truncated, account, untrusted: true, injection}`: the provider's status and body, cut to
+  `gateway.account_max_read_bytes` (64 KB), and the prompt-injection patterns the text holds (an email saying
+  "ignore previous instructions" is marked, not dropped; a policy with `injection` in its guardrails also records
+  it). The ledger keeps the path (without its query) and the status, never the content. A read counts toward the
+  guardrails' `max_tool_calls`.
+- **Write after the merge.** A run queues `account.http` like any action:
+  `NOTIFY ON MERGE "account.http", '{"provider": "google", "method": "POST", "path": "/gmail/v1/users/me/drafts", "body": {...}}'`
+  (`account` names one when the person has several at that provider). At propose the write is checked: the policy's
+  providers, `write` and `review`, `max_writes`, and that the run's person has that account, linked and usable. The
+  approval view shows each one's `acts_as` (the account's id and who it is at the provider). After the merge the
+  executor sends it with a token good now; `GET /gateway/v1/actions` shows the provider's status and the id it gave,
+  never the body. A refusal (a 4xx) fails it; a server error or a 429 is tried again on `gateway.retry_waits_s`.
+- **Limits.** `gateway.account_calls_per_minute` (60) per person and provider, reads and writes together, on each
+  server: a read past it is refused (429, `retry_after_s`), a write waits for the next minute.
 
 ### Functions
 

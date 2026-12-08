@@ -476,8 +476,22 @@ impl Agents {
                 return Err(e);
             }
         };
-        let actions = crate::actions::describe(&effects, &rules);
+        let mut actions = crate::actions::describe(&effects, &rules);
         let mut problems = rules.problems(&effects);
+        // what it does with people's own accounts: only its own person's, linked and usable
+        match self.account_problems(&run, &mut actions).await {
+            Ok(why) => {
+                for w in why {
+                    if !problems.contains(&w) {
+                        problems.push(w);
+                    }
+                }
+            }
+            Err(e) => {
+                self.set_status(id, &[status::MERGING], status::OPEN, None, None).await?;
+                return Err(e);
+            }
+        }
         // opened before its policy's file broke: a person decides, as no rule can
         if let Some(why) = &rules.broken {
             problems.push(why.clone());

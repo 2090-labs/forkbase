@@ -1,0 +1,282 @@
+//! People's accounts in runs. A read (`POST /accounts/request`, `account_request`) is made at once; a write
+//! (`account.http`) is queued in the run's world and sent by the actions' executor once the run merges. Both only for
+//! a run that acts for the account's own person (its `act_as`), under its policy's `[forkbase.accounts]`, and within
+//! `gateway.account_calls_per_minute` per person and provider (counted on this server).
+//!
+//! What a read gives the run is cut to `gateway.account_max_read_bytes`, marked as text from outside (`untrusted`),
+//! with the prompt-injection patterns it holds named; the ledger keeps the path and status, never the content. A
+//! write's result keeps the provider's status and the id it gave, never the body.
+
+use crate::accounts::{Access, Accounts, TIMEOUT, provider_fail};
+use crate::connections::net_words;
+use crate::net;
+use crate::send::{Sent, by_status};
+use axum::http::StatusCode;
+use fb_agents::accounts::{Linked, person_of, resolve};
+use fb_agents::actions::{ACCOUNT_HTTP, ACCOUNT_READ, Action, clean_path, valid_name};
+use fb_agents::guardrails::{Act, Dir, Hit, HitCtx};
+use fb_agents::{Agents, Fail, Res, Who};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// The most of a write's answer read (for its id).
+const WRITE_ANSWER_MAX: usize = 64 * 1024;
+
+/// The path without its query: what the ledger and a summary keep (a query can hold a person's data).
+fn bare(path: &str) -> &str {
+    path.split('?').next().unwrap_or(path)
+}
+
+/// `path` under the account's API base: it can't leave the base's scheme, host and port, or go above its path.
+fn api_url(a: &Access, path: &str) -> Result<url::Url, String> {
+    let base = a.endpoints.api.trim_end_matches('/');
+    let b = url::Url::parse(base).map_err(|_| "the connection's API base URL isn't a URL".to_string())?;
+    let u = url::Url::parse(&format!("{base}{path}")).map_err(|_| "the request's URL isn't valid".to_string())?;
+    if u.scheme() != b.scheme() || u.host_str() != b.host_str() || u.port_or_known_default() != b.port_or_known_default() || !u.path().starts_with(b.path()) {
+        return Err("the path leaves the provider's API".into());
+    }
+    Ok(u)
+}
+
+/// Reads at most `max` bytes of a response's body: (the bytes, whether there was more).
+async fn body_upto(mut res: reqwest::Response, max: usize) -> Result<(Vec<u8>, bool), reqwest::Error> {
+    let mut buf: Vec<u8> = vec![];
+    while let Some(chunk) = res.chunk().await? {
+        buf.extend_from_slice(&chunk);
+        if buf.len() > max {
+            buf.truncate(max);
+            return Ok((buf, true));
+        }
+    }
+    Ok((buf, false))
+}
+
+impl Accounts {
+    /// Takes one call of `user`'s `provider` account from this minute's allowance; how long until the next minute when
+    /// it is spent.
+    pub(crate) fn take_call(&self, user: &str, provider: &str) -> Result<(), Duration> {
+        if self.per_minute == 0 {
+            return Ok(());
+        }
+        let now = crate::now_ms();
+        let minute = now / 60_000;
+        let mut m = self.calls.lock().unwrap_or_else(|p| p.into_inner());
+        if m.len() > 10_000 {
+            m.retain(|_, (at, _)| *at == minute);
+        }
+        let e = m.entry((user.to_string(), provider.to_string())).or_insert((minute, 0));
+        if e.0 != minute {
+            *e = (minute, 0);
+        }
+        if e.1 >= self.per_minute {
+            return Err(Duration::from_millis(((minute + 1) * 60_000 - now).max(1000) as u64));
+        }
+        e.1 += 1;
+        Ok(())
+    }
+
+    /// `POST /accounts/request` (`account_request`): a GET under `provider`'s API with the run's person's account, made
+    /// at once. `{run, provider, account?, path}`; a run's token gives its own run.
+    pub async fn request(&self, agents: &Agents, who: &Who, req: &Value) -> Res<Value> {
+        for k in req.as_object().into_iter().flatten().map(|(k, _)| k) {
+            if !matches!(k.as_str(), "run" | "provider" | "account" | "path") {
+                return Err(Fail::bad(format!("{k} isn't a field of a request (run, provider, account, path)")));
+            }
+        }
+        let run_id = match (who, req["run"].as_str()) {
+            (Who::Run(r), Some(x)) if x != r => return Err(Fail::forbidden("a run's token reads for its own run only")),
+            (Who::Run(r), _) => r.clone(),
+            (_, Some(x)) => x.to_string(),
+            (_, None) => return Err(Fail::bad("run: the run the read is for (an account is used only in a run that acts for its person)")),
+        };
+        let run = agents.run_for(who, &run_id).await?;
+        if run.status != "open" {
+            return Err(Fail::conflict("not_open", format!("run {run_id} is {}: a read with an account needs an open run", run.status)));
+        }
+        let provider = req["provider"].as_str().filter(|p| valid_name(p)).ok_or_else(|| Fail::bad("provider: the OAuth connection's name"))?;
+        let account = match &req["account"] {
+            Value::Null => None,
+            Value::String(s) => Some(s.as_str()),
+            _ => return Err(Fail::bad("account: an account's id")),
+        };
+        let path = clean_path(req["path"].as_str().ok_or_else(|| Fail::bad("path: a path under the provider's API, such as /calendar/v3/users/me/calendarList"))?)
+            .map_err(Fail::bad)?;
+        let rules = agents.run_rules(&run_id).await?;
+        rules.usable()?;
+        if !rules.accounts.allows_read(provider, ACCOUNT_READ) {
+            return Err(Fail::forbidden(format!("the policy's [forkbase.accounts] doesn't allow account_request on {provider}")));
+        }
+        let person = person_of(&run.act_as)
+            .ok_or_else(|| Fail::forbidden(format!("run {run_id} acts for no person: an account is used only in a run that acts for its person (act_as)")))?;
+        let linked = {
+            let c = self.db.conn().await?;
+            resolve(&c, &person, provider, account).await?.map_err(|why| Fail::conflict("no_account", why))?
+        };
+        let actor = who.actor();
+        let ctx = HitCtx { run: Some(run_id.clone()), actor: actor.clone(), policy: run.policy.clone(), ..Default::default() };
+        let g = &rules.guardrails;
+        if let Some(max) = g.max_tool_calls {
+            let n = agents.count_tool_call(&run_id);
+            if n > max {
+                let hit = Hit::new("limit", "max_tool_calls", "run", Act::Block, format!("tool call {n}, the policy allows {max}"));
+                agents.record_hits(&ctx, std::slice::from_ref(&hit)).await;
+                return Err(Fail::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "guardrail_limit",
+                    format!("run {run_id} has made {max} tool calls: its policy allows {max} (max_tool_calls)"),
+                ));
+            }
+        }
+        if let Err(wait) = self.take_call(&person, provider) {
+            return Err(Fail::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                format!("the person's {provider} account made {} calls this minute (gateway.account_calls_per_minute)", self.per_minute),
+            )
+            .with(json!({ "retry_after_s": wait.as_secs().max(1) })));
+        }
+        let t = std::time::Instant::now();
+        let out = self.read(agents, &linked, &path).await;
+        let (ok, line, status) = match &out {
+            Ok(v) => {
+                let s = v["status"].as_u64().unwrap_or(0);
+                ((200..300).contains(&s), format!("Read GET {} as {} at {provider}: HTTP {s}", bare(&path), linked.account), json!(s))
+            }
+            Err(f) => (false, format!("Reading GET {} as {} at {provider} failed: {}", bare(&path), linked.account, f.message), Value::Null),
+        };
+        agents.observe().record(
+            &run_id,
+            "account.request",
+            ok,
+            Some(t.elapsed()),
+            Some(&actor),
+            line,
+            json!({ "provider": provider, "account": linked.id, "path": bare(&path), "status": status }),
+        );
+        let mut v = out?;
+        // text from outside: the policy's injection rule hears about it; the run is told what it holds either way
+        let text = v["body"].as_str().map(String::from).unwrap_or_else(|| v["body"].to_string());
+        if g.injection.is_some() {
+            let hits: Vec<Hit> =
+                g.scan(&text, Dir::Input, true).into_iter().filter(|f| f.kind == "injection").map(|f| f.hit(&text, Dir::Input)).collect();
+            agents.record_hits(&ctx, &hits).await;
+        }
+        v["injection"] = json!(fb_agents::guardrails::injection_in(&text));
+        Ok(v)
+    }
+
+    /// The GET itself: `{provider, account, status, body, truncated, untrusted}`.
+    async fn read(&self, agents: &Agents, linked: &Linked, path: &str) -> Res<Value> {
+        let a = self.access(&linked.id, Some(&linked.user_id), Some(agents)).await?;
+        let u = api_url(&a, path).map_err(Fail::bad)?;
+        let client = net::client_for(&u, self.connections.allow_private(&a.conn), TIMEOUT).await.map_err(|e| provider_fail("can't reach the provider", e))?;
+        let res = client
+            .get(u)
+            .bearer_auth(&a.token)
+            .header("accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| provider_fail("the provider didn't answer", net_words(&e)))?;
+        let status = res.status().as_u16();
+        let (bytes, truncated) = body_upto(res, self.read_max).await.map_err(|e| provider_fail("the provider's answer broke off", net_words(&e)))?;
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let body = if truncated { Value::String(text) } else { serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)) };
+        Ok(json!({
+            "provider": linked.provider, "account": linked.account, "status": status, "body": body, "truncated": truncated,
+            "untrusted": true,
+        }))
+    }
+
+    /// Sends an `account.http` action (effect `effect`) of run `run`, for the actions' executor: again checked against
+    /// the run's person and its policy's providers, as a world can queue any effect.
+    pub(crate) async fn send_action(&self, agents: Option<&Agents>, run: Option<&str>, action: &Action) -> Sent {
+        let Action::Account { provider, account, method, path, body, headers } = action else {
+            return Sent::Failed("not a request with an account".into());
+        };
+        let (Some(agents), Some(run)) = (agents, run) else {
+            return Sent::Failed("a request with a person's account is made for a run".into());
+        };
+        let person = match agents.run_person(run).await {
+            Ok(Some(p)) => p,
+            Ok(None) => return Sent::Failed(format!("run {run} acts for no person: an account is used only in a run that acts for its person")),
+            Err(e) => return Sent::Again { error: e.message, after: None },
+        };
+        let rules = match agents.run_rules(run).await {
+            Ok(r) => r,
+            Err(e) => return Sent::Again { error: e.message, after: None },
+        };
+        if let Some(why) = &rules.broken {
+            return Sent::Again { error: why.clone(), after: None };
+        }
+        if !rules.accounts.allows_provider(provider) {
+            return Sent::Failed(format!("the policy's accounts allow no provider {provider}"));
+        }
+        let linked = match self.db.conn().await {
+            Ok(c) => match resolve(&c, &person, provider, account.as_deref()).await {
+                Ok(Ok(l)) => l,
+                Ok(Err(why)) => return Sent::Failed(why),
+                Err(e) => return Sent::Again { error: e.message, after: None },
+            },
+            Err(e) => return Sent::Again { error: e.to_string(), after: None },
+        };
+        if let Err(wait) = self.take_call(&person, provider) {
+            return Sent::Again { error: format!("the {provider} account's calls this minute are spent"), after: Some(wait) };
+        }
+        let a = match self.access(&linked.id, Some(&person), Some(agents)).await {
+            Ok(a) => a,
+            Err(f) if matches!(f.code, "needs_relink" | "not_found" | "bad_request") => return Sent::Failed(f.message),
+            Err(f) => return Sent::Again { error: f.message, after: None },
+        };
+        let u = match api_url(&a, path) {
+            Ok(u) => u,
+            Err(e) => return Sent::Failed(e),
+        };
+        let client = match net::client_for(&u, self.connections.allow_private(&a.conn), TIMEOUT).await {
+            Ok(c) => c,
+            Err(e) => return Sent::Failed(e),
+        };
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::POST);
+        let mut req = client.request(m, u).bearer_auth(&a.token).header("accept", "application/json");
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let res = match req.send().await {
+            Ok(r) => r,
+            Err(e) => return Sent::Again { error: net_words(&e), after: None },
+        };
+        let status = res.status();
+        if let Some(s) = by_status(status, res.headers()) {
+            return s;
+        }
+        let (bytes, _) = body_upto(res, WRITE_ANSWER_MAX).await.unwrap_or_default();
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let id = match &v["id"] {
+            Value::String(s) => json!(s),
+            Value::Number(n) => json!(n),
+            _ => Value::Null,
+        };
+        Sent::Done(json!({ "status": status.as_u16(), "id": id, "provider": provider, "account": linked.account, "channel": ACCOUNT_HTTP }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_stays_under_the_api() {
+        let conn = crate::connections::Conn {
+            name: "x".into(),
+            kind: "oauth2".into(),
+            meta: json!({ "client_id": "c", "auth_url": "https://p.test/a", "token_url": "https://p.test/t", "api_base_url": "https://api.p.test/v1/" }),
+            secret: json!({}),
+        };
+        let a = Access { endpoints: crate::accounts::Endpoints::of(&conn).unwrap(), conn, token: "t".into() };
+        assert_eq!(api_url(&a, "/me/events?x=1").unwrap().as_str(), "https://api.p.test/v1/me/events?x=1");
+        assert!(api_url(&a, "/../x").is_err(), "above the base's path");
+        assert_eq!(bare("/a/b?email=x"), "/a/b");
+    }
+}

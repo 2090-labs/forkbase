@@ -1,5 +1,6 @@
 //! The `/gateway/v1` routes. Every one takes the service key, but `/accounts`: a person's token works there too, for
 //! their own accounts, and the callback takes none (the browser comes back from the provider with a sealed state).
+//! `/accounts/request` takes a run's token (or its agent's, or the service key) for a run that acts for a person.
 
 use crate::Gateway;
 use axum::Router;
@@ -33,6 +34,7 @@ pub fn router(g: Gateway) -> Router {
         .route(&format!("{p}/agents/{{name}}/tools"), get(agent_tools).put(agent_tools_put))
         .route(&format!("{p}/accounts"), get(accounts_list))
         .route(&format!("{p}/accounts/link"), post(accounts_link))
+        .route(&format!("{p}/accounts/request"), post(accounts_request))
         .route(&format!("{p}/accounts/callback"), get(accounts_callback))
         .route(&format!("{p}/accounts/{{id}}"), get(accounts_show).delete(accounts_unlink))
         .route(&format!("{p}/accounts/{{id}}/test"), post(accounts_test))
@@ -291,6 +293,13 @@ async fn accounts_link(State(g): State<Gateway>, h: HeaderMap, b: axum::body::By
     let to = to.ok_or_else(|| Fail::bad("redirect_to: none given, and auth.site_url isn't set"))?;
     let out = g.accounts().link(&user, provider, v.get("scopes"), &to, &callback_url(&g)).await?;
     Ok(Json(out).into_response())
+}
+
+/// A read with a person's account, for a run that acts for them: the run's token, its agent's, or the service key.
+async fn accounts_request(State(g): State<Gateway>, h: HeaderMap, b: axum::body::Bytes) -> Out {
+    let agents = g.agents().ok_or_else(|| Fail::conflict("agents_off", "agents are off on this server: an account is used in a run"))?;
+    let who = agents.who(&h).await?;
+    Ok(Json(g.accounts().request(agents, &who, &body(&b)?).await?).into_response())
 }
 
 async fn accounts_callback(State(g): State<Gateway>, Query(back): Query<crate::accounts::Back>) -> Out {

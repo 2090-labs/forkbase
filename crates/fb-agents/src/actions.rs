@@ -7,12 +7,25 @@
 //!
 //! Before a run merges, its queued effects are checked here: a payload that isn't valid, or a target the policy's
 //! `[forkbase.actions]` allowlist doesn't name, holds the run for a person (with the reason).
+//!
+//! `account.http` is a request made with a person's own linked account (`/gateway/v1/accounts`), as that person: the
+//! policy's `[forkbase.accounts]` decides which providers and actions its runs may use (`AccountRules`), and only a run
+//! that acts for the account's person may queue one.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The channels Forkbase performs.
-pub const CHANNELS: [&str; 3] = ["slack.post", "email.send", "http.request"];
+pub const CHANNELS: [&str; 4] = ["slack.post", "email.send", "http.request", ACCOUNT_HTTP];
+
+/// A request made as a person, with their linked account.
+pub const ACCOUNT_HTTP: &str = "account.http";
+
+/// The channels `[forkbase.actions]` lists targets for (an account's actions are `[forkbase.accounts]`'s).
+pub const TARGETED: [&str; 3] = ["slack.post", "email.send", "http.request"];
+
+/// The name a policy gives a read through any path of a provider's API (`account_request`).
+pub const ACCOUNT_READ: &str = "account.request";
 
 /// Whether Forkbase performs effects on `channel`: the three above, and `tool.<id>` (a write tool of the tool gateway,
 /// called once the run merges).
@@ -49,6 +62,9 @@ pub enum Action {
     Http { connection: String, method: String, path: String, body: Option<Value>, headers: BTreeMap<String, String> },
     /// A write tool of the tool gateway, with the arguments the agent gave.
     Tool { id: String, arguments: Value },
+    /// A request to a provider's API with a person's linked account: `provider` is the OAuth connection's name,
+    /// `account` an account id when the person has more than one there.
+    Account { provider: String, account: Option<String>, method: String, path: String, body: Option<Value>, headers: BTreeMap<String, String> },
 }
 
 /// An effect's payload as JSON: the engine gives it as text.
@@ -143,6 +159,36 @@ pub fn clean_path(p: &str) -> Result<String, String> {
     Ok(p.to_string())
 }
 
+/// An `http.request`'s or `account.http`'s own headers: at most 20, none Forkbase or the connection sets.
+fn headers_of(p: &Value) -> Result<BTreeMap<String, String>, String> {
+    let mut headers = BTreeMap::new();
+    match &p["headers"] {
+        Value::Null => {}
+        Value::Object(m) => {
+            if m.len() > 20 {
+                return Err("headers: at most 20".into());
+            }
+            for (k, v) in m {
+                let name = k.to_ascii_lowercase();
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+                    return Err(format!("header {k:?} isn't a header's name"));
+                }
+                if RESERVED_HEADERS.contains(&name.as_str()) {
+                    return Err(format!("header {k} is set by Forkbase, not the payload"));
+                }
+                let v = v.as_str().ok_or_else(|| format!("header {k}: text"))?;
+                no_breaks(&format!("header {k}"), v)?;
+                if v.len() > 1024 {
+                    return Err(format!("header {k} is longer than 1024 characters"));
+                }
+                headers.insert(name, v.to_string());
+            }
+        }
+        _ => return Err("headers: an object of names and values".into()),
+    }
+    Ok(headers)
+}
+
 impl Action {
     /// The action an effect on `channel` asks for; why not, when its payload isn't valid.
     pub fn parse(channel: &str, payload: &Value) -> Result<Action, String> {
@@ -210,32 +256,31 @@ impl Action {
                     Value::Null => None,
                     v => Some(v.clone()),
                 };
-                let mut headers = BTreeMap::new();
-                match &p["headers"] {
-                    Value::Null => {}
-                    Value::Object(m) => {
-                        if m.len() > 20 {
-                            return Err("headers: at most 20".into());
-                        }
-                        for (k, v) in m {
-                            let name = k.to_ascii_lowercase();
-                            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
-                                return Err(format!("header {k:?} isn't a header's name"));
-                            }
-                            if RESERVED_HEADERS.contains(&name.as_str()) {
-                                return Err(format!("header {k} is set by Forkbase, not the payload"));
-                            }
-                            let v = v.as_str().ok_or_else(|| format!("header {k}: text"))?;
-                            no_breaks(&format!("header {k}"), v)?;
-                            if v.len() > 1024 {
-                                return Err(format!("header {k} is longer than 1024 characters"));
-                            }
-                            headers.insert(name, v.to_string());
-                        }
-                    }
-                    _ => return Err("headers: an object of names and values".into()),
-                }
+                let headers = headers_of(p)?;
                 Ok(Action::Http { connection, method, path, body, headers })
+            }
+            ACCOUNT_HTTP => {
+                let provider = text_field(p, "provider", 41, true)?.unwrap_or_default();
+                if !valid_name(&provider) {
+                    return Err(format!("provider {provider:?} isn't a connection's name"));
+                }
+                let account = text_field(p, "account", 64, false)?;
+                if let Some(a) = &account
+                    && !a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(format!("account {a:?} isn't an account's id"));
+                }
+                let method = text_field(p, "method", 10, false)?.unwrap_or_else(|| "POST".into()).to_ascii_uppercase();
+                if !METHODS.contains(&method.as_str()) {
+                    return Err(format!("method {method} isn't one of {}", METHODS.join(", ")));
+                }
+                let path = clean_path(&text_field(p, "path", 2048, true)?.unwrap_or_default())?;
+                let body = match &p["body"] {
+                    Value::Null => None,
+                    v => Some(v.clone()),
+                };
+                let headers = headers_of(p)?;
+                Ok(Action::Account { provider, account, method, path, body, headers })
             }
             other => Err(format!("{other} isn't a channel Forkbase performs")),
         }
@@ -247,6 +292,7 @@ impl Action {
             Action::Email { .. } => "email.send",
             Action::Http { .. } => "http.request",
             Action::Tool { .. } => "tool",
+            Action::Account { .. } => ACCOUNT_HTTP,
         }
     }
 
@@ -257,6 +303,7 @@ impl Action {
             Action::Email { .. } => "smtp",
             Action::Http { .. } => "http",
             Action::Tool { .. } => "mcp",
+            Action::Account { .. } => "oauth",
         }
     }
 
@@ -266,6 +313,7 @@ impl Action {
             Action::Slack { connection, .. } | Action::Email { connection, .. } => connection.as_deref(),
             Action::Http { connection, .. } => Some(connection),
             Action::Tool { id, .. } => id.split_once("__").map(|(c, _)| c),
+            Action::Account { provider, .. } => Some(provider),
         }
     }
 
@@ -279,6 +327,9 @@ impl Action {
                 vec![format!("{connection}:{method} {}", path.split('?').next().unwrap_or(path))]
             }
             Action::Tool { id, .. } => vec![id.clone()],
+            Action::Account { provider, method, path, .. } => {
+                vec![format!("{provider}:{method} {}", path.split('?').next().unwrap_or(path))]
+            }
         }
     }
 
@@ -293,6 +344,7 @@ impl Action {
             Action::Email { to, subject, .. } => format!("email {}: {}", to.join(", "), cut(subject)),
             Action::Http { connection, method, path, .. } => format!("{method} {path} on {connection}"),
             Action::Tool { id, arguments } => format!("call {id}: {}", cut(&arguments.to_string())),
+            Action::Account { provider, method, path, .. } => format!("{method} {path} on {provider}, as the person"),
         }
     }
 }
@@ -359,6 +411,8 @@ pub struct Rules {
     pub guardrails: crate::guardrails::Guardrails,
     /// `[forkbase.memory]`: what its runs may remember (`/memory/v1`), and what holds them.
     pub memory: MemoryRules,
+    /// `[forkbase.accounts]`: what its runs may do with the people's own accounts.
+    pub accounts: AccountRules,
     /// Why the policy's file doesn't parse, when it doesn't. Its rules can't be known, so nothing that needs them
     /// goes ahead: runs aren't started, models and tools aren't called, staged tool calls wait, and a run proposed
     /// is held (`Rules::usable`).
@@ -387,6 +441,7 @@ impl Default for Rules {
             tools: None,
             guardrails: Default::default(),
             memory: Default::default(),
+            accounts: Default::default(),
             broken: None,
         }
     }
@@ -459,6 +514,91 @@ impl MemoryRules {
             }
         }
         Ok(m)
+    }
+}
+
+/// `[forkbase.accounts]`. Without the table, a run uses no account: every read is refused and every write holds it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountRules {
+    /// The providers (OAuth connections, by name) whose accounts its runs may use.
+    pub providers: Vec<String>,
+    /// Reads its runs may make at once: `account.request` (any GET under the provider's API), or a typed read
+    /// (`google.calendar.list_events`); a pattern may end in `*`.
+    pub read: Vec<String>,
+    /// Writes that merge with the run and are sent after: `account.http`, or a typed write.
+    pub write: Vec<String>,
+    /// Writes allowed, but whose run is held for a person.
+    pub review: Vec<String>,
+    /// More account writes than this in one run: hold.
+    pub max_writes: Option<i64>,
+    /// An email to an address outside the person's own domain: `review` (hold the run) or `allow`.
+    pub review_external: bool,
+}
+
+/// Whether one of `patterns` names action `name` (`*`, the name, or a prefix ending in `*`).
+pub fn names_action(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|p| p == "*" || p == name || p.strip_suffix('*').is_some_and(|pre| name.starts_with(pre)))
+}
+
+impl AccountRules {
+    fn parse(t: &toml::Table) -> Result<AccountRules, String> {
+        let mut a = AccountRules { review_external: true, ..Default::default() };
+        let words = |k: &str, v: &toml::Value| -> Result<Vec<String>, String> {
+            v.as_array()
+                .and_then(|a| a.iter().map(|x| x.as_str().map(|s| s.trim().replace("account_request", ACCOUNT_READ))).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| format!("forkbase.accounts.{k}: a list of names"))
+        };
+        for (k, v) in t {
+            match k.as_str() {
+                "providers" => {
+                    a.providers = words(k, v)?;
+                    if let Some(bad) = a.providers.iter().find(|p| *p != "*" && !valid_name(p)) {
+                        return Err(format!("forkbase.accounts.providers: {bad:?} isn't a connection's name"));
+                    }
+                }
+                "read" => a.read = words(k, v)?,
+                "write" => a.write = words(k, v)?,
+                "review" => a.review = words(k, v)?,
+                "max_writes" => a.max_writes = Some(v.as_integer().filter(|n| *n >= 0).ok_or("forkbase.accounts.max_writes: a number, 0 or more")?),
+                "external_recipients" => {
+                    a.review_external = match v.as_str() {
+                        Some("review") => true,
+                        Some("allow") => false,
+                        _ => return Err("forkbase.accounts.external_recipients: \"review\" or \"allow\"".into()),
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "forkbase.accounts.{other} isn't an accounts rule (providers, read, write, review, max_writes, external_recipients)"
+                    ))
+                }
+            }
+        }
+        Ok(a)
+    }
+
+    /// Whether its runs may use `provider`'s accounts.
+    pub fn allows_provider(&self, provider: &str) -> bool {
+        self.providers.iter().any(|p| p == "*" || p == provider)
+    }
+
+    /// Whether its runs may make read `name` (`account.request` or a typed read) on `provider` at once.
+    pub fn allows_read(&self, provider: &str, name: &str) -> bool {
+        self.allows_provider(provider) && names_action(&self.read, name)
+    }
+
+    /// Why write `name` on `provider` holds its run, if it does.
+    pub fn write_problem(&self, provider: &str, name: &str) -> Option<String> {
+        if !self.allows_provider(provider) {
+            return Some(format!("the policy's accounts allow no provider {provider}"));
+        }
+        if names_action(&self.review, name) {
+            return Some(format!("{name} on {provider} is held for a person by the policy's accounts review"));
+        }
+        if !names_action(&self.write, name) {
+            return Some(format!("{name} on {provider} isn't in the policy's accounts write list"));
+        }
+        None
     }
 }
 
@@ -541,8 +681,8 @@ impl Rules {
                     let a = v.as_table().ok_or("forkbase.actions: a table of channels and their targets")?;
                     let mut out = BTreeMap::new();
                     flatten("", a, &mut out)?;
-                    if let Some(bad) = out.keys().find(|c| !CHANNELS.contains(&c.as_str())) {
-                        return Err(format!("forkbase.actions: {bad} isn't one of {}", CHANNELS.join(", ")));
+                    if let Some(bad) = out.keys().find(|c| !TARGETED.contains(&c.as_str())) {
+                        return Err(format!("forkbase.actions: {bad} isn't one of {}", TARGETED.join(", ")));
                     }
                     rules.actions = Some(out);
                 }
@@ -603,10 +743,14 @@ impl Rules {
                     let t = v.as_table().ok_or("forkbase.memory: a table ([forkbase.memory])")?;
                     rules.memory = MemoryRules::parse(t)?;
                 }
+                "accounts" => {
+                    let t = v.as_table().ok_or("forkbase.accounts: a table ([forkbase.accounts])")?;
+                    rules.accounts = AccountRules::parse(t)?;
+                }
                 other => {
                     return Err(format!(
                         "forkbase.{other} isn't one of Forkbase's rules (actions, invalid_effects, models, model_tools, max_cost_usd, \
-                         max_tokens, agent_daily_cost_usd, over_budget, require_run, tools, guardrails, memory)"
+                         max_tokens, agent_daily_cost_usd, over_budget, require_run, tools, guardrails, memory, accounts)"
                     ))
                 }
             }
@@ -623,17 +767,25 @@ impl Rules {
                 out.push(s);
             }
         };
+        let mut writes = 0i64;
         for e in effects {
             let channel = e["channel"].as_str().unwrap_or_default();
             if !built_in(channel) {
                 continue;
             }
             match Action::parse(channel, &payload_of(&e["payload"])) {
-                Err(why) if self.hold_invalid => add(format!("its {channel} effect isn't valid: {why}")),
+                // an account's write never goes unchecked: a payload that isn't valid holds the run whatever the policy
+                Err(why) if self.hold_invalid || channel == ACCOUNT_HTTP => add(format!("its {channel} effect isn't valid: {why}")),
                 Err(_) => {}
                 Ok(Action::Tool { id, .. }) => {
                     if !self.allows_tool(&id) {
                         add(format!("tool {id} isn't in the policy's tools"));
+                    }
+                }
+                Ok(Action::Account { provider, .. }) => {
+                    writes += 1;
+                    if let Some(why) = self.accounts.write_problem(&provider, ACCOUNT_HTTP) {
+                        add(why);
                     }
                 }
                 Ok(a) => {
@@ -649,6 +801,11 @@ impl Rules {
                     }
                 }
             }
+        }
+        if let Some(max) = self.accounts.max_writes
+            && writes > max
+        {
+            add(format!("{writes} writes with people's accounts: the policy's accounts allow {max} (max_writes)"));
         }
         out
     }
@@ -775,5 +932,52 @@ mod tests {
         assert!(Rules::parse("[forkbase]\nmax_cost_usd = -1\n").is_err());
         assert!(Rules::parse("[forkbase]\nover_budget = \"maybe\"\n").is_err());
         assert!(Rules::parse("[forkbase]\nmax_tokens = 1.5\n").is_err());
+    }
+
+    #[test]
+    fn account_actions_and_rules() {
+        let a = Action::parse(ACCOUNT_HTTP, &json!({"provider": "google", "path": "/calendar/v3/events?x=1", "body": {"summary": "1:1"}})).unwrap();
+        assert_eq!((a.channel(), a.connection(), a.targets()), (ACCOUNT_HTTP, Some("google"), vec!["google:POST /calendar/v3/events".to_string()]));
+        assert_eq!(a.summary(), "POST /calendar/v3/events?x=1 on google, as the person");
+        assert!(built_in(ACCOUNT_HTTP));
+        for bad in [
+            json!({"path": "/x"}),
+            json!({"provider": "Google", "path": "/x"}),
+            json!({"provider": "google", "path": "/../x"}),
+            json!({"provider": "google", "path": "/x", "account": "a b"}),
+            json!({"provider": "google", "path": "/x", "headers": {"Authorization": "Bearer x"}}),
+            json!({"provider": "google", "path": "/x", "method": "TRACE"}),
+        ] {
+            assert!(Action::parse(ACCOUNT_HTTP, &bad).is_err(), "{bad}");
+        }
+
+        // without [forkbase.accounts]: nothing
+        let eff = |p: Value| json!({"channel": ACCOUNT_HTTP, "payload": p.to_string()});
+        let write = eff(json!({"provider": "google", "path": "/x"}));
+        assert_eq!(Rules::default().problems(std::slice::from_ref(&write)), vec!["the policy's accounts allow no provider google"]);
+        assert!(!Rules::default().accounts.allows_read("google", ACCOUNT_READ));
+
+        let r = Rules::parse(
+            "[forkbase.accounts]\nproviders = [\"google\", \"github\"]\nread = [\"account_request\", \"google.calendar.*\"]\n\
+             write = [\"account.http\"]\nreview = [\"google.gmail.send\"]\nmax_writes = 2\nexternal_recipients = \"allow\"\n",
+        )
+        .unwrap();
+        assert!(r.accounts.allows_read("google", ACCOUNT_READ) && r.accounts.allows_read("google", "google.calendar.list_events"));
+        assert!(!r.accounts.allows_read("slack", ACCOUNT_READ) && !r.accounts.allows_read("github", "github.list_issues"));
+        assert!(!r.accounts.review_external);
+        assert!(r.problems(std::slice::from_ref(&write)).is_empty());
+        assert_eq!(r.problems(&[eff(json!({"provider": "slack", "path": "/x"}))]), vec!["the policy's accounts allow no provider slack"]);
+        assert_eq!(r.accounts.write_problem("google", "google.gmail.send").unwrap(), "google.gmail.send on google is held for a person by the policy's accounts review");
+        assert!(r.accounts.write_problem("google", "google.gmail.draft").unwrap().contains("isn't in the policy's accounts write list"));
+        let three = vec![write.clone(), write.clone(), write.clone()];
+        assert_eq!(r.problems(&three), vec!["3 writes with people's accounts: the policy's accounts allow 2 (max_writes)"]);
+        // an account's write that isn't valid holds the run even when the policy lets invalid effects through
+        let lax = Rules::parse("[forkbase]\ninvalid_effects = \"allow\"\n[forkbase.accounts]\nproviders = [\"*\"]\nwrite = [\"*\"]\n").unwrap();
+        assert_eq!(lax.problems(&[eff(json!({"provider": "google"}))]).len(), 1);
+        assert!(lax.problems(&[json!({"channel": "slack.post", "payload": "{}"})]).is_empty());
+        assert!(Rules::parse("[forkbase.accounts]\nproviders = [\"Bad Name\"]\n").is_err());
+        assert!(Rules::parse("[forkbase.accounts]\nnope = 1\n").is_err());
+        assert!(Rules::parse("[forkbase.accounts]\nexternal_recipients = \"maybe\"\n").is_err());
+        assert!(Rules::parse("[forkbase.actions]\n\"account.http\" = [\"*\"]\n").is_err(), "accounts have their own table");
     }
 }

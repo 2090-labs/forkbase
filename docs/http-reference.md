@@ -203,6 +203,7 @@ U: a signed-in person, on their own memories only. R: a run's token (writes stag
 | GET | `/accounts?user_id=&provider=` (a person: their own) | U, S |
 | GET, DELETE | `/accounts/{id}` (`DELETE` revokes at the provider) | U, S |
 | POST | `/accounts/{id}/test` | U, S |
+| POST | `/accounts/request` (`{run, provider, account?, path}`: a GET with the run's person's account, at once) | R, G, S |
 
 ## `/llm/v1`
 

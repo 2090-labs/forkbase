@@ -8,6 +8,12 @@
   the scopes the provider granted, refreshes them one caller at a time, marks an account `needs_relink` when a
   refresh is refused, and revokes at the provider on unlink. Events `account.linked`, `account.unlinked`,
   `account.needs_relink`. Deleting a person deletes their accounts. Migration `0040` adds `gateway.accounts`.
+- Accounts in runs: a run that acts for a person (`act_as`) uses that person's accounts under its policy's
+  `[forkbase.accounts]` (`providers`, `read`, `write`, `review`, `max_writes`, `external_recipients`). Reads at once
+  with `POST /gateway/v1/accounts/request` (cut to `gateway.account_max_read_bytes`, marked untrusted, injection
+  patterns named, path and status on the ledger); writes as the `account.http` action, checked at propose (the
+  person's own account, linked and usable; the approval view shows `acts_as`) and sent after the merge.
+  `gateway.account_calls_per_minute` limits each person's account at each provider.
 
 ## 0.11.0 (2026-12-08)
 
