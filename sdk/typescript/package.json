@@ -6,13 +6,19 @@
   "main": "./index.mjs",
   "types": "./index.d.ts",
   "exports": {
-    ".": { "types": "./index.d.ts", "default": "./index.mjs" }
+    ".": { "types": "./index.d.ts", "default": "./index.mjs" },
+    "./ai-sdk": { "types": "./ai-sdk.d.ts", "default": "./ai-sdk.mjs" }
   },
-  "files": ["index.mjs", "index.d.ts", "README.md"],
+  "files": ["index.mjs", "index.d.ts", "ai-sdk.mjs", "ai-sdk.d.ts", "README.md"],
   "engines": { "node": ">=18" },
-  "peerDependencies": { "@supabase/supabase-js": "^2" },
-  "peerDependenciesMeta": { "@supabase/supabase-js": { "optional": true } },
+  "peerDependencies": { "@supabase/supabase-js": "^2", "ai": "^7", "@ai-sdk/openai": "^4", "@ai-sdk/anthropic": "^4" },
+  "peerDependenciesMeta": {
+    "@supabase/supabase-js": { "optional": true },
+    "ai": { "optional": true },
+    "@ai-sdk/openai": { "optional": true },
+    "@ai-sdk/anthropic": { "optional": true }
+  },
   "license": "FSL-1.1-ALv2",
   "homepage": "https://chronos.2090.tech/forkbase",
-  "keywords": ["forkbase", "agents", "database", "mcp", "supabase"]
+  "keywords": ["forkbase", "agents", "database", "mcp", "supabase", "ai-sdk"]
 }

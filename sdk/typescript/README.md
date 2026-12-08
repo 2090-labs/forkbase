@@ -19,6 +19,10 @@ if (outcome.status === "held") console.log("a person reviews it:", outcome.reaso
   `runOpenAI` / `runResponses` / `runAnthropic` to answer a model's tool calls in the run, `s.llm` for the provider's
   SDK (calls metered on the run), `s.mcp` (the run's MCP endpoint), `s.log`, `s.checkpoint`, `s.restore`,
   `s.finish()` (propose; `{ error }` discards).
+- The Vercel AI SDK (`ai` 7, `@ai-sdk/openai`, `@ai-sdk/anthropic`): `@chronosdb/forkbase/ai-sdk` has
+  `forkbaseModel(session, "openai/gpt-5-mini")` (the model at the gateway with the run's token), `forkbaseTools(session)`,
+  `withForkbaseRun(fb, opts, fn)` and `forkbaseChatResponse(fb, opts, streamTextOptions)` for chat routes (the run's
+  outcome streamed as `data-forkbase` parts). See `docs/frameworks/ai-sdk.md`.
 - `fb.agents`: `run(intent)`, `withRun(intent, fn)` (proposes on success, discards on a throw), `get`, `listRuns`;
   with the service key also `create`, `approve`, `reject`, `undo`.
 - `run`: `sql(query, params)`, `changes()`, `propose()` (`merged`, `held` or `conflict`; never throws for those),
