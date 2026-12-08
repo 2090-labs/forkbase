@@ -5,7 +5,7 @@
 //! stopped, the provider failed) resumes where it was without calling the model or a tool twice.
 
 pub mod def;
-mod sql;
+pub mod sql;
 pub mod schema;
 pub mod yaml;
 

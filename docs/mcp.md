@@ -73,6 +73,28 @@ The tools of other MCP servers given to the agent (the [tool gateway](gateway.md
 `<server>__<tool>`; with more than 20 of them, `search_tools` and `call_tool` stand in. A write tool takes the
 agent's open run as `forkbase_run` and is called only after that run merges.
 
+### As a run
+
+A framework adapter (or any MCP client) can work inside one run: connect to `/mcp` with the run's `fbr_` token as
+`Authorization: Bearer fbr_...`. No OAuth: the token is the run, and it stops working when the run ends. The tools
+work in that run only, so none takes a `run` argument:
+
+| Tool | Arguments | |
+|---|---|---|
+| `describe_schema` | | tables, columns, types, primary and foreign keys |
+| `sql_query` | `sql`, `params?` | one read in the run's world |
+| `sql_execute` | `sql`, `params?` | one change in the run's world |
+| `run_changes` | `limit?` | the rows the run changed |
+| `get_run` | | the run: status, intent, policy, outcome |
+| `email_send` | `to`, `subject`, `text?`, `html?`, `connection?` | queue an email, sent after the merge |
+| `slack_post` | `channel`, `text`, `blocks?`, `thread_ts?`, `connection?` | queue a Slack message, sent after the merge |
+| `http_request` | `connection`, `path`, `method?`, `body?` | queue a call to an http connection's API, sent after the merge |
+
+A run of an agent also gets the memory tools (staged in the run) and the agent's [gateway tools](gateway.md#tools).
+Queued actions are checked by the policy's `[forkbase.actions]` at propose, like actions queued in SQL. A run's
+token can't propose, discard or start runs over MCP: whoever started the run does that. Each call is a `tool`
+ledger entry on the run.
+
 Nothing an agent does over MCP approves, rejects or undoes. A held proposal comes back as
 `{"status": "held", "reasons": [...]}` for a person to review in the dashboard.
 

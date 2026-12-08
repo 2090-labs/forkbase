@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Run-scoped MCP: a run's `fbr_` token works on `/mcp` with tools for that run only (`describe_schema`, `sql_query`,
+  `sql_execute`, `run_changes`, `get_run`, and `email_send`, `slack_post`, `http_request` queued until the merge),
+  plus an agent's memory and gateway tools. Framework adapters use it as their default tool source.
+- `POST /llm/v1/responses`: OpenAI's Responses API through the model gateway, streamed or not, with nothing stored
+  at OpenAI (`store: false`; `previous_response_id`, `conversation`, `background` and stored prompts refused). Hosted
+  tools (web search, file search, code interpreter, remote MCP...) are refused unless the policy lists them in
+  `model_tools`; Chat Completions' `web_search_options` follows the same rule. Usage comes from the final event, with
+  reasoning tokens, cached input and the response id on the ledger. Cache writes are now priced at 1.25 times input
+  on Chat Completions too (12-hour writes at 2.5 times).
+- `POST /agents/v1/runs/{id}/ledger`: a client adds its own steps (`step`, `tool`, `handoff`, `note`) to a run's
+  ledger.
+- Runs take `thread` and `parent`. Run checkpoints: `POST /agents/v1/runs/{id}/checkpoints {name}` names the run's
+  world as it is, `POST /agents/v1/runs/{id}/restore {checkpoint}` puts it back there (open runs).
+- A framework checkpointer store: `/agents/v1/threads/{thread}/checkpoints` (put, get, `latest`, list, writes,
+  delete the thread), kept on main per agent. Migration `0038` adds the columns and tables.
+
 ## 0.10.0 (2026-12-08)
 
 - Memory (`/memory/v1`): facts agents remember about people and work, in both database modes. A memory has a scope

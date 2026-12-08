@@ -51,10 +51,12 @@ pub struct Run {
     pub created_at: i64,
     pub updated_at: i64,
     pub expires_at: i64,
+    pub thread: Option<String>,
+    pub parent: Option<String>,
 }
 
 const COLUMNS: &str = "id, agent_id, status, world, engine_token, policy, intent, act_as, meta, outcome, held_version, \
-                       epoch, decided_by, created_at, updated_at, expires_at";
+                       epoch, decided_by, created_at, updated_at, expires_at, thread, parent";
 
 fn json_of(s: Option<String>) -> Option<Value> {
     s.and_then(|s| serde_json::from_str(&s).ok())
@@ -78,6 +80,8 @@ fn row(r: &tokio_postgres::Row) -> Run {
         created_at: r.get(13),
         updated_at: r.get(14),
         expires_at: r.get(15),
+        thread: r.get(16),
+        parent: r.get(17),
     }
 }
 
@@ -115,6 +119,7 @@ impl Agents {
             "intent": r.intent, "act_as": r.act_as.as_ref().map(|a| a["role"].clone()), "meta": r.meta,
             "outcome": r.outcome, "held_version": r.held_version, "decided_by": r.decided_by,
             "created_at": r.created_at, "updated_at": r.updated_at, "expires_at": r.expires_at,
+            "thread": r.thread, "parent": r.parent,
         })
     }
 
@@ -175,6 +180,7 @@ impl Agents {
             })?,
         };
         let act_as = self.act_as(who, &req["act_as"]).await?;
+        let (thread, parent) = self.thread_and_parent(who, req).await?;
         let tenant = tenant_of(who, &req["tenant"])?;
         let trial = crate::trials::TrialSpec::parse(req)?;
         // a policy whose file doesn't parse has no rules anyone can trust: no run starts on it
@@ -238,7 +244,8 @@ impl Agents {
         let c = self.db().conn().await?;
         c.execute(
             "insert into agents.runs (id, agent_id, status, world, engine_token, token_hash, policy, intent, act_as, \
-             meta, epoch, created_at, updated_at, expires_at) values ($1, $2, 'open', $12, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)",
+             meta, epoch, created_at, updated_at, expires_at, thread, parent) \
+             values ($1, $2, 'open', $12, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $13, $14)",
             &[
                 &id,
                 &agent.as_ref().map(|a| a.id.clone()),
@@ -252,6 +259,8 @@ impl Agents {
                 &now,
                 &expires,
                 &world,
+                &thread,
+                &parent,
             ],
         )
         .await?;
@@ -268,6 +277,22 @@ impl Agents {
         out["database_url"] =
             format!("postgres://{id}:{engine_token}@{}/{world}?sslmode=require", self.pg_host()).into();
         Ok(out)
+    }
+
+    /// A new run's `thread` (a conversation it belongs to, up to 200 characters) and `parent` (a run the caller may
+    /// see, that this one was started from).
+    async fn thread_and_parent(&self, who: &Who, req: &Value) -> Res<(Option<String>, Option<String>)> {
+        let thread = match &req["thread"] {
+            Value::Null => None,
+            Value::String(t) if !t.is_empty() && t.chars().count() <= 200 => Some(t.clone()),
+            _ => return Err(Fail::bad("thread: a string of 1 to 200 characters")),
+        };
+        let parent = match &req["parent"] {
+            Value::Null => None,
+            Value::String(p) => Some(self.run_for(who, p).await.map_err(|_| Fail::bad(format!("parent: no run {p}")))?.id),
+            _ => return Err(Fail::bad("parent: a run id")),
+        };
+        Ok((thread, parent))
     }
 
     /// Whom a run's merge is judged as: `{"user_token": "<a person's access token>"}` (their role and claims, so

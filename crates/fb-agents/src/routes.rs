@@ -18,8 +18,14 @@ pub fn router(a: Agents) -> Router {
         .route(&format!("{p}/runs/{{id}}"), get(get_run))
         .route(&format!("{p}/runs/{{id}}/sql"), post(run_sql))
         .route(&format!("{p}/runs/{{id}}/changes"), get(changes))
-        .route(&format!("{p}/runs/{{id}}/ledger"), get(ledger))
+        .route(&format!("{p}/runs/{{id}}/ledger"), get(ledger).post(add_ledger))
         .route(&format!("{p}/runs/{{id}}/snapshot"), get(snapshot))
+        .route(&format!("{p}/runs/{{id}}/checkpoints"), get(run_checkpoints).post(checkpoint_run))
+        .route(&format!("{p}/runs/{{id}}/restore"), post(restore_run))
+        .route(&format!("{p}/threads/{{thread}}"), delete(delete_thread))
+        .route(&format!("{p}/threads/{{thread}}/checkpoints"), get(list_checkpoints))
+        .route(&format!("{p}/threads/{{thread}}/checkpoints/{{cid}}"), get(get_checkpoint).put(put_checkpoint))
+        .route(&format!("{p}/threads/{{thread}}/checkpoints/{{cid}}/writes"), put(put_writes))
         .route(&format!("{p}/compare"), get(compare))
         .route(&format!("{p}/runs/{{id}}/propose"), post(propose))
         .route(&format!("{p}/runs/{{id}}/approve"), post(approve))
@@ -238,6 +244,133 @@ async fn ledger(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, Q
     // a full page: there may be more after its last entry
     let next = if entries.len() as i64 >= limit.clamp(1, 5000) { entries.last().map(|e| e.id.clone()) } else { None };
     ok(json!({ "run": id, "entries": entries, "next": next }))
+}
+
+/// The kinds of entry a client may add to a run's ledger.
+const CLIENT_KINDS: [&str; 4] = ["step", "tool", "handoff", "note"];
+/// The most entries one `POST /runs/:id/ledger` adds.
+const CLIENT_BATCH: usize = 100;
+
+/// One client entry, checked: (kind, ok, duration, summary, detail).
+fn client_entry(v: &Value) -> Res<(String, bool, Option<std::time::Duration>, String, Value)> {
+    let kind = v["kind"].as_str().filter(|k| CLIENT_KINDS.contains(k)).ok_or_else(|| Fail::bad(format!("kind: one of {}", CLIENT_KINDS.join(", "))))?;
+    let summary = v["summary"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| Fail::bad("summary: what happened, in a line"))?;
+    let summary: String = summary.chars().take(500).collect();
+    let ok = match &v["ok"] {
+        Value::Null => true,
+        Value::Bool(b) => *b,
+        _ => return Err(Fail::bad("ok: true or false")),
+    };
+    let took = match &v["duration_ms"] {
+        Value::Null => None,
+        d => Some(std::time::Duration::from_millis(d.as_u64().ok_or_else(|| Fail::bad("duration_ms: milliseconds, 0 or more"))?)),
+    };
+    let mut detail = match &v["detail"] {
+        Value::Null => json!({}),
+        d @ Value::Object(_) => d.clone(),
+        _ => return Err(Fail::bad("detail: an object")),
+    };
+    if detail.to_string().len() > 16 * 1024 {
+        return Err(Fail::bad("detail: at most 16 KB of JSON"));
+    }
+    detail["source"] = json!("client");
+    if let Some(n) = v["name"].as_str() {
+        detail["name"] = json!(n.chars().take(200).collect::<String>());
+    }
+    Ok((kind.to_string(), ok, took, summary, detail))
+}
+
+/// `POST /runs/:id/ledger {kind, summary, ok?, duration_ms?, name?, detail?}` (or `{entries: [...]}`, up to 100):
+/// steps a framework took outside Forkbase (a tool in its own code, a handoff, a note), added to the run's ledger as
+/// `source: client`. The run's token, its agent's, or the service key.
+async fn add_ledger(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    let run = a.run_for(&who, &id).await?;
+    let v = body(&b)?;
+    let list: Vec<Value> = match &v["entries"] {
+        Value::Array(l) => l.clone(),
+        Value::Null => vec![v.clone()],
+        _ => return Err(Fail::bad("entries: a list of entries")),
+    };
+    if list.is_empty() || list.len() > CLIENT_BATCH {
+        return Err(Fail::bad(format!("entries: 1 to {CLIENT_BATCH}")));
+    }
+    let checked = list.iter().map(client_entry).collect::<Res<Vec<_>>>()?;
+    let actor = match &who {
+        Who::Service => "service".to_string(),
+        Who::Agent(row) => format!("agent:{}", row.name),
+        Who::Run(_) => match a.run_info(&run.id).await?.agent {
+            Some(n) => format!("agent:{n}"),
+            None => "run".to_string(),
+        },
+    };
+    let n = checked.len();
+    for (kind, ok_, took, summary, detail) in checked {
+        a.observe().record(&run.id, &kind, ok_, took, Some(&actor), summary, detail);
+    }
+    Ok((StatusCode::CREATED, Json(json!({ "run": run.id, "recorded": n }))).into_response())
+}
+
+async fn checkpoint_run(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    let v = a.checkpoint_run(&who, &id, &body(&b)?).await?;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+async fn run_checkpoints(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.run_checkpoints(&who, &id).await?)
+}
+
+async fn restore_run(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>, b: axum::body::Bytes) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.restore_run(&who, &id, &body(&b)?).await?)
+}
+
+async fn put_checkpoint(
+    State(a): State<Agents>,
+    h: HeaderMap,
+    Path((thread, cid)): Path<(String, String)>,
+    b: axum::body::Bytes,
+) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.put_checkpoint(&who, &thread, &cid, &body(&b)?).await?)
+}
+
+async fn put_writes(
+    State(a): State<Agents>,
+    h: HeaderMap,
+    Path((thread, cid)): Path<(String, String)>,
+    b: axum::body::Bytes,
+) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.put_writes(&who, &thread, &cid, &body(&b)?).await?)
+}
+
+async fn get_checkpoint(
+    State(a): State<Agents>,
+    h: HeaderMap,
+    Path((thread, cid)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.get_checkpoint(&who, &thread, &cid, q.get("ns").map_or("", String::as_str)).await?)
+}
+
+async fn list_checkpoints(
+    State(a): State<Agents>,
+    h: HeaderMap,
+    Path(thread): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Out {
+    let who = a.who(&h).await?;
+    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(100);
+    ok(a.list_checkpoints(&who, &thread, q.get("ns").map(String::as_str), q.get("before").map(String::as_str), limit).await?)
+}
+
+async fn delete_thread(State(a): State<Agents>, h: HeaderMap, Path(thread): Path<String>) -> Out {
+    let who = a.who(&h).await?;
+    ok(a.delete_thread(&who, &thread).await?)
 }
 
 async fn propose(State(a): State<Agents>, h: HeaderMap, Path(id): Path<String>) -> Out {
