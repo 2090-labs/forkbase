@@ -29,6 +29,9 @@ print(scope.outcome["status"])  # merged | held | conflict
 - The OpenAI Agents SDK (`pip install "forkbase[openai-agents]"`): `forkbase.integrations.openai_agents` has
   `run_in_forkbase(agent, input, fb, intent=...)` (`Runner.run` in a run: the run's tools on every agent, the model
   through the gateway, tracing to OpenAI off, proposed at the end). See `docs/frameworks/openai-agents.md`.
+- The Claude Agent SDK (`pip install "forkbase[claude-agent-sdk]"`): `forkbase.integrations.claude_agent_sdk` has
+  `run_in_forkbase(prompt, fb, model=..., intent=...)` (one `query()` in a run, the run's MCP tools only, the model
+  through the gateway) and `forkbase_options(session, model=...)`. See `docs/frameworks/claude-agent-sdk.md`.
 - Inside a job: `step(name, fn)`, `sleep(name, seconds)`, `sql(query, params)`, `context()`. The job runtime ships
   this module, so functions import it without installing it.
 

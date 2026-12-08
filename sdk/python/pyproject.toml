@@ -11,6 +11,7 @@ dependencies = []
 supabase = ["supabase>=2"]
 langgraph = ["langgraph>=1.2,<2", "langgraph-checkpoint>=4.3,<5"]
 openai-agents = ["openai-agents>=0.26,<0.27"]
+claude-agent-sdk = ["claude-agent-sdk>=0.2.190,<0.3"]
 
 [build-system]
 requires = ["setuptools>=61"]
