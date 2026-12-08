@@ -528,6 +528,11 @@ async fn reveal(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) ->
 
 /// The keys, how many secrets each seals, and the rotation's progress.
 pub async fn status(app: &App) -> Res<Value> {
+    // the worker's state is read before the keys as well as after: a worker that ends between the keys' query and a
+    // read after it alone would give keys from before its last step (a key still retiring, with no secret) beside a
+    // worker already finished, so "stopped" where the rotation is done. A worker marks itself finished only after its
+    // writes are committed, so one not running before the query has nothing the query misses.
+    let before = work(&app.instance);
     let c = app.db.conn().await?;
     let rows = c
         .query(
@@ -551,8 +556,9 @@ pub async fn status(app: &App) -> Res<Value> {
     let remaining: i64 = keys.iter().filter(|k| k["status"] == "retiring").map(|k| k["secrets"].as_i64().unwrap_or(0)).sum();
     let retiring = keys.iter().any(|k| k["status"] == "retiring");
     let w = work(&app.instance);
-    // running here; or begun and not finished (a worker that stopped, or one on another server); or nothing to do
-    let state = if w.running {
+    // running here (when the keys were read, or since); or begun and not finished (a worker that stopped, or one on
+    // another server); or nothing to do
+    let state = if before.running || w.running {
         "running"
     } else if retiring {
         "stopped"
