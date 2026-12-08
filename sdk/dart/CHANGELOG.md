@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 - `fb.memory` and `run.memory`: add, search, profile, list, read, correct, forget, restore, history, extract and erase
   a person's memories; a run's writes are staged until it merges.

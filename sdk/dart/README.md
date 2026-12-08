@@ -12,7 +12,7 @@ Tables, auth, storage and realtime speak Supabase's APIs: use [supabase_flutter]
 dart pub add forkbase      # or: flutter pub add forkbase
 ```
 
-Or in `pubspec.yaml`: `forkbase: ^0.8.1`. Dart 3, every platform `package:http` runs on.
+Or in `pubspec.yaml`: `forkbase: ^0.10.0`. Dart 3, every platform `package:http` runs on.
 
 ## With supabase_flutter: chat as the signed-in person
 

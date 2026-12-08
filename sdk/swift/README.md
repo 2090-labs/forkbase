@@ -10,7 +10,7 @@ for them, pointed at your Forkbase URL. This package doesn't repeat them.
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/2090-labs/forkbase", from: "0.8.1"),
+.package(url: "https://github.com/2090-labs/forkbase", from: "0.10.0"),
 // your target
 .product(name: "Forkbase", package: "forkbase"),
 ```
