@@ -9,10 +9,11 @@
 set -eu
 cd "$(dirname "$0")"
 PAGES="getting-started concepts agent-setup auth rest graphql migrations vault advisors realtime storage vectors memory agents guardrails chat jobs evals gateway mcp observability sdks dashboard
-configuration cli requirements install docker http-reference self-hosting branches troubleshooting skills"
+configuration cli requirements install docker http-reference self-hosting branches troubleshooting skills frameworks/langgraph"
 REFS=../skills/forkbase/references
 mkdir -p "$REFS"
 for f in $PAGES; do
+  mkdir -p "$(dirname "$REFS/$f.md")"
   # links between pages stay as they are (same folder); links out of docs/ point at the repository
   sed -e 's#](\.\./LICENSE)#](https://github.com/2090-labs/forkbase/blob/main/LICENSE)#g' \
       -e 's#](\.\./skills/\([a-z-]*\)/SKILL\.md)#](../../\1/SKILL.md)#g' \
