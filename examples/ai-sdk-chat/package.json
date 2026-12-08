@@ -1,0 +1,12 @@
+{
+  "name": "forkbase-ai-sdk-chat",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": {
+    "@chronosdb/forkbase": "^0.11.0",
+    "@ai-sdk/anthropic": "4.0.115",
+    "@ai-sdk/openai": "4.0.130",
+    "ai": "7.1.1"
+  }
+}

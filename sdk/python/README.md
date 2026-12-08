@@ -26,6 +26,9 @@ print(scope.outcome["status"])  # merged | held | conflict
 - LangGraph (`pip install "forkbase[langgraph]"`): `forkbase.integrations.langgraph` has `ForkbaseSaver` (the
   checkpointer), `ForkbaseStore` (the store, on Forkbase memory) and `with_forkbase_run(graph, fb, intent=...)` (one
   run per thread; time travel rewinds the run's data). See `docs/frameworks/langgraph.md`.
+- The OpenAI Agents SDK (`pip install "forkbase[openai-agents]"`): `forkbase.integrations.openai_agents` has
+  `run_in_forkbase(agent, input, fb, intent=...)` (`Runner.run` in a run: the run's tools on every agent, the model
+  through the gateway, tracing to OpenAI off, proposed at the end). See `docs/frameworks/openai-agents.md`.
 - Inside a job: `step(name, fn)`, `sleep(name, seconds)`, `sql(query, params)`, `context()`. The job runtime ships
   this module, so functions import it without installing it.
 

@@ -4,6 +4,7 @@
 mod common;
 
 mod actas;
+mod adapters;
 mod agents;
 mod auth;
 mod auth_mfa;

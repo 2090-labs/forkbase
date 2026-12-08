@@ -1,0 +1,4 @@
+# The chat agent: only the orders table, one row a run, never a delete. Memories about a person merge with the run.
+tables = ["orders"]
+max_rows = 1
+max_deletes = 0

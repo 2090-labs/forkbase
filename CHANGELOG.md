@@ -28,6 +28,14 @@
   when the graph ends, kept open across an `interrupt()` and discarded on an exception; invoking from an earlier
   checkpoint restores the run's data there before the replay; `ForkbaseStore` is LangGraph's store on Forkbase
   memory, its writes staged with the run. Example: `examples/langgraph-support`; docs: `docs/frameworks/langgraph.md`.
+- OpenAI Agents SDK (Python): `forkbase.integrations.openai_agents` (`pip install "forkbase[openai-agents]"`).
+  `run_in_forkbase(agent, input, fb, ...)` runs `Runner.run` in a Forkbase run: every agent (handoffs included) gets
+  the run's tools, models are called through the gateway with the run's token (Chat Completions, or Responses),
+  function tools and handoffs are ledger entries, tracing to OpenAI is off, and the run is proposed at the end
+  (discarded on an exception, kept open across tool approvals). Example: `examples/openai-agents-refunds`.
+- Vercel AI SDK: `@chronosdb/forkbase/ai-sdk` with `forkbaseModel`, `forkbaseTools`, `withForkbaseRun` and
+  `forkbaseChatResponse`, a chat route's UI message stream whose `data-forkbase` parts carry the run's outcome.
+  Example: `examples/ai-sdk-chat`. Docs: `docs/frameworks/openai-agents.md`, `docs/frameworks/ai-sdk.md`.
 
 ## 0.10.0 (2026-12-08)
 

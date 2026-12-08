@@ -10,6 +10,7 @@ dependencies = []
 [project.optional-dependencies]
 supabase = ["supabase>=2"]
 langgraph = ["langgraph>=1.2,<2", "langgraph-checkpoint>=4.3,<5"]
+openai-agents = ["openai-agents>=0.26,<0.27"]
 
 [build-system]
 requires = ["setuptools>=61"]

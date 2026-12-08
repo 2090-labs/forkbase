@@ -9,7 +9,7 @@
 set -eu
 cd "$(dirname "$0")"
 PAGES="getting-started concepts agent-setup auth rest graphql migrations vault advisors realtime storage vectors memory agents guardrails chat jobs evals gateway mcp observability sdks dashboard
-configuration cli requirements install docker http-reference self-hosting branches troubleshooting skills frameworks/langgraph"
+configuration cli requirements install docker http-reference self-hosting branches troubleshooting skills frameworks/langgraph frameworks/openai-agents frameworks/ai-sdk"
 REFS=../skills/forkbase/references
 mkdir -p "$REFS"
 for f in $PAGES; do
