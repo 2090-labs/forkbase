@@ -18,6 +18,7 @@
 //! table made later is taken by attaching again, once no run is open (`workspace`).
 
 pub mod actions;
+mod checkpoints;
 pub mod companion;
 mod declared;
 pub mod guardrails;
