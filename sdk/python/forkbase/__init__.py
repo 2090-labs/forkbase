@@ -9,7 +9,7 @@
 """
 import json, os, time, urllib.error, urllib.parse, urllib.request
 
-__all__ = ["create_client", "Client", "Run", "ForkbaseError", "Memory", "Suspend", "step", "sleep", "sql", "context", "respond"]
+__all__ = ["create_client", "Client", "Run", "Session", "SessionTools", "ForkbaseError", "Memory", "Suspend", "step", "sleep", "sql", "context", "respond"]
 __version__ = "0.10.0"
 
 _env = os.environ
@@ -204,6 +204,244 @@ class Run:
         return self
 
 
+# ---- the agent toolkit -------------------------------------------------------------------------------------------
+
+_GROUPS = {
+    "sql": ["describe_schema", "sql_query", "sql_execute", "run_changes", "get_run"],
+    "memory": ["memory_search", "memory_profile", "memory_add", "memory_update", "memory_forget"],
+    "actions": ["email_send", "slack_post", "http_request"],
+}
+_DEFAULT_GROUPS = ("sql", "memory", "actions", "mcp")
+
+
+def _group_of(name):
+    for g, names in _GROUPS.items():
+        if name in names:
+            return g
+    return "accounts" if name.startswith("account_") else "mcp"
+
+
+def _sub_of(token):
+    # a JWT's ``sub``, unchecked: only the default memory scope of a session that acts as a person
+    import base64  # noqa: PLC0415
+
+    try:
+        part = str(token).split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["sub"]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _result_of(r):
+    if isinstance(r.get("structuredContent"), dict):
+        return r["structuredContent"]
+    text = "\n".join(p.get("text", "") for p in r.get("content") or [] if p.get("type") == "text")
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+class SessionTools:
+    """The tools of a session: definitions in each model API's format, and calls that run in the session's run."""
+
+    def __init__(self, session, tools):
+        self._s = session
+        #: The tools as MCP lists them: ``{"name", "description", "inputSchema", "annotations"}``.
+        self.list = tools
+
+    def openai(self):
+        """Tool definitions for OpenAI Chat Completions."""
+        return [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]}} for t in self.list]
+
+    def responses(self):
+        """Tool definitions for the OpenAI Responses API."""
+        return [{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["inputSchema"]} for t in self.list]
+
+    def anthropic(self):
+        """Tool definitions for Anthropic Messages."""
+        return [{"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]} for t in self.list]
+
+    def has(self, name):
+        return any(t["name"] == name for t in self.list)
+
+    def call(self, name, args=None):
+        """Runs one tool in the session's run (recorded in its ledger) and returns its result. A tool that fails raises
+        ``ForkbaseError`` with ``code == "tool_error"``: give its message to the model."""
+        if not self.has(name):
+            raise ForkbaseError(400, "unknown_tool", f"the session has no tool {name}")
+        r = self._s._rpc("tools/call", {"name": name, "arguments": self._s._fill(name, args or {})})
+        if r.get("isError"):
+            raise ForkbaseError(200, "tool_error", str(_result_of(r)), r)
+        return _result_of(r)
+
+    async def acall(self, name, args=None):
+        """``call`` for asyncio code (runs in a worker thread)."""
+        import asyncio  # noqa: PLC0415
+
+        return await asyncio.to_thread(self.call, name, args)
+
+    def _answer(self, name, args):
+        try:
+            v = self.call(name, args)
+            return (v if isinstance(v, str) else json.dumps(v)), False
+        except ForkbaseError as e:
+            return str(e), True
+
+    @staticmethod
+    def _args(raw):
+        if isinstance(raw, dict):
+            return raw
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            return {}
+
+    @staticmethod
+    def _get(o, k, default=None):
+        return o.get(k, default) if isinstance(o, dict) else getattr(o, k, default)
+
+    def run_openai(self, message):
+        """Answers an OpenAI Chat Completions message's ``tool_calls`` (a dict or the SDK's object): the
+        ``role: "tool"`` messages to send back."""
+        g = self._get
+        out = []
+        for c in g(message, "tool_calls") or []:
+            fn = g(c, "function")
+            content, _ = self._answer(g(fn, "name"), self._args(g(fn, "arguments")))
+            out.append({"role": "tool", "tool_call_id": g(c, "id"), "content": content})
+        return out
+
+    def run_responses(self, output):
+        """Answers the ``function_call`` items of a Responses ``output``: the ``function_call_output`` items."""
+        g = self._get
+        out = []
+        for item in output or []:
+            if g(item, "type") != "function_call":
+                continue
+            content, _ = self._answer(g(item, "name"), self._args(g(item, "arguments")))
+            out.append({"type": "function_call_output", "call_id": g(item, "call_id"), "output": content})
+        return out
+
+    def run_anthropic(self, message):
+        """Answers an Anthropic message's ``tool_use`` blocks: the ``user`` message of ``tool_result`` blocks."""
+        g = self._get
+        content = []
+        for b in g(message, "content") or []:
+            if g(b, "type") != "tool_use":
+                continue
+            text, err = self._answer(g(b, "name"), g(b, "input") or {})
+            block = {"type": "tool_result", "tool_use_id": g(b, "id"), "content": text}
+            if err:
+                block["is_error"] = True
+            content.append(block)
+        return {"role": "user", "content": content}
+
+
+class Session:
+    """An agent's turn in a run, ready for any framework: the run, its tools in each model API's format, the model
+    gateway and the run's MCP endpoint. ``finish()`` proposes it. ``with`` (or ``async with``) a session proposes it
+    when the block ends and discards it on an exception. Made by ``client.agents.session(...)``."""
+
+    def __init__(self, client, run, thread=None, user_id=None, groups=_DEFAULT_GROUPS):
+        self._c = client
+        #: The run: ``id``, ``token``, ``database_url``.
+        self.run = run
+        self.thread = thread
+        self.user_id = user_id
+        self._groups = tuple(groups)
+        self._id = 0
+        #: The model gateway with the run's token: pass to the provider's SDK.
+        self.llm = {
+            "anthropic": {"base_url": f"{client.url}/llm", "api_key": run.token},
+            "openai": {"base_url": f"{client.url}/llm/v1", "api_key": run.token},
+        }
+        #: The run's own MCP endpoint (its tools, no OAuth).
+        self.mcp = {"url": f"{client.url}/mcp", "headers": {"authorization": f"Bearer {run.token}"}}
+        self.tools = SessionTools(self, [])
+        #: The outcome of ``finish()``, once called.
+        self.finished = None
+
+    def _rpc(self, method, params):
+        self._id += 1
+        status, v = self._c._raw("POST", "/mcp", {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}, self.run.token)
+        if status >= 400:
+            raise _fail("POST", f"/mcp {method}", status, v)
+        if isinstance(v, dict) and v.get("error"):
+            raise ForkbaseError(status, "mcp_error", f"{method}: {v['error'].get('message')}", v)
+        return v["result"]
+
+    def _load(self):
+        tools = [t for t in self._rpc("tools/list", {}).get("tools") or [] if _group_of(t["name"]) in self._groups]
+        if self.user_id or self.thread:
+            # with a default scope, a memory tool's scope is the model's to leave out
+            for t in tools:
+                schema = t.get("inputSchema") or {}
+                if t["name"].startswith("memory_") and isinstance(schema.get("required"), list):
+                    t["inputSchema"] = {**schema, "required": [r for r in schema["required"] if r != "scope"]}
+        self.tools = SessionTools(self, tools)
+        return self
+
+    def _fill(self, name, args):
+        # a memory tool without a scope gets the session's person and thread
+        if not name.startswith("memory_") or args.get("scope"):
+            return args
+        t = next((t for t in self.tools.list if t["name"] == name), {})
+        if "scope" not in (t.get("inputSchema") or {}).get("properties", {}):
+            return args
+        scope = _compact({"user_id": self.user_id, "thread": self.thread})
+        return {**args, "scope": scope} if scope else args
+
+    def log(self, entries):
+        """Adds the framework's own steps to the run's ledger: one entry or a list of
+        ``{"kind": "step" | "tool" | "handoff" | "note", "summary", "name"?, "ok"?, "duration_ms"?, "detail"?}``."""
+        entries = entries if isinstance(entries, list) else [entries]
+        body = {"entries": [_compact({"kind": "step", **e}) for e in entries]}
+        return self._c._do("POST", f"/agents/v1/runs/{_q(self.run.id)}/ledger", body, self.run.token)
+
+    def checkpoint(self, name):
+        """Names the run's world as it is now: ``{"name", "at"}``."""
+        return self._c._do("POST", f"/agents/v1/runs/{_q(self.run.id)}/checkpoints", {"name": name}, self.run.token)
+
+    def restore(self, checkpoint):
+        """Puts the run's world back as it was at a checkpoint."""
+        return self._c._do("POST", f"/agents/v1/runs/{_q(self.run.id)}/restore", {"checkpoint": checkpoint}, self.run.token)
+
+    def finish(self, error=None):
+        """Proposes the run (``merged``, ``held`` with ``reasons``, or ``conflict``), or with ``error`` discards it
+        (``{"status": "discarded"}``). A second call answers the first's outcome."""
+        if self.finished is not None:
+            return self.finished
+        if error is not None:
+            try:
+                self.run.discard()
+            except Exception:  # noqa: BLE001
+                pass
+            self.finished = {"status": "discarded", "error": str(error)}
+        else:
+            self.finished = self.run.propose()
+        return self.finished
+
+    def discard(self):
+        return self.finish(error="discarded")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, err, tb):
+        self.finish(error=err if kind is not None else None)
+        return False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, kind, err, tb):
+        import asyncio  # noqa: PLC0415
+
+        await asyncio.to_thread(self.finish, err if kind is not None else None)
+        return False
+
+
 class _RunScope:
     def __init__(self, agents, intent, kw):
         self._agents, self._intent, self._kw = agents, intent, kw
@@ -255,6 +493,27 @@ class Agents:
         """``with client.agents.with_run("...") as run:`` proposes on success, discards on an error.
         The scope's ``outcome`` holds what ``propose()`` answered."""
         return _RunScope(self, intent, kw)
+
+    def session(self, intent=None, agent=None, user=None, thread=None, parent=None, tools=None, ttl_seconds=None, meta=None, policy=None):
+        """Starts a session: a run with the toolkit around it (see ``Session``). ``user={"token": ...}`` acts as a
+        signed-in person (their row-level security judges the merge) and scopes memory to them (``{"id": ...}`` scopes
+        memory only); ``thread`` and ``parent`` group a conversation's runs; ``tools`` picks groups: ``sql``,
+        ``memory``, ``actions``, ``mcp`` (default all)."""
+        body = _compact({"intent": intent, "agent": agent, "thread": thread, "parent": parent, "meta": meta, "policy": policy, "ttl_seconds": ttl_seconds})
+        user = user or {}
+        if user.get("token"):
+            body["act_as"] = {"user_token": user["token"]}
+        run = Run(self._c, self._c._do("POST", "/agents/v1/runs", body))
+        user_id = user.get("id") or (_sub_of(user["token"]) if user.get("token") else None)
+        s = Session(self._c, run, thread=thread, user_id=user_id, groups=tools or _DEFAULT_GROUPS)
+        try:
+            return s._load()
+        except Exception:
+            try:
+                run.discard()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
 
     def get(self, run_id):
         return Run(self._c, self._c._do("GET", f"/agents/v1/runs/{_q(run_id)}"))

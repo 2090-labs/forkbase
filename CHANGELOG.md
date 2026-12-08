@@ -17,6 +17,12 @@
   world as it is, `POST /agents/v1/runs/{id}/restore {checkpoint}` puts it back there (open runs).
 - A framework checkpointer store: `/agents/v1/threads/{thread}/checkpoints` (put, get, `latest`, list, writes,
   delete the thread), kept on main per agent. Migration `0038` adds the columns and tables.
+- The agent toolkit: `fb.agents.session()` in the TypeScript and Python SDKs starts a run with the toolkit around it.
+  The run's tools as OpenAI Chat Completions, Responses and Anthropic definitions; `tools.call` and
+  `runOpenAI`/`runResponses`/`runAnthropic` answer a model's tool calls inside the run (each a ledger entry); `llm`
+  gives the model gateway's base URL and key for the provider's SDK; `mcp` the run's MCP endpoint; `log`,
+  `checkpoint`, `restore`, `finish` (propose, or discard on an error). Memory tools default their scope to the
+  session's person and thread. Python sessions are context managers (`with` and `async with`).
 
 ## 0.10.0 (2026-12-08)
 

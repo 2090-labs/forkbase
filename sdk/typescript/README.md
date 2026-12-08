@@ -14,6 +14,11 @@ const { outcome } = await fb.agents.withRun("close stale carts", async (run) => 
 if (outcome.status === "held") console.log("a person reviews it:", outcome.reasons);
 ```
 
+- `fb.agents.session({ intent, user?, thread?, tools? })`: the agent toolkit. The run's tools as OpenAI, Responses
+  and Anthropic definitions (`s.tools.openai()`, `.responses()`, `.anthropic()`), `s.tools.call(name, args)` and
+  `runOpenAI` / `runResponses` / `runAnthropic` to answer a model's tool calls in the run, `s.llm` for the provider's
+  SDK (calls metered on the run), `s.mcp` (the run's MCP endpoint), `s.log`, `s.checkpoint`, `s.restore`,
+  `s.finish()` (propose; `{ error }` discards).
 - `fb.agents`: `run(intent)`, `withRun(intent, fn)` (proposes on success, discards on a throw), `get`, `listRuns`;
   with the service key also `create`, `approve`, `reject`, `undo`.
 - `run`: `sql(query, params)`, `changes()`, `propose()` (`merged`, `held` or `conflict`; never throws for those),

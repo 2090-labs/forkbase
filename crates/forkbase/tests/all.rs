@@ -43,6 +43,7 @@ mod storage;
 mod storage_more;
 mod studio;
 mod studio_more;
+mod toolkit;
 mod tools;
 mod trials;
 mod vault_advisors;

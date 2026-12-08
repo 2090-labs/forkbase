@@ -160,11 +160,90 @@ export class Run {
   refresh(): Promise<this>;
 }
 
+export type ToolGroup = "sql" | "memory" | "actions" | "mcp";
+
+export interface SessionOptions {
+  intent?: string;
+  /** With the service key: whose run it is. */
+  agent?: string;
+  /** A signed-in person: `token` acts as them (their row-level security judges the merge) and scopes memory to them; `id` scopes memory only. */
+  user?: { token?: string; id?: string };
+  /** The conversation the run belongs to; also the memory tools' default thread scope. */
+  thread?: string;
+  /** A run this one was started from. */
+  parent?: string;
+  /** The tool groups to offer (default all). */
+  tools?: ToolGroup[];
+  ttlSeconds?: number;
+  meta?: Record<string, unknown>;
+  /** With the service key: a policy for this run. */
+  policy?: string;
+}
+
+export interface McpTool {
+  name: string;
+  title?: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+}
+
+export interface LedgerEntry {
+  kind?: "step" | "tool" | "handoff" | "note";
+  summary: string;
+  name?: string;
+  ok?: boolean;
+  durationMs?: number;
+  detail?: Record<string, unknown>;
+}
+
+export class SessionTools {
+  /** The tools as MCP lists them. */
+  list: McpTool[];
+  /** OpenAI Chat Completions tool definitions. */
+  openai(): { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }[];
+  /** OpenAI Responses tool definitions. */
+  responses(): { type: "function"; name: string; description: string; parameters: Record<string, unknown> }[];
+  /** Anthropic Messages tool definitions. */
+  anthropic(): { name: string; description: string; input_schema: Record<string, unknown> }[];
+  has(name: string): boolean;
+  /** Runs one tool in the run (recorded in its ledger). A failing tool throws a `ForkbaseError` with `code: "tool_error"`. */
+  call(name: string, args?: Record<string, unknown>): Promise<any>;
+  /** The `role: "tool"` messages answering an OpenAI Chat Completions message's `tool_calls`. */
+  runOpenAI(message: { tool_calls?: { id: string; function: { name: string; arguments: string } }[] }): Promise<{ role: "tool"; tool_call_id: string; content: string }[]>;
+  /** The `function_call_output` items answering a Responses `output`'s `function_call` items. */
+  runResponses(output: any[]): Promise<{ type: "function_call_output"; call_id: string; output: string }[]>;
+  /** The `user` message of `tool_result` blocks answering an Anthropic message's `tool_use` blocks. */
+  runAnthropic(message: { content?: any[] }): Promise<{ role: "user"; content: any[] }>;
+}
+
+/** An agent's turn in a run, ready for any framework. */
+export class Session {
+  run: Run;
+  thread?: string;
+  userId?: string;
+  tools: SessionTools;
+  /** The model gateway with the run's token, for the provider's SDK. */
+  llm: { anthropic: { baseURL: string; apiKey: string }; openai: { baseURL: string; apiKey: string } };
+  /** The run's own MCP endpoint. */
+  mcp: { url: string; headers: Record<string, string> };
+  /** The outcome of `finish()`, once called. */
+  finished: (ProposeOutcome | { status: "discarded"; error: string }) | null;
+  log(entries: LedgerEntry | LedgerEntry[]): Promise<{ run: string; recorded: number }>;
+  checkpoint(name: string): Promise<{ run: string; name: string; at: number }>;
+  restore(checkpoint: string): Promise<{ run: string; checkpoint: string; restored: unknown }>;
+  /** Proposes the run, or with `{ error }` discards it. */
+  finish(opts?: { error?: unknown }): Promise<ProposeOutcome | { status: "discarded"; error: string }>;
+  discard(): Promise<{ status: "discarded"; error: string }>;
+}
+
 export interface Agents {
   create(name: string, opts?: { policy?: string }): Promise<any>;
   list(): Promise<any>;
   run(intent: string, opts?: RunOptions): Promise<Run>;
   withRun<T>(intent: string, fn: (run: Run) => Promise<T> | T, opts?: RunOptions): Promise<{ run: Run; result: T; outcome: ProposeOutcome }>;
+  /** A run with the toolkit around it: tools in each model API's format, the model gateway, the run's MCP endpoint. */
+  session(opts?: SessionOptions): Promise<Session>;
   get(id: string): Promise<Run>;
   listRuns(opts?: { status?: string; limit?: number }): Promise<any>;
   approve(id: string): Promise<any>;

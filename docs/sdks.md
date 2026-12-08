@@ -66,6 +66,7 @@ status now (`merged`, `held`, ...) with `code: "not_open"`; any other refusal th
 | Method | Key | |
 |---|---|---|
 | `run(intent, opts?)` | agent, service | a `Run` |
+| `session(opts?)` | agent, service | a `Session`: a run with the toolkit around it (below) |
 | `withRun(intent, fn, opts?)` | agent, service | `{ run, result, outcome }` |
 | `get(id)` | any | a `Run` |
 | `listRuns({ status?, limit? })` | agent, service | |
@@ -76,6 +77,45 @@ status now (`merged`, `held`, ...) with `code: "not_open"`; any other refusal th
 `opts`: `agent` (service key: whose run), `ttlSeconds`, `meta`, `policy`, `actAs` (a signed-in person's access
 token: the run's changes merge only if that person could make them under RLS; reads in its world aren't filtered,
 see [Acting as a person](agents.md#acting-as-a-person)).
+
+### `fb.agents.session()`: the agent toolkit
+
+A session is a run with everything an agent framework needs around it: the run's tools in each model API's format,
+calls that run in the run (each a ledger entry), the [model gateway](gateway.md#models) with the run's token, and the
+run's own [MCP endpoint](mcp.md#as-a-run). The framework adapters are built on it; use it directly with any loop.
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+
+const s = await fb.agents.session({ intent: "answer ticket 812", thread: "t_812", user: { token: personToken } });
+const claude = new Anthropic(s.llm.anthropic);          // { baseURL, apiKey }: calls are metered on the run
+const messages = [{ role: "user", content: "Close ticket 812 and email Dana." }];
+for (;;) {
+  const msg = await claude.messages.create({ model: "anthropic/claude-sonnet-5-5", max_tokens: 1024, tools: s.tools.anthropic(), messages });
+  messages.push({ role: "assistant", content: msg.content });
+  if (msg.stop_reason !== "tool_use") break;
+  messages.push(await s.tools.runAnthropic(msg));      // runs each tool_use in the run, answers tool_result blocks
+}
+const outcome = await s.finish();                       // merged | held (reasons) | conflict
+```
+
+| | |
+|---|---|
+| `session({ intent?, agent?, user?, thread?, parent?, tools?, ttlSeconds?, meta?, policy? })` | starts the run and loads its tools. `user: { token }` acts as a signed-in person (their RLS judges the merge) and scopes memory to them; `{ id }` scopes memory only. `tools`: groups `sql`, `memory`, `actions`, `mcp` (default all) |
+| `s.run` | the `Run` (`id`, `token`, `databaseUrl`) |
+| `s.tools.openai()`, `.responses()`, `.anthropic()` | tool definitions for Chat Completions, Responses, Messages |
+| `s.tools.call(name, args)` | runs one tool in the run; a failing tool throws `ForkbaseError` with `code: "tool_error"` |
+| `s.tools.runOpenAI(message)`, `.runResponses(output)`, `.runAnthropic(message)` | answers a model's tool calls in that API's shape (errors become error results for the model) |
+| `s.llm.anthropic`, `s.llm.openai` | `{ baseURL, apiKey }` for the provider's SDK |
+| `s.mcp` | `{ url, headers }` of the run's MCP endpoint |
+| `s.log(entries)` | the framework's own steps on the run's ledger (`step`, `tool`, `handoff`, `note`) |
+| `s.checkpoint(name)`, `s.restore(name)` | name the run's data as it is, put it back later |
+| `s.finish({ error? })` | propose; with `error`, discard (`{ status: "discarded" }`) |
+
+The tools are the run's MCP tools: `describe_schema`, `sql_query`, `sql_execute`, `run_changes`, `get_run`
+(`sql`), `memory_*` (`memory`, an agent's run), `email_send`, `slack_post`, `http_request` (`actions`, sent after the
+merge), and the agent's tool-gateway tools (`mcp`). With a `user` or `thread`, the memory tools default their scope to
+the session's person and thread.
 
 ### `Run`
 
@@ -172,7 +212,29 @@ with scope as run:
 print(scope.outcome)   # {"status": "merged" | "held" | "conflict", ...}; an exception in the block discards the run
 ```
 
+A session (the agent toolkit) proposes when its `with` (or `async with`) block ends and discards on an exception:
+
+```python
+from openai import OpenAI
+
+with fb.agents.session(intent="answer ticket 812", thread="t_812") as s:
+    llm = OpenAI(**s.llm["openai"])
+    messages = [{"role": "user", "content": "Close ticket 812."}]
+    while True:
+        msg = llm.chat.completions.create(model="openai/gpt-5.2", messages=messages, tools=s.tools.openai()).choices[0].message
+        messages.append(msg)
+        if not msg.tool_calls:
+            break
+        messages.extend(s.tools.run_openai(msg))
+print(s.finished)
+```
+
+`s.tools.openai()`, `responses()`, `anthropic()`, `call(name, args)` (`acall` in asyncio code), `run_openai`,
+`run_responses`, `run_anthropic`; `s.llm["openai" | "anthropic"]` (`base_url`, `api_key`), `s.mcp`, `s.log`,
+`s.checkpoint`, `s.restore`, `s.finish(error=None)`.
+
 The same methods in snake_case: `fb.agents.run(intent, agent=, ttl_seconds=, meta=, act_as=, policy=)`,
+`session(intent=, agent=, user=, thread=, parent=, tools=, ttl_seconds=, meta=, policy=)`,
 `with_run`, `get`, `list_runs`, `create`, `list`, `approve`, `reject`, `undo(run_id, skip_changed=False)`;
 `fb.jobs.deploy(**fn)`, `functions`, `invoke(name, payload, delay_s=, run_at=, idempotency_key=, wait=)`, `get`,
 `list`, `cancel`, `retry`, `schedule`; `fb.chat.create_thread(agent, title=, token=, user_id=)`, `threads`,
