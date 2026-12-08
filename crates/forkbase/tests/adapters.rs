@@ -1,0 +1,266 @@
+//! The OpenAI Agents SDK adapter (`forkbase.integrations.openai_agents`) and the Vercel AI SDK adapter
+//! (`@chronosdb/forkbase/ai-sdk`) end to end, in both database modes, against a stub model provider whose system
+//! prompt scripts its tool calls: a run's tools, function tools and a handoff, the model gateway, the ledger, memory,
+//! the proposal, a discarded run, and a chat route's UI message stream with its `data-forkbase` parts.
+//!
+//! Needs a Python with `openai-agents` (`FORKBASE_FRAMEWORKS_PYTHON`, else `~/.cache/forkbase-fw/lg/bin/python`) and a
+//! folder with `ai` 7 and `@ai-sdk/openai` installed (`FORKBASE_AISDK_DIR`, else `~/.cache/forkbase-fw/aisdk`).
+
+use crate::common::*;
+use axum::body::Bytes;
+use axum::response::IntoResponse;
+use fb_core::DbMode;
+use reqwest::Method as M;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const OPENAI_AGENTS: &str = include_str!("openai_agents_flow.py");
+const AI_SDK: &str = include_str!("ai_sdk_flow.mjs");
+const OPEN: &str = "max_rows = 100\n";
+
+fn home(rel: &str) -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| Path::new(&h).join(rel))
+}
+
+/// A Python that can import `agents` (the OpenAI Agents SDK).
+fn python() -> Option<String> {
+    let mut tries: Vec<String> = std::env::var("FORKBASE_FRAMEWORKS_PYTHON").into_iter().collect();
+    tries.extend(home(".cache/forkbase-fw/lg/bin/python").map(|p| p.to_string_lossy().into_owned()));
+    tries.push("python3".into());
+    let found = tries.into_iter().find(|p| std::process::Command::new(p).args(["-c", "import agents"]).output().is_ok_and(|o| o.status.success()));
+    if found.is_none() {
+        skip("no Python with openai-agents (set FORKBASE_FRAMEWORKS_PYTHON)");
+    }
+    found
+}
+
+/// A folder whose `node_modules` has `ai` and `@ai-sdk/openai`.
+fn ai_sdk_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("FORKBASE_AISDK_DIR").map(PathBuf::from).or_else(|| home(".cache/forkbase-fw/aisdk"));
+    let found = dir.filter(|d| d.join("node_modules/ai/package.json").exists() && d.join("node_modules/@ai-sdk/openai/package.json").exists());
+    if found.is_none() {
+        skip("no folder with the AI SDK installed (set FORKBASE_AISDK_DIR)");
+    }
+    found
+}
+
+/// The text of a message's content: a string, or parts with `text`.
+fn text_of(c: &Value) -> String {
+    match c {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect(),
+        _ => String::new(),
+    }
+}
+
+/// The scripted model: each `DO <tool> <json>` line of the system prompt is a tool call, in order (the calls already
+/// answered are counted by their id's prefix, a hash of the prompt); then it answers `done: <first line>`.
+fn script(v: &Value) -> (Value, &'static str) {
+    let msgs = v["messages"].as_array().cloned().unwrap_or_default();
+    let system: String = msgs.iter().filter(|m| m["role"] == "system" || m["role"] == "developer").map(|m| text_of(&m["content"])).collect::<Vec<_>>().join("\n");
+    let key = format!("k{:08x}", system.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)));
+    let done = msgs.iter().filter(|m| m["role"] == "tool" && m["tool_call_id"].as_str().is_some_and(|id| id.starts_with(&key))).count();
+    let steps: Vec<(&str, &str)> = system.lines().filter_map(|l| l.strip_prefix("DO ")).filter_map(|l| l.split_once(' ')).collect();
+    match steps.get(done) {
+        Some((name, args)) => (
+            json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": format!("{key}_{done}"), "type": "function", "function": { "name": name, "arguments": args } }] }),
+            "tool_calls",
+        ),
+        None => (json!({ "role": "assistant", "content": format!("done: {}", system.lines().next().unwrap_or("")) }), "stop"),
+    }
+}
+
+async fn provider() -> String {
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|b: Bytes| async move {
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            let (msg, reason) = script(&v);
+            let usage = json!({ "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 });
+            if v["stream"] == true {
+                let mut delta = json!({ "role": "assistant" });
+                if let Some(calls) = msg["tool_calls"].as_array() {
+                    let mut c = calls[0].clone();
+                    c["index"] = json!(0);
+                    delta["tool_calls"] = json!([c]);
+                } else {
+                    delta["content"] = msg["content"].clone();
+                }
+                let chunk = |extra: Value| {
+                    let mut c = json!({ "id": "x", "object": "chat.completion.chunk", "created": 1, "model": v["model"] });
+                    c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                    format!("data: {c}\n\n")
+                };
+                let body = [
+                    chunk(json!({ "choices": [{ "index": 0, "delta": delta, "finish_reason": null }] })),
+                    chunk(json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": reason }] })),
+                    chunk(json!({ "choices": [], "usage": usage })),
+                    "data: [DONE]\n\n".to_string(),
+                ]
+                .concat();
+                return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], body).into_response();
+            }
+            axum::Json(json!({
+                "id": "x", "object": "chat.completion", "created": 1, "model": v["model"],
+                "choices": [{ "index": 0, "message": msg, "finish_reason": reason }], "usage": usage,
+            }))
+            .into_response()
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+struct T {
+    base: String,
+    http: reqwest::Client,
+    service: String,
+}
+
+impl T {
+    async fn svc(&self, m: M, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut r = self.http.request(m, format!("{}{path}", self.base)).header("apikey", &self.service).bearer_auth(&self.service);
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let res = r.send().await.unwrap();
+        let s = res.status().as_u16();
+        let t = res.text().await.unwrap();
+        (s, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+    }
+
+    async fn sql(&self, q: &str) -> Value {
+        let (s, v) = self.svc(M::POST, "/platform/v1/sql", Some(json!({ "query": q }))).await;
+        assert_eq!(s, 200, "{q}: {v}");
+        v["results"][0]["rows"].clone()
+    }
+
+    async fn run(&self, id: &str) -> Value {
+        let (s, v) = self.svc(M::GET, &format!("/agents/v1/runs/{id}"), None).await;
+        assert_eq!(s, 200, "{v}");
+        v
+    }
+
+    /// A run's ledger kinds once it shows `want` (entries are written in the background).
+    async fn kinds(&self, run: &str, want: &[&str]) -> Vec<Value> {
+        let mut last = vec![];
+        for _ in 0..50 {
+            let (s, v) = self.svc(M::GET, &format!("/agents/v1/runs/{run}/ledger"), None).await;
+            assert_eq!(s, 200, "{v}");
+            last = v["entries"].as_array().cloned().unwrap_or_default();
+            if want.iter().all(|k| last.iter().any(|e| e["kind"] == *k)) {
+                return last;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("run {run}'s ledger never showed {want:?}: {last:?}");
+    }
+}
+
+fn report(out: &std::process::Output, who: &str) -> Value {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{who}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_str(stdout.lines().last().unwrap_or("")).unwrap_or_else(|_| panic!("{who}: {stdout}"))
+}
+
+async fn flow(r: &forkbase::Running, py: &str, aisdk: &Path, tag: &str) {
+    let t = T { base: format!("http://{}", r.addr), http: reqwest::Client::new(), service: r.keys.service_role.clone() };
+    let up = provider().await;
+    let (s, v) = t
+        .svc(M::POST, "/gateway/v1/connections", Some(json!({ "name": "openai", "kind": "openai", "secret": { "api_key": "sk-stub" }, "meta": { "base_url": up, "allow_private": true } })))
+        .await;
+    assert_eq!(s, 201, "{v}");
+    t.sql("create table closed (id int primary key)").await;
+    let (s, v) = t.svc(M::POST, "/agents/v1/agents", Some(json!({ "name": "adapters", "policy": "open" }))).await;
+    assert_eq!(s, 201, "{v}");
+    let agent = v["token"].as_str().unwrap().to_string();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk");
+
+    // OpenAI Agents SDK
+    let out = tokio::process::Command::new(py)
+        .args(["-c", OPENAI_AGENTS])
+        .env("PYTHONPATH", sdk.join("python"))
+        .env("URL", &t.base)
+        .env("AGENT", &agent)
+        .output()
+        .await
+        .unwrap();
+    let ids = report(&out, "openai-agents");
+    let merged = ids["merged"].as_str().unwrap();
+    let run = t.run(merged).await;
+    assert_eq!((&run["thread"], &run["status"]), (&json!("oa-1"), &json!("merged")), "{run}");
+    let ledger = t.kinds(merged, &["llm", "tool", "handoff", "sql", "memory.add"]).await;
+    let tool = ledger.iter().find(|e| e["kind"] == "tool").unwrap();
+    assert_eq!((&tool["detail"]["source"], &tool["detail"]["agent"]), (&json!("client"), &json!("triage")), "{tool}");
+    assert_eq!(ledger.iter().filter(|e| e["kind"] == "llm").count(), 5, "five model calls: {ledger:?}");
+    let approved = t.run(ids["approved"].as_str().unwrap()).await;
+    assert_eq!(approved["status"], "merged", "{approved}");
+    let (s, mem) = t.svc(M::GET, "/memory/v1/memories?user_id=omar", None).await;
+    assert_eq!(s, 200, "{mem}");
+    assert_eq!(mem["memories"][0]["content"], "Omar wants refunds to his card", "{mem}");
+
+    // Vercel AI SDK: the SDK's two files beside the AI SDK's node_modules
+    let dir = aisdk.join(format!("fbsdk-{tag}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["index.mjs", "ai-sdk.mjs"] {
+        std::fs::copy(sdk.join("typescript").join(f), dir.join(f)).unwrap();
+    }
+    let file = |p: PathBuf| url::Url::from_file_path(p.canonicalize().unwrap()).unwrap().to_string();
+    let out = tokio::process::Command::new("node")
+        .args(["--input-type=module", "-e", AI_SDK])
+        .current_dir(&dir)
+        .env("INDEX", file(dir.join("index.mjs")))
+        .env("AISDK", file(dir.join("ai-sdk.mjs")))
+        .env("AI", file(aisdk.join("node_modules/ai/dist/index.js")))
+        .env("URL", &t.base)
+        .env("AGENT", &agent)
+        .output()
+        .await
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let ids = report(&out, "ai-sdk");
+    for (key, thread) in [("merged", "ai-1"), ("chat", "ai-2")] {
+        let run = t.run(ids[key].as_str().unwrap()).await;
+        assert_eq!((&run["thread"], &run["status"]), (&json!(thread), &json!("merged")), "{key}: {run}");
+        t.kinds(ids[key].as_str().unwrap(), &["llm", "sql"]).await;
+    }
+
+    // what the merged runs wrote reached main, the discarded runs' rows (202, 302) didn't
+    let rows = t.sql("select id from closed order by id").await;
+    assert_eq!(rows, json!([["201"], ["204"], ["301"], ["303"]]), "{rows}");
+}
+
+async fn start(mode: DbMode, name: &str) -> Option<(forkbase::Running, PathBuf, Option<PgDb>, String, PathBuf)> {
+    let pg = match mode {
+        DbMode::Postgres => Some(PgDb::make().await?),
+        DbMode::Chronos => None,
+    };
+    if !engine_here() {
+        return None;
+    }
+    let py = python()?;
+    let aisdk = ai_sdk_dir()?;
+    let data = temp_dir(name);
+    std::fs::create_dir_all(data.join("policies")).unwrap();
+    std::fs::write(data.join("policies/open.toml"), OPEN).unwrap();
+    let r = forkbase::start(config(mode, data.clone(), pg.as_ref().map(|p| p.url.clone()))).await.expect("started");
+    Some((r, data, pg, py, aisdk))
+}
+
+#[tokio::test]
+async fn adapters_on_postgres() {
+    let Some((r, data, _pg, py, aisdk)) = start(DbMode::Postgres, "adapters-pg").await else { return };
+    flow(&r, &py, &aisdk, "pg").await;
+    r.stop().await;
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[tokio::test]
+async fn adapters_on_chronos() {
+    let Some((r, data, _, py, aisdk)) = start(DbMode::Chronos, "adapters-chronos").await else { return };
+    flow(&r, &py, &aisdk, "chronos").await;
+    r.stop().await;
+    let _ = std::fs::remove_dir_all(data);
+}
