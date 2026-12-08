@@ -63,23 +63,42 @@ fn text_of(c: &Value) -> String {
     }
 }
 
+/// The script's `DO <tool> <json>` lines, as (tool, arguments).
+fn steps(system: &str) -> Vec<(&str, &str)> {
+    system
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("DO "))
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(_, args)| args.trim_start().starts_with('{'))
+        .collect()
+}
+
 /// The scripted model's next move for a system prompt, given how many of its calls were answered: each
 /// `DO <tool> <json>` line is a tool call, in order; then the answer `done: <name>` (the `AGENT <name>` line's, else
 /// the prompt's first line). `Err` is the answer, `Ok` the call's tool and arguments.
 pub(crate) fn next_move(system: &str, answered: usize) -> Result<(String, String), String> {
-    let steps: Vec<(&str, &str)> = system.lines().filter_map(|l| l.split_once("DO ").map(|(_, r)| r)).filter_map(|l| l.split_once(' ')).collect();
+    let steps = steps(system);
     match steps.get(answered) {
         Some((name, args)) => Ok((name.to_string(), args.to_string())),
         None => {
-            let name = system.split("AGENT ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or_else(|| system.lines().next().unwrap_or(""));
+            let agent = system.lines().find_map(|l| l.trim_start().strip_prefix("AGENT ")).and_then(|r| r.split_whitespace().next());
+            let name = agent.unwrap_or_else(|| system.lines().next().unwrap_or(""));
             Err(format!("done: {name}"))
         }
     }
 }
 
-/// A key for a system prompt's calls (their ids start with it, so the answered ones can be counted).
+/// A key for a script's calls (their ids start with it, so the answered ones can be counted): a hash of its `AGENT`
+/// and `DO` lines, so context a framework adds to the prompt between steps (working memory) doesn't change it.
 pub(crate) fn key_of(system: &str) -> String {
-    format!("k{:08x}", system.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)))
+    let script: String = system
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| l.starts_with("AGENT ") || (l.starts_with("DO ") && steps(l).len() == 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = if script.is_empty() { system } else { &script };
+    format!("k{:08x}", text.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)))
 }
 
 /// The scripted model on Chat Completions.
@@ -100,8 +119,10 @@ fn script(v: &Value) -> (Value, &'static str) {
 /// The scripted model on Anthropic Messages. Claude Code names MCP tools `mcp__<server>__<tool>`: a script's bare
 /// tool name is matched to the request's tools.
 fn script_messages(v: &Value) -> (Value, &'static str) {
+    // the system's blocks, one per line (Claude Code sends a header block before the prompt)
     let system = match &v["system"] {
         Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
         other => text_of(other),
     };
     let key = key_of(&system);

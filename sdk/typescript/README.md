@@ -27,7 +27,9 @@ if (outcome.status === "held") console.log("a person reviews it:", outcome.reaso
   `withForkbaseQuery(fb, opts, { prompt, model, options })` (one `query()` in a run, the run's MCP tools only, the
   model through the gateway) and `forkbaseOptions(session, { model })`. See `docs/frameworks/claude-agent-sdk.md`.
 - Mastra (`@mastra/core` 1): `@chronosdb/forkbase/mastra` has `forkbaseMastraModel(id)`,
-  `generateInForkbase(fb, opts, agent, messages)` and `streamInForkbase(...)`. See `docs/frameworks/mastra.md`.
+  `generateInForkbase(fb, opts, agent, messages)` and `streamInForkbase(...)`; `forkbaseStore(fb)` and
+  `ForkbaseVector` for `@mastra/memory` (threads and messages in Forkbase, working memory in Forkbase memory, staged
+  with the run). See `docs/frameworks/mastra.md`.
 - `fb.agents`: `run(intent)`, `withRun(intent, fn)` (proposes on success, discards on a throw), `get`, `listRuns`;
   with the service key also `create`, `approve`, `reject`, `undo`.
 - `run`: `sql(query, params)`, `changes()`, `propose()` (`merged`, `held` or `conflict`; never throws for those),

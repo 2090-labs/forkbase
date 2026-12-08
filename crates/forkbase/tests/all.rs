@@ -25,6 +25,7 @@ mod guardrails;
 mod jobs;
 mod langgraph;
 mod llm;
+mod mastra_memory;
 mod mcp;
 mod memory;
 mod memory_agents;

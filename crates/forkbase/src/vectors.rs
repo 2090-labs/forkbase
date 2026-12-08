@@ -6,7 +6,8 @@
 //! - `GET, DELETE /collections/<name>`: one, with its item count; delete it and its items.
 //! - `POST /collections/<name>/items`: add or replace items (`{items: [{id?, content?, metadata?, embedding?}]}`);
 //!   an item without an embedding is embedded from its `content` by the collection's `model`.
-//! - `GET /collections/<name>/items`, `GET, DELETE /collections/<name>/items/<id>`: read and delete items.
+//! - `GET /collections/<name>/items?filter=`, `GET, DELETE /collections/<name>/items/<id>`: read and delete items;
+//!   `POST /collections/<name>/remove` `{ids?, filter?}` deletes many.
 //! - `POST /collections/<name>/query`: the `k` nearest items to an `embedding`, or to `text` embedded by the model,
 //!   whose metadata contains `filter`.
 //!
@@ -40,6 +41,7 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/collections"), get(list).post(create))
         .route(&format!("{PREFIX}/collections/{{name}}"), get(show).delete(remove))
         .route(&format!("{PREFIX}/collections/{{name}}/items"), get(items).post(upsert))
+        .route(&format!("{PREFIX}/collections/{{name}}/remove"), post(remove_items))
         .route(&format!("{PREFIX}/collections/{{name}}/items/{{id}}"), get(item).delete(remove_item))
         .route(&format!("{PREFIX}/collections/{{name}}/query"), post(query))
         .with_state(app.clone())
@@ -423,12 +425,20 @@ async fn items(State(app): State<App>, h: HeaderMap, Path(name): Path<String>, Q
     let limit: i64 = q.get("limit").and_then(|x| x.parse().ok()).unwrap_or(50).clamp(1, 500);
     let offset: i64 = q.get("offset").and_then(|x| x.parse().ok()).unwrap_or(0).max(0);
     let with = q.get("include").is_some_and(|x| x.split(',').any(|p| p == "embedding"));
+    let filter = match q.get("filter") {
+        None => None,
+        Some(f) => filter_of(&serde_json::from_str(f).map_err(|_| Fail::bad("filter: a JSON object"))?)?,
+    };
+    let (where_, params): (&str, Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)>) = match &filter {
+        Some(f) => (" where metadata @> cast($1::text as jsonb)", vec![f]),
+        None => ("", vec![]),
+    };
     let c = app.db.conn().await.map_err(db_err)?;
     let rows = c
-        .query(&format!("select {COLUMNS} from {} order by created_at desc, id limit {limit} offset {offset}", col.table()), &[])
+        .query(&format!("select {COLUMNS} from {}{where_} order by created_at desc, id limit {limit} offset {offset}", col.table()), &params)
         .await
         .map_err(sql_err)?;
-    let total: i64 = c.query_one(&format!("select count(*) from {}", col.table()), &[]).await.map_err(sql_err)?.get(0);
+    let total: i64 = c.query_one(&format!("select count(*) from {}{where_}", col.table()), &params).await.map_err(sql_err)?.get(0);
     Ok(Json(json!({ "items": rows.iter().map(|r| item_json(r, with)).collect::<Vec<_>>(), "total": total })))
 }
 
@@ -442,6 +452,55 @@ async fn item(State(app): State<App>, h: HeaderMap, Path((name, id)): Path<(Stri
         .map_err(sql_err)?
         .ok_or_else(|| Fail::not_found(format!("collection {name} has no item {id:?}")))?;
     Ok(Json(item_json(&r, true)))
+}
+
+/// A `filter`: a JSON object the items' metadata must contain, as text (`None` for none or `{}`).
+fn filter_of(v: &Value) -> Res<Option<String>> {
+    match v {
+        Value::Null => Ok(None),
+        f @ Value::Object(o) if !o.is_empty() => Ok(Some(f.to_string())),
+        Value::Object(_) => Ok(None),
+        _ => Err(Fail::bad("filter: a JSON object the items' metadata must contain, e.g. {\"user_id\": \"u1\"}")),
+    }
+}
+
+/// `POST /collections/<name>/remove` `{ids?, filter?}`: the items with these ids, or whose metadata contains
+/// `filter` (both: those matching both).
+async fn remove_items(State(app): State<App>, h: HeaderMap, Path(name): Path<String>, b: Bytes) -> Res<Json<Value>> {
+    who(&app, &h).await?;
+    let col = collection(&app, &name).await?;
+    let v = body(&b)?;
+    let ids: Option<Vec<String>> = match &v["ids"] {
+        Value::Null => None,
+        Value::Array(a) if a.len() <= MAX_ITEMS => {
+            Some(a.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| Fail::bad("ids: strings"))).collect::<Res<_>>()?)
+        }
+        _ => return Err(Fail::bad(format!("ids: a list of at most {MAX_ITEMS} item ids"))),
+    };
+    let filter = filter_of(&v["filter"])?;
+    if ids.is_none() && filter.is_none() {
+        return Err(Fail::bad("ids or a filter: deleting every item is DELETE /collections/<name>"));
+    }
+    if ids.as_ref().is_some_and(|i| i.is_empty()) {
+        return Ok(Json(json!({ "deleted": 0 })));
+    }
+    let mut params: Vec<&(dyn fb_db::tokio_postgres::types::ToSql + Sync)> = vec![];
+    let mut wh = vec![];
+    if let Some(i) = &ids {
+        let mut ph = vec![];
+        for x in i {
+            params.push(x);
+            ph.push(format!("${}", params.len()));
+        }
+        wh.push(format!("id in ({})", ph.join(", ")));
+    }
+    if let Some(f) = &filter {
+        params.push(f);
+        wh.push(format!("metadata @> cast(${}::text as jsonb)", params.len()));
+    }
+    let c = app.db.conn().await.map_err(db_err)?;
+    let n = c.execute(&format!("delete from {} where {}", col.table(), wh.join(" and ")), &params).await.map_err(sql_err)?;
+    Ok(Json(json!({ "deleted": n })))
 }
 
 async fn remove_item(State(app): State<App>, h: HeaderMap, Path((name, id)): Path<(String, String)>) -> Res<StatusCode> {
@@ -465,12 +524,7 @@ async fn query(State(app): State<App>, h: HeaderMap, Path(name): Path<String>, b
         (Value::Null, _) => return Err(Fail::bad("embedding (numbers) or text (embedded by the collection's model)")),
         (x, _) => embedding_of(&col, x, "embedding")?,
     };
-    let filter = match &v["filter"] {
-        Value::Null => None,
-        f @ Value::Object(o) if !o.is_empty() => Some(f.to_string()),
-        Value::Object(_) => None,
-        _ => return Err(Fail::bad("filter: a JSON object the items' metadata must contain, e.g. {\"user_id\": \"u1\"}")),
-    };
+    let filter = filter_of(&v["filter"])?;
     let max_distance = v["max_distance"].as_f64();
     let with = v["include_embedding"] == true;
     let q = format!("cast($1::text as {})", col.ty());

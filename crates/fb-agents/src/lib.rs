@@ -19,6 +19,7 @@
 
 pub mod actions;
 mod checkpoints;
+mod conversations;
 pub mod companion;
 mod declared;
 pub mod guardrails;
