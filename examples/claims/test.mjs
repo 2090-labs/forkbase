@@ -57,7 +57,7 @@ await call("POST", `/api/runs/${held.run.id}/approve`);
 const l = await until("the approved claim", async () => {
   const c = await claim(large.id);
   return c?.run?.status === "merged" && c.status !== "new" && c; // the app reads the row before the run
-});
+}, 90, () => claim(denied.id));
 check(l.status === "approved" && Number(l.payout_cents) === 795_000, "approved by a person: $7,950 paid");
 
 // the ledger: the agent's SQL, its proposal, the hold, the approval
@@ -72,7 +72,7 @@ const denied = await call("POST", "/api/claims", { customer: "Linus", amount: 30
 const d = await until("the denied claim", async () => {
   const c = await claim(denied.id);
   return c?.run?.status === "merged" && c.status !== "new" && c; // the app reads the row before the run
-});
+}, 90, () => claim(denied.id));
 check(d.status === "denied" && Number(d.payout_cents) === 0, `mold is excluded: denied (got ${JSON.stringify(d)})`);
 
 console.log("claims desk: all good");

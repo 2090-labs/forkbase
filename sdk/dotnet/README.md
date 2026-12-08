@@ -12,7 +12,7 @@ for them, pointed at your Forkbase URL. This library doesn't repeat them.
 dotnet add package Forkbase
 ```
 
-Or `<PackageReference Include="Forkbase" Version="0.8.1" />`. Targets net8.0 (later runtimes roll forward).
+Or `<PackageReference Include="Forkbase" Version="0.10.0" />`. Targets net8.0 (later runtimes roll forward).
 
 ## With supabase-csharp: chat as the signed-in person
 
