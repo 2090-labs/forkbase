@@ -14,6 +14,10 @@ with scope as run:
 print(scope.outcome["status"])  # merged | held | conflict
 ```
 
+- `fb.agents.session(intent=, user=, thread=, tools=)`: the agent toolkit, a context manager (`with` / `async with`:
+  propose on success, discard on an exception). The run's tools as OpenAI, Responses and Anthropic definitions,
+  `s.tools.call(name, args)` (`acall`) and `run_openai` / `run_responses` / `run_anthropic` to answer a model's tool
+  calls in the run, `s.llm` for the provider's SDK, `s.mcp`, `s.log`, `s.checkpoint`, `s.restore`, `s.finish()`.
 - `fb.agents`: `run(intent)`, `with_run(intent)` (proposes on success, discards on an exception), `get`, `list_runs`;
   with the service key also `create`, `approve`, `reject`, `undo`.
 - `run`: `sql(query, params)`, `changes()`, `propose()`, `discard()`, `refresh()`.
