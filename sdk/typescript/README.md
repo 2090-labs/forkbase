@@ -23,6 +23,11 @@ if (outcome.status === "held") console.log("a person reviews it:", outcome.reaso
   `forkbaseModel(session, "openai/gpt-5-mini")` (the model at the gateway with the run's token), `forkbaseTools(session)`,
   `withForkbaseRun(fb, opts, fn)` and `forkbaseChatResponse(fb, opts, streamTextOptions)` for chat routes (the run's
   outcome streamed as `data-forkbase` parts). See `docs/frameworks/ai-sdk.md`.
+- The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`): `@chronosdb/forkbase/claude-agent-sdk` has
+  `withForkbaseQuery(fb, opts, { prompt, model, options })` (one `query()` in a run, the run's MCP tools only, the
+  model through the gateway) and `forkbaseOptions(session, { model })`. See `docs/frameworks/claude-agent-sdk.md`.
+- Mastra (`@mastra/core` 1): `@chronosdb/forkbase/mastra` has `forkbaseMastraModel(id)`,
+  `generateInForkbase(fb, opts, agent, messages)` and `streamInForkbase(...)`. See `docs/frameworks/mastra.md`.
 - `fb.agents`: `run(intent)`, `withRun(intent, fn)` (proposes on success, discards on a throw), `get`, `listRuns`;
   with the service key also `create`, `approve`, `reject`, `undo`.
 - `run`: `sql(query, params)`, `changes()`, `propose()` (`merged`, `held` or `conflict`; never throws for those),

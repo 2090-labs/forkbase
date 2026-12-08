@@ -91,6 +91,8 @@ work in that run only, so none takes a `run` argument:
 | `http_request` | `connection`, `path`, `method?`, `body?` | queue a call to an http connection's API, sent after the merge |
 
 A run of an agent also gets the memory tools (staged in the run) and the agent's [gateway tools](gateway.md#tools).
+`memory_add`, `memory_search` and `memory_profile` called without a `scope` are scoped to the run's person (the user
+it acts as, else the `user_id` the session put in the run's meta) and its thread.
 Queued actions are checked by the policy's `[forkbase.actions]` at propose, like actions queued in SQL. A run's
 token can't propose, discard or start runs over MCP: whoever started the run does that. Each call is a `tool`
 ledger entry on the run.

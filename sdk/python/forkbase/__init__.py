@@ -499,8 +499,11 @@ class Agents:
         signed-in person (their row-level security judges the merge) and scopes memory to them (``{"id": ...}`` scopes
         memory only); ``thread`` and ``parent`` group a conversation's runs; ``tools`` picks groups: ``sql``,
         ``memory``, ``actions``, ``mcp`` (default all)."""
-        body = _compact({"intent": intent, "agent": agent, "thread": thread, "parent": parent, "meta": meta, "policy": policy, "ttl_seconds": ttl_seconds})
         user = user or {}
+        if user.get("id") and not user.get("token"):
+            # a person named by id only goes in meta.user_id: the run's MCP tools default memory's scope to it
+            meta = {**(meta or {}), "user_id": user["id"]}
+        body = _compact({"intent": intent, "agent": agent, "thread": thread, "parent": parent, "meta": meta, "policy": policy, "ttl_seconds": ttl_seconds})
         if user.get("token"):
             body["act_as"] = {"user_token": user["token"]}
         run = Run(self._c, self._c._do("POST", "/agents/v1/runs", body))

@@ -431,7 +431,9 @@ class Agents {
    * `parent` group a conversation's runs; `tools` picks groups: `sql`, `memory`, `actions`, `mcp` (default all).
    */
   async session({ intent, agent, user, thread, parent, tools, ttlSeconds, meta, policy } = {}) {
-    const body = compact({ intent, agent, thread, parent, meta, policy, ttl_seconds: ttlSeconds });
+    // a person named by id only goes in meta.user_id: the run's MCP tools default memory's scope to it
+    const named = user && user.id && !user.token ? { ...(meta || {}), user_id: user.id } : meta;
+    const body = compact({ intent, agent, thread, parent, meta: named, policy, ttl_seconds: ttlSeconds });
     if (user && user.token) body.act_as = { user_token: user.token };
     const run = new Run(this._c, await this._c._do("POST", "/agents/v1/runs", body));
     const userId = (user && (user.id || (user.token && subOf(user.token)))) || undefined;

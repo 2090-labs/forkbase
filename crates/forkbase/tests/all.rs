@@ -5,6 +5,7 @@ mod common;
 
 mod actas;
 mod adapters;
+mod agent_sdks;
 mod agents;
 mod auth;
 mod auth_mfa;

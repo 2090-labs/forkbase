@@ -581,7 +581,9 @@ async fn run_tools(app: &App, who: &Granted, _run: &str) -> Vec<Value> {
     list.extend(action_tools());
     if !who.agent.is_empty() {
         for (name, title, desc, props, required, read_only) in crate::memory::tool_defs() {
-            list.push(without_arg(tool(name, title, desc, props, required, read_only), "run"));
+            // a run's scope defaults to its person and thread (see run_call), so the model may leave it out
+            let required: Vec<&str> = required.iter().copied().filter(|r| *r != "scope").collect();
+            list.push(without_arg(tool(name, title, desc, props, &required, read_only), "run"));
         }
         let more: Vec<Value> = gateway_tools(app, who).await.into_iter().map(|t| without_arg(t, fb_gateway::tools::RUN_ARG)).collect();
         if more.len() > fb_gateway::tools::LIST_MAX {
@@ -635,6 +637,16 @@ async fn run_call(app: &App, who: &Granted, run: &str, name: &str, args: &Value)
     if name.starts_with("memory_") {
         let mut a = args.clone();
         a["run"] = json!(run);
+        // without a scope, the run's own: its person (act_as, or meta.user_id) and its thread, so a framework that
+        // speaks MCP directly gets what the SDK's session fills in
+        let unscoped = a.get("scope").is_none_or(|s| s.as_object().is_none_or(|o| o.is_empty()));
+        if unscoped && matches!(name, "memory_add" | "memory_search" | "memory_profile") {
+            let r = agents.run_for(&me, run).await.map_err(from_agents)?;
+            let scope = run_scope(&r.act_as, &r.meta, &r.thread);
+            if !scope.is_empty() {
+                a["scope"] = Value::Object(scope);
+            }
+        }
         return crate::memory::tool(app, &agent, name, &a).await.map_err(|e| failed(e.code, e.message, None));
     }
     let Who::Agent(row) = &agent else { return Err(failed("bad_request", format!("no tool {name}"), None)) };
@@ -652,6 +664,20 @@ async fn run_call(app: &App, who: &Granted, run: &str, name: &str, args: &Value)
     let mut inner = if inner.is_object() { inner } else { json!({}) };
     inner[fb_gateway::tools::RUN_ARG] = json!(run);
     gw.call(agents, &me, row, None, target, &inner).await.map_err(from_agents)
+}
+
+/// A run's default memory scope: its person (the `act_as` user's id, else `meta.user_id`) and its thread.
+fn run_scope(act_as: &Option<Value>, meta: &Option<Value>, thread: &Option<String>) -> serde_json::Map<String, Value> {
+    let mut scope = serde_json::Map::new();
+    let person = act_as.as_ref().and_then(|a| a["settings"]["request.jwt.claim.sub"].as_str().map(String::from));
+    let person = person.or_else(|| meta.as_ref().and_then(|m| m["user_id"].as_str().map(String::from)));
+    if let Some(p) = person.filter(|p| !p.is_empty()) {
+        scope.insert("user_id".into(), json!(p));
+    }
+    if let Some(t) = thread.as_ref().filter(|t| !t.is_empty()) {
+        scope.insert("thread".into(), json!(t));
+    }
+    scope
 }
 
 /// The `jobs` tools (checked against the scope in `tools`), or None for another tool.

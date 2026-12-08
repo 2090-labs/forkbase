@@ -36,6 +36,17 @@
 - Vercel AI SDK: `@chronosdb/forkbase/ai-sdk` with `forkbaseModel`, `forkbaseTools`, `withForkbaseRun` and
   `forkbaseChatResponse`, a chat route's UI message stream whose `data-forkbase` parts carry the run's outcome.
   Example: `examples/ai-sdk-chat`. Docs: `docs/frameworks/openai-agents.md`, `docs/frameworks/ai-sdk.md`.
+- Claude Agent SDK (TypeScript and Python): `@chronosdb/forkbase/claude-agent-sdk` (`withForkbaseQuery`,
+  `forkbaseOptions`) and `forkbase.integrations.claude_agent_sdk` (`run_in_forkbase`, `forkbase_options`;
+  `pip install "forkbase[claude-agent-sdk]"`). One `query()` in a run: the run's MCP endpoint is the agent's only tool
+  source (built-in tools, settings files and other MCP servers off, anything else denied by a hook), every model the
+  CLI uses goes through the gateway with the run's token, your own tools are ledger entries, and the run is proposed
+  on a successful turn. Example: `examples/claude-agent-ops`; docs: `docs/frameworks/claude-agent-sdk.md`.
+- Mastra: `@chronosdb/forkbase/mastra` with `forkbaseMastraModel`, `generateInForkbase`, `streamInForkbase` and
+  `forkbaseSessionOf`: an agent's `generate` or `stream` in a run, with the run's tools as a toolset and the model at
+  the gateway. Docs: `docs/frameworks/mastra.md`.
+- Run MCP: `memory_add`, `memory_search` and `memory_profile` without a `scope` are scoped to the run's person and
+  thread; sessions put the `user.id` they were given in the run's meta.
 
 ## 0.10.0 (2026-12-08)
 

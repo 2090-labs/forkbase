@@ -18,28 +18,38 @@ const OPENAI_AGENTS: &str = include_str!("openai_agents_flow.py");
 const AI_SDK: &str = include_str!("ai_sdk_flow.mjs");
 const OPEN: &str = "max_rows = 100\n";
 
-fn home(rel: &str) -> Option<PathBuf> {
+pub(crate) fn home(rel: &str) -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| Path::new(&h).join(rel))
 }
 
 /// A Python that can import `agents` (the OpenAI Agents SDK).
 fn python() -> Option<String> {
+    python_with("agents", "openai-agents")
+}
+
+/// A Python that can import `module` (from the pip package `package`).
+pub(crate) fn python_with(module: &str, package: &str) -> Option<String> {
     let mut tries: Vec<String> = std::env::var("FORKBASE_FRAMEWORKS_PYTHON").into_iter().collect();
     tries.extend(home(".cache/forkbase-fw/lg/bin/python").map(|p| p.to_string_lossy().into_owned()));
     tries.push("python3".into());
-    let found = tries.into_iter().find(|p| std::process::Command::new(p).args(["-c", "import agents"]).output().is_ok_and(|o| o.status.success()));
+    let found = tries.into_iter().find(|p| std::process::Command::new(p).args(["-c", &format!("import {module}")]).output().is_ok_and(|o| o.status.success()));
     if found.is_none() {
-        skip("no Python with openai-agents (set FORKBASE_FRAMEWORKS_PYTHON)");
+        skip(&format!("no Python with {package} (set FORKBASE_FRAMEWORKS_PYTHON)"));
     }
     found
 }
 
 /// A folder whose `node_modules` has `ai` and `@ai-sdk/openai`.
 fn ai_sdk_dir() -> Option<PathBuf> {
+    node_dir(&["ai", "@ai-sdk/openai"])
+}
+
+/// A folder whose `node_modules` has these packages (`FORKBASE_AISDK_DIR`, else `~/.cache/forkbase-fw/aisdk`).
+pub(crate) fn node_dir(packages: &[&str]) -> Option<PathBuf> {
     let dir = std::env::var_os("FORKBASE_AISDK_DIR").map(PathBuf::from).or_else(|| home(".cache/forkbase-fw/aisdk"));
-    let found = dir.filter(|d| d.join("node_modules/ai/package.json").exists() && d.join("node_modules/@ai-sdk/openai/package.json").exists());
+    let found = dir.filter(|d| packages.iter().all(|p| d.join("node_modules").join(p).join("package.json").exists()));
     if found.is_none() {
-        skip("no folder with the AI SDK installed (set FORKBASE_AISDK_DIR)");
+        skip(&format!("no folder with {packages:?} installed (set FORKBASE_AISDK_DIR)"));
     }
     found
 }
@@ -53,25 +63,109 @@ fn text_of(c: &Value) -> String {
     }
 }
 
-/// The scripted model: each `DO <tool> <json>` line of the system prompt is a tool call, in order (the calls already
-/// answered are counted by their id's prefix, a hash of the prompt); then it answers `done: <first line>`.
-fn script(v: &Value) -> (Value, &'static str) {
-    let msgs = v["messages"].as_array().cloned().unwrap_or_default();
-    let system: String = msgs.iter().filter(|m| m["role"] == "system" || m["role"] == "developer").map(|m| text_of(&m["content"])).collect::<Vec<_>>().join("\n");
-    let key = format!("k{:08x}", system.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)));
-    let done = msgs.iter().filter(|m| m["role"] == "tool" && m["tool_call_id"].as_str().is_some_and(|id| id.starts_with(&key))).count();
-    let steps: Vec<(&str, &str)> = system.lines().filter_map(|l| l.strip_prefix("DO ")).filter_map(|l| l.split_once(' ')).collect();
-    match steps.get(done) {
-        Some((name, args)) => (
-            json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": format!("{key}_{done}"), "type": "function", "function": { "name": name, "arguments": args } }] }),
-            "tool_calls",
-        ),
-        None => (json!({ "role": "assistant", "content": format!("done: {}", system.lines().next().unwrap_or("")) }), "stop"),
+/// The scripted model's next move for a system prompt, given how many of its calls were answered: each
+/// `DO <tool> <json>` line is a tool call, in order; then the answer `done: <name>` (the `AGENT <name>` line's, else
+/// the prompt's first line). `Err` is the answer, `Ok` the call's tool and arguments.
+pub(crate) fn next_move(system: &str, answered: usize) -> Result<(String, String), String> {
+    let steps: Vec<(&str, &str)> = system.lines().filter_map(|l| l.split_once("DO ").map(|(_, r)| r)).filter_map(|l| l.split_once(' ')).collect();
+    match steps.get(answered) {
+        Some((name, args)) => Ok((name.to_string(), args.to_string())),
+        None => {
+            let name = system.split("AGENT ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or_else(|| system.lines().next().unwrap_or(""));
+            Err(format!("done: {name}"))
+        }
     }
 }
 
-async fn provider() -> String {
-    let app = axum::Router::new().route(
+/// A key for a system prompt's calls (their ids start with it, so the answered ones can be counted).
+pub(crate) fn key_of(system: &str) -> String {
+    format!("k{:08x}", system.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)))
+}
+
+/// The scripted model on Chat Completions.
+fn script(v: &Value) -> (Value, &'static str) {
+    let msgs = v["messages"].as_array().cloned().unwrap_or_default();
+    let system: String = msgs.iter().filter(|m| m["role"] == "system" || m["role"] == "developer").map(|m| text_of(&m["content"])).collect::<Vec<_>>().join("\n");
+    let key = key_of(&system);
+    let done = msgs.iter().filter(|m| m["role"] == "tool" && m["tool_call_id"].as_str().is_some_and(|id| id.starts_with(&key))).count();
+    match next_move(&system, done) {
+        Ok((name, args)) => (
+            json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": format!("{key}_{done}"), "type": "function", "function": { "name": name, "arguments": args } }] }),
+            "tool_calls",
+        ),
+        Err(answer) => (json!({ "role": "assistant", "content": answer }), "stop"),
+    }
+}
+
+/// The scripted model on Anthropic Messages. Claude Code names MCP tools `mcp__<server>__<tool>`: a script's bare
+/// tool name is matched to the request's tools.
+fn script_messages(v: &Value) -> (Value, &'static str) {
+    let system = match &v["system"] {
+        Value::String(s) => s.clone(),
+        other => text_of(other),
+    };
+    let key = key_of(&system);
+    let done = v["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter(|p| p["type"] == "tool_result" && p["tool_use_id"].as_str().is_some_and(|id| id.starts_with(&format!("toolu_{key}"))))
+        .count();
+    match next_move(&system, done) {
+        Ok((name, args)) => {
+            let full = v["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).find(|n| *n == name || n.ends_with(&format!("__{name}"))).unwrap_or(&name).to_string();
+            let input: Value = serde_json::from_str(&args).unwrap_or(json!({}));
+            (json!([{ "type": "tool_use", "id": format!("toolu_{key}_{done}"), "name": full, "input": input }]), "tool_use")
+        }
+        Err(answer) => (json!([{ "type": "text", "text": answer }]), "end_turn"),
+    }
+}
+
+/// Server-sent events for a Messages answer.
+fn messages_events(model: &Value, content: &Value, stop: &str) -> String {
+    let ev = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
+    let mut out = ev(
+        "message_start",
+        json!({ "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": [],
+            "stop_reason": null, "stop_sequence": null, "usage": { "input_tokens": 100, "output_tokens": 1 } } }),
+    );
+    for (i, c) in content.as_array().into_iter().flatten().enumerate() {
+        if c["type"] == "text" {
+            out += &ev("content_block_start", json!({ "type": "content_block_start", "index": i, "content_block": { "type": "text", "text": "" } }));
+            out += &ev("content_block_delta", json!({ "type": "content_block_delta", "index": i, "delta": { "type": "text_delta", "text": c["text"] } }));
+        } else {
+            out += &ev("content_block_start", json!({ "type": "content_block_start", "index": i, "content_block": { "type": "tool_use", "id": c["id"], "name": c["name"], "input": {} } }));
+            out += &ev("content_block_delta", json!({ "type": "content_block_delta", "index": i, "delta": { "type": "input_json_delta", "partial_json": c["input"].to_string() } }));
+        }
+        out += &ev("content_block_stop", json!({ "type": "content_block_stop", "index": i }));
+    }
+    out += &ev("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": { "output_tokens": 20 } }));
+    out + &ev("message_stop", json!({ "type": "message_stop" }))
+}
+
+/// The scripted provider: Chat Completions and Anthropic Messages (streamed or not) at `/v1`.
+pub(crate) async fn provider() -> String {
+    let app = axum::Router::new()
+        .route(
+            "/v1/messages",
+            axum::routing::post(|b: Bytes| async move {
+                let v: Value = serde_json::from_slice(&b).unwrap();
+                let (content, stop) = script_messages(&v);
+                if v["stream"] == true {
+                    return ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], messages_events(&v["model"], &content, stop)).into_response();
+                }
+                axum::Json(json!({
+                    "id": "msg_1", "type": "message", "role": "assistant", "model": v["model"], "content": content,
+                    "stop_reason": stop, "stop_sequence": null, "usage": { "input_tokens": 100, "output_tokens": 20 },
+                }))
+                .into_response()
+            }),
+        )
+        .route("/v1/messages/count_tokens", axum::routing::post(|| async { axum::Json(json!({ "input_tokens": 10 })) }))
+        .route("/v1/models", axum::routing::get(|| async { axum::Json(json!({ "data": [], "has_more": false })) }))
+        .route(
         "/v1/chat/completions",
         axum::routing::post(|b: Bytes| async move {
             let v: Value = serde_json::from_slice(&b).unwrap();
@@ -113,14 +207,14 @@ async fn provider() -> String {
     format!("http://{addr}")
 }
 
-struct T {
-    base: String,
-    http: reqwest::Client,
-    service: String,
+pub(crate) struct T {
+    pub(crate) base: String,
+    pub(crate) http: reqwest::Client,
+    pub(crate) service: String,
 }
 
 impl T {
-    async fn svc(&self, m: M, path: &str, body: Option<Value>) -> (u16, Value) {
+    pub(crate) async fn svc(&self, m: M, path: &str, body: Option<Value>) -> (u16, Value) {
         let mut r = self.http.request(m, format!("{}{path}", self.base)).header("apikey", &self.service).bearer_auth(&self.service);
         if let Some(b) = body {
             r = r.json(&b);
@@ -131,20 +225,20 @@ impl T {
         (s, serde_json::from_str(&t).unwrap_or(Value::String(t)))
     }
 
-    async fn sql(&self, q: &str) -> Value {
+    pub(crate) async fn sql(&self, q: &str) -> Value {
         let (s, v) = self.svc(M::POST, "/platform/v1/sql", Some(json!({ "query": q }))).await;
         assert_eq!(s, 200, "{q}: {v}");
         v["results"][0]["rows"].clone()
     }
 
-    async fn run(&self, id: &str) -> Value {
+    pub(crate) async fn run(&self, id: &str) -> Value {
         let (s, v) = self.svc(M::GET, &format!("/agents/v1/runs/{id}"), None).await;
         assert_eq!(s, 200, "{v}");
         v
     }
 
     /// A run's ledger kinds once it shows `want` (entries are written in the background).
-    async fn kinds(&self, run: &str, want: &[&str]) -> Vec<Value> {
+    pub(crate) async fn kinds(&self, run: &str, want: &[&str]) -> Vec<Value> {
         let mut last = vec![];
         for _ in 0..50 {
             let (s, v) = self.svc(M::GET, &format!("/agents/v1/runs/{run}/ledger"), None).await;
@@ -159,7 +253,7 @@ impl T {
     }
 }
 
-fn report(out: &std::process::Output, who: &str) -> Value {
+pub(crate) fn report(out: &std::process::Output, who: &str) -> Value {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{who}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_str(stdout.lines().last().unwrap_or("")).unwrap_or_else(|_| panic!("{who}: {stdout}"))

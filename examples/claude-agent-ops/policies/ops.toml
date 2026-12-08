@@ -1,0 +1,4 @@
+# The ops agent: only the tickets table, never a delete. A run that touches more than five tickets waits for a person.
+tables = ["tickets"]
+max_rows = 5
+max_deletes = 0
