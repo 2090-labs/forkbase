@@ -524,7 +524,13 @@ impl Agents {
         }
         // what it staged for agent memory, under the policy's `[forkbase.memory]`
         if let Some(comp) = self.companion() {
-            let info = crate::RunInfo { id: id.to_string(), status: run.status.clone(), agent: None, policy: policy.clone() };
+            let info = crate::RunInfo {
+                id: id.to_string(),
+                status: run.status.clone(),
+                agent: None,
+                policy: policy.clone(),
+                person: run.act_as.as_ref().and_then(person_of),
+            };
             let info = match self.run_info(id).await {
                 Ok(i) => crate::RunInfo { status: run.status.clone(), ..i },
                 Err(_) => info,
@@ -1201,4 +1207,9 @@ pub(crate) enum GuardVerdict {
     Hold(Vec<String>),
     /// Rejected (a failed check, with `on_check_fail = "reject"`).
     Reject(String),
+}
+
+/// The person a run's `act_as` names (one made from their access token), by user id.
+pub fn person_of(act_as: &Value) -> Option<String> {
+    (act_as["role"] == "authenticated").then(|| act_as["settings"]["request.jwt.claim.sub"].as_str().map(String::from)).flatten()
 }

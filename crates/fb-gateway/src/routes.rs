@@ -35,7 +35,7 @@ pub fn router(g: Gateway) -> Router {
         .route(&format!("{p}/accounts"), get(accounts_list))
         .route(&format!("{p}/accounts/link"), post(accounts_link))
         .route(&format!("{p}/accounts/request"), post(accounts_request))
-        .route(&format!("{p}/accounts/callback"), get(accounts_callback))
+        .route(&format!("{p}/accounts/callback"), get(accounts_callback).post(accounts_confirm))
         .route(&format!("{p}/accounts/{{id}}"), get(accounts_show).delete(accounts_unlink))
         .route(&format!("{p}/accounts/{{id}}/test"), post(accounts_test))
         .with_state(g)
@@ -303,13 +303,43 @@ async fn accounts_request(State(g): State<Gateway>, h: HeaderMap, b: axum::body:
 }
 
 async fn accounts_callback(State(g): State<Gateway>, Query(back): Query<crate::accounts::Back>) -> Out {
-    let (to, linked) = g.accounts().callback(&back).await?;
-    if let (Some(a), Some(agents)) = (&linked, g.agents()) {
-        agents
-            .emit_event("account.linked", None, json!({ "id": a["id"], "user_id": a["user_id"], "provider": a["provider"], "account": a["account"], "scopes": a["scopes"] }))
-            .await;
+    let next = g.accounts().callback(&back, &callback_url(&g)).await?;
+    Ok(answer(&g, next).await)
+}
+
+/// The confirm page's form: yes keeps the account.
+async fn accounts_confirm(State(g): State<Gateway>, axum::Form(form): axum::Form<crate::accounts::Confirm>) -> Out {
+    let next = g.accounts().confirm(&form).await?;
+    Ok(answer(&g, next).await)
+}
+
+async fn answer(g: &Gateway, next: crate::accounts::Next) -> axum::response::Response {
+    use axum::http::header;
+    match next {
+        crate::accounts::Next::Redirect(to, linked) => {
+            if let (Some(a), Some(agents)) = (&linked, g.agents()) {
+                agents
+                    .emit_event("account.linked", None, json!({ "id": a["id"], "user_id": a["user_id"], "provider": a["provider"], "account": a["account"], "scopes": a["scopes"] }))
+                    .await;
+            }
+            (StatusCode::SEE_OTHER, [(header::LOCATION, to), (header::CACHE_CONTROL, "no-store".to_string())]).into_response()
+        }
+        crate::accounts::Next::Confirm(page) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+                (header::X_FRAME_OPTIONS, "DENY".to_string()),
+                (header::REFERRER_POLICY, "no-referrer".to_string()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".to_string(),
+                ),
+            ],
+            page,
+        )
+            .into_response(),
     }
-    Ok((StatusCode::SEE_OTHER, [(axum::http::header::LOCATION, to), (axum::http::header::CACHE_CONTROL, "no-store".to_string())]).into_response())
 }
 
 async fn accounts_show(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>) -> Out {

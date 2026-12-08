@@ -291,6 +291,17 @@ impl Accounts {
             },
             Err(e) => return Sent::Again { error: e.to_string(), after: None },
         };
+        // a held run's approver saw which account each write acts as: send as that one, not one linked since
+        match agents.approved_accounts(run, provider).await {
+            Ok(ids) if !ids.is_empty() && !ids.contains(&linked.id) => {
+                return Sent::Failed(format!(
+                    "the {provider} account this would act as ({}) isn't the one approved: the person linked another since",
+                    linked.account
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => return Sent::Again { error: e.message, after: None },
+        }
         if let Err(wait) = self.take_call(&person, provider) {
             return Sent::Again { error: format!("the {provider} account's calls this minute are spent"), after: Some(wait) };
         }

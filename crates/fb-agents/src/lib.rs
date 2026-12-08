@@ -264,7 +264,8 @@ impl Agents {
             Some(a) => self.db().conn().await?.query("select name from agents.agents where id = $1", &[a]).await?.first().map(|r| r.get(0)),
             None => None,
         };
-        Ok(RunInfo { id: r.id, status: r.status, agent, policy: r.policy.unwrap_or_else(|| self.cfg().default_policy.clone()) })
+        let person = r.act_as.as_ref().and_then(crate::runs::person_of);
+        Ok(RunInfo { id: r.id, status: r.status, agent, policy: r.policy.unwrap_or_else(|| self.cfg().default_policy.clone()), person })
     }
 
     /// The policy a run or agent without one keeps to (`agents.default_policy`).

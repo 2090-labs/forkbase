@@ -17,6 +17,8 @@ pub struct RunInfo {
     /// The agent's name, when the run has one.
     pub agent: Option<String>,
     pub policy: String,
+    /// The person the run acts for (`act_as` with their access token): its memory reads and writes are theirs only.
+    pub person: Option<String>,
 }
 
 pub trait Companion: Send + Sync {

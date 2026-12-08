@@ -372,7 +372,7 @@ async fn runs_flow(r: &forkbase::Running) {
         .post(format!("{}/platform/v1/sql", t.base))
         .header("apikey", &t.service)
         .bearer_auth(&t.service)
-        .json(&json!({ "query": "create table notes (id int primary key, body text)" }))
+        .json(&json!({ "query": "create table notes (id int primary key, body text); grant select, insert on notes to authenticated" }))
         .send()
         .await
         .unwrap();
@@ -496,6 +496,28 @@ async fn runs_flow(r: &forkbase::Running) {
     let (s, v) = t.agents(M::POST, &format!("/runs/{run7}/undo"), json!({ "skip_changed": true })).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["memory"]["skipped"], json!([tea]), "{v}");
+
+    // ---- a run that acts for a person reaches only their memories ----
+    let (erin_tok, erin) = t.person("erin@example.test").await;
+    let (s, v) = t.agents(M::POST, "/runs", json!({ "agent": "bot", "act_as": { "user_token": erin_tok } })).await;
+    assert_eq!(s, 201, "{v}");
+    let (run8, tok8) = (v["id"].as_str().unwrap().to_string(), v["token"].as_str().unwrap().to_string());
+    let (s, v) = t.call(M::POST, "/search", Some(&tok8), Some(json!({ "query": "tea", "scope": dana }))).await;
+    assert_eq!(s, 403, "another person's memories: {v}");
+    let (s, v) = t.call(M::POST, "/memories", Some(&tok8), Some(json!({ "content": "x", "scope": dana }))).await;
+    assert_eq!(s, 403, "{v}");
+    assert_eq!(t.call(M::GET, &format!("/memories/{tea}"), Some(&tok8), None).await.0, 404, "dana's memory, by id");
+    let (s, v) = t.call(M::POST, "/memories", Some(&tok8), Some(json!({ "content": "Erin likes oolong", "scope": { "thread": "e1" } }))).await;
+    assert_eq!((s, v["memory"]["scope"]["user_id"].as_str()), (201, Some(erin.as_str())), "filled in: {v}");
+
+    // ---- erasing a person drops what open runs staged for them ----
+    let (s, v) = t.call(M::DELETE, &format!("/users/{erin}"), None, None).await;
+    assert_eq!((s, v["staged"].as_u64()), (200, Some(1)), "{v}");
+    t.note(&run8, &tok8, 8).await;
+    let (s, v) = t.propose(&run8, &tok8).await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("merged")), "{v}");
+    let (_, v) = t.call(M::GET, &format!("/memories?user_id={erin}"), None, None).await;
+    assert_eq!(v["memories"], json!([]), "the merge brings nothing back: {v}");
 
     sdks(&t).await;
 }
