@@ -39,3 +39,33 @@ for await (const t of stream.textStream) process.stdout.write(t);
 | `forkbaseSessionOf(requestContext)` | the run's session inside your own tools and workflow steps (`requestContext` is set for the call), to log entries or call the run's tools |
 
 `opts` are the session's: `intent`, `user`, `thread`, `parent`, `tools`, `policy`, `ttlSeconds`.
+
+## Memory
+
+`@mastra/memory` (tested with 1.42.0) stores in Forkbase with `forkbaseStore(fb)`:
+
+```ts
+import { Memory } from "@mastra/memory";
+import { openai } from "@ai-sdk/openai";
+import { forkbaseStore, ForkbaseVector } from "@chronosdb/forkbase/mastra";
+
+const memory = new Memory({
+  storage: forkbaseStore(fb),                         // threads, messages, working memory
+  vector: new ForkbaseVector(createClient(url, serviceKey)),   // semantic recall (or false)
+  embedder: openai.embedding("text-embedding-3-small"),   // your embedding model: its calls go to the provider directly
+  options: { lastMessages: 20, workingMemory: { enabled: true, scope: "resource" } },
+});
+const support = new Agent({ id: "support", name: "support", memory, model: forkbaseMastraModel("openai/gpt-5-mini"), instructions: "..." });
+
+await generateInForkbase(fb, { intent: "help ana", user: { id: "ana" } }, support, "I like window seats",
+  { memory: { thread: "t-1", resource: "ana" } });
+```
+
+| | |
+|---|---|
+| Threads and messages | Forkbase's conversation store ([`/agents/v1/conversations`](../agents.md#a-frameworks-conversations-conversations)), on main and outside the runs, so a conversation is read the same way in every run. They are kept per caller: with an agent's `fba_` token, per agent |
+| Working memory | resource-scoped working memory (`scope: "resource"`, Mastra's default) is one [Forkbase memory](../memory.md) per resource: `kind: "working_memory"`, scope `user_id` = the resource id. Written inside a run (`updateWorkingMemory`), it is staged with the run and applied when the run merges, with its versions, review and undo; a refused run's update never lands. Read outside a run, it is main's. At most 2,000 characters. Thread-scoped working memory stays in the thread's metadata |
+| `ForkbaseVector(fb)` | Mastra's vector API on [vector collections](../vectors.md): an index is a collection (its name lowercased, other characters as `_`), metrics `cosine`, `euclidean` (`l2`) and `dotproduct` (`inner_product`). Filters are metadata equality, `$eq` and `$and`. Collections take the service key or a member's key, so this client is a separate one |
+
+`forkbaseStore` has the memory domain only: give Mastra's other domains (workflows, scores, observability) their own
+store if you use them.

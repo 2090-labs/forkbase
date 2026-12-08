@@ -159,6 +159,22 @@ service key's.
 | `GET /threads/{thread}/checkpoints?ns=&before=&limit=` | newest first (by id), without writes; without `ns`, every namespace |
 | `DELETE /threads/{thread}` | its checkpoints and writes |
 
+### A framework's conversations: `/conversations`
+
+Conversation history (Mastra's threads and messages) is kept on main through `/agents/v1/conversations`, outside
+the runs, per caller like checkpoints: an agent's (and its runs'), or the service key's. A message's `content` is
+the client's JSON, up to 4 MB; times are milliseconds.
+
+| Route | |
+|---|---|
+| `PUT /conversations/threads/{id}` | `{resource_id, title?, metadata?, created_at?, updated_at?}`: store or replace a thread (it keeps its `created_at`; moving it to another resource moves its messages) |
+| `GET /conversations/threads/{id}` | one thread |
+| `GET /conversations/threads?resource_id=&order=created_at\|updated_at&dir=asc\|desc&limit=&offset=` | threads (newest made first by default), with `total` |
+| `DELETE /conversations/threads/{id}` | the thread and its messages |
+| `POST /conversations/messages` | `{messages: [{id, thread_id, resource_id?, role, kind?, content, created_at?}]}` (up to 500): store or replace; each thread must exist and is marked updated |
+| `POST /conversations/messages/query` | `{threads?, resource_id?, ids?, from?, to?, from_exclusive?, to_exclusive?, dir?, limit?, offset?}`: by `created_at`, oldest first by default, at most 1,000 a call, with `total`; at least one of `threads`, `resource_id`, `ids` |
+| `POST /conversations/messages/delete` | `{ids}` |
+
 A run started with `"mode": "dry"` (or `eval`, `replay`) is a **trial**: it can't merge, sends nothing and records no
 events; proposing it keeps its snapshot, asks its policy what it would decide and discards it. It may have `setup`
 and `checks`. See [Dry runs, evals and replay](evals.md).

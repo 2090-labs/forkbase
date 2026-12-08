@@ -126,6 +126,7 @@ Dashboard members too: any member reads and queries; changes take an admin.
 | GET, DELETE | `/collections/{name}` | S |
 | GET, POST | `/collections/{name}/items` | S |
 | GET, DELETE | `/collections/{name}/items/{id}` | S |
+| POST | `/collections/{name}/remove` | S |
 | POST | `/collections/{name}/query` | S |
 
 ## `/memory/v1`
@@ -170,6 +171,9 @@ U: a signed-in person, on their own memories only. R: a run's token (writes stag
 | GET, PUT | `/threads/{thread}/checkpoints/{id}` (`latest` to read the newest) | S, G, R |
 | PUT | `/threads/{thread}/checkpoints/{id}/writes` | S, G, R |
 | DELETE | `/threads/{thread}` | S, G, R |
+| GET | `/conversations/threads?resource_id=&order=&dir=&limit=&offset=` | S, G, R |
+| GET, PUT, DELETE | `/conversations/threads/{id}` | S, G, R |
+| POST | `/conversations/messages`, `/conversations/messages/query`, `/conversations/messages/delete` | S, G, R |
 | GET | `/compare?a=&b=&ignore=` | S, G |
 | POST | `/runs/{id}/propose`, `/runs/{id}/discard` | S, G, R |
 | POST | `/runs/{id}/approve`, `/runs/{id}/reject`, `/runs/{id}/undo` | S |

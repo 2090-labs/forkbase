@@ -37,7 +37,7 @@ fn parse(s: Option<String>) -> Value {
 
 impl Agents {
     /// Whose threads `who` sees: an agent's id (a run's, its agent's), '' for the service key and agentless runs.
-    async fn owner(&self, who: &Who) -> Res<String> {
+    pub(crate) async fn owner(&self, who: &Who) -> Res<String> {
         Ok(match who {
             Who::Service => String::new(),
             Who::Agent(a) => a.id.clone(),
