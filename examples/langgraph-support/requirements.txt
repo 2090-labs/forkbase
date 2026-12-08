@@ -1,0 +1,2 @@
+forkbase[langgraph]
+openai>=1.50

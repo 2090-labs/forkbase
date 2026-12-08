@@ -23,6 +23,11 @@
   gives the model gateway's base URL and key for the provider's SDK; `mcp` the run's MCP endpoint; `log`,
   `checkpoint`, `restore`, `finish` (propose, or discard on an error). Memory tools default their scope to the
   session's person and thread. Python sessions are context managers (`with` and `async with`).
+- LangGraph (Python): `forkbase.integrations.langgraph` (`pip install "forkbase[langgraph]"`). `ForkbaseSaver` keeps
+  LangGraph's checkpoints on Forkbase threads; `with_forkbase_run(graph, fb)` works each thread in one run, proposed
+  when the graph ends, kept open across an `interrupt()` and discarded on an exception; invoking from an earlier
+  checkpoint restores the run's data there before the replay; `ForkbaseStore` is LangGraph's store on Forkbase
+  memory, its writes staged with the run. Example: `examples/langgraph-support`; docs: `docs/frameworks/langgraph.md`.
 
 ## 0.10.0 (2026-12-08)
 
