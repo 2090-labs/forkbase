@@ -443,6 +443,8 @@ means after that whole millisecond.
 | `memory.applied` | a merged run's memory changes were applied |
 | `effect.<channel>` | a side effect a merge queued, delivered after the merge landed |
 | `job.succeeded`, `job.failed` | a job ended (see [Jobs](jobs.md)) |
+| `account.linked`, `account.unlinked` | a person linked or unlinked their own account (see [Gateway](gateway.md#peoples-own-accounts)) |
+| `account.needs_relink` | a provider refused an account's refresh: the person links it again |
 
 Subscribe a URL:
 

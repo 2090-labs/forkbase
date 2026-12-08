@@ -11,7 +11,23 @@ use serde_json::{Map, Value, json};
 use std::time::Duration;
 
 /// The kinds of connection.
-pub const KINDS: [&str; 7] = ["anthropic", "openai", "openai_compatible", "slack", "smtp", "http", "mcp"];
+pub const KINDS: [&str; 12] = [
+    "anthropic",
+    "openai",
+    "openai_compatible",
+    "slack",
+    "smtp",
+    "http",
+    "mcp",
+    "oauth_google",
+    "oauth_microsoft",
+    "oauth_github",
+    "oauth_slack",
+    "oauth2",
+];
+
+/// The kinds that are an OAuth app people link their own accounts through (`/gateway/v1/accounts`).
+pub const OAUTH_KINDS: [&str; 5] = ["oauth_google", "oauth_microsoft", "oauth_github", "oauth_slack", "oauth2"];
 
 /// A field: its name, whether it must be given, and what it holds.
 #[derive(Clone, Copy, PartialEq)]
@@ -20,6 +36,8 @@ enum Is {
     Url,
     Port,
     Flag,
+    /// A list of scopes: words without spaces or commas.
+    Scopes,
 }
 
 struct Field(&'static str, bool, Is);
@@ -64,6 +82,59 @@ fn fields(kind: &str) -> Option<(&'static [Field], &'static [Field])> {
             &[Field("base_url", true, Url), Field("header_name", false, Text), Field("allow_private", false, Flag)],
         ),
         "mcp" => (&[Field("bearer_token", false, Text)], &[Field("url", true, Url), Field("allow_private", false, Flag)]),
+        // an OAuth app: its endpoints have defaults per provider, which a field given replaces (a GitHub Enterprise
+        // server, a stand-in in tests)
+        "oauth_google" | "oauth_github" => (
+            &[Field("client_secret", true, Text)],
+            &[
+                Field("client_id", true, Text),
+                Field("scopes", false, Scopes),
+                Field("auth_url", false, Url),
+                Field("token_url", false, Url),
+                Field("api_base_url", false, Url),
+                Field("userinfo_url", false, Url),
+                Field("revoke_url", false, Url),
+                Field("allow_private", false, Flag),
+            ],
+        ),
+        "oauth_microsoft" => (
+            &[Field("client_secret", true, Text)],
+            &[
+                Field("client_id", true, Text),
+                Field("tenant", false, Text),
+                Field("scopes", false, Scopes),
+                Field("auth_url", false, Url),
+                Field("token_url", false, Url),
+                Field("api_base_url", false, Url),
+                Field("userinfo_url", false, Url),
+                Field("allow_private", false, Flag),
+            ],
+        ),
+        "oauth_slack" => (
+            &[Field("client_secret", true, Text)],
+            &[
+                Field("client_id", true, Text),
+                Field("user_scopes", false, Scopes),
+                Field("auth_url", false, Url),
+                Field("token_url", false, Url),
+                Field("api_base_url", false, Url),
+                Field("allow_private", false, Flag),
+            ],
+        ),
+        "oauth2" => (
+            &[Field("client_secret", true, Text)],
+            &[
+                Field("client_id", true, Text),
+                Field("auth_url", true, Url),
+                Field("token_url", true, Url),
+                Field("api_base_url", true, Url),
+                Field("userinfo_url", false, Url),
+                Field("revoke_url", false, Url),
+                Field("scopes", false, Scopes),
+                Field("pkce", false, Flag),
+                Field("allow_private", false, Flag),
+            ],
+        ),
         _ => return None,
     })
 }
@@ -73,7 +144,7 @@ fn default_base(kind: &str) -> Option<&'static str> {
     match kind {
         "anthropic" => Some("https://api.anthropic.com"),
         "openai" => Some("https://api.openai.com"),
-        "slack" => Some("https://slack.com/api"),
+        "slack" | "oauth_slack" => Some("https://slack.com/api"),
         _ => None,
     }
 }
@@ -117,6 +188,24 @@ fn check(kind: &str, given: &Value, list: &[Field], what: &str, partial: bool) -
                 _ => return Err(Fail::bad(format!("{what}.{name}: a port, 1 to 65535"))),
             },
             Is::Flag => Value::Bool(v.as_bool().ok_or_else(|| Fail::bad(format!("{what}.{name}: true or false")))?),
+            Is::Scopes => {
+                let bad = || Fail::bad(format!("{what}.{name}: a list of scopes, each without spaces or commas"));
+                let list = v.as_array().ok_or_else(bad)?;
+                if list.len() > 100 {
+                    return Err(bad());
+                }
+                let mut out = vec![];
+                for x in list {
+                    let s = x.as_str().ok_or_else(bad)?;
+                    if s.is_empty() || s.len() > 300 || s.chars().any(|c| c.is_whitespace() || c == ',' || c.is_control()) {
+                        return Err(bad());
+                    }
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+                json!(out)
+            }
         };
         out.insert(name.to_string(), v);
     }
@@ -502,6 +591,19 @@ impl Connections {
                     req = req.bearer_auth(t);
                 }
                 status(req.send().await.map_err(|e| net_words(&e))?.status())
+            }
+            k if OAUTH_KINDS.contains(&k) => {
+                // the token endpoint answers a request with no grant with a 4xx: it is there
+                let ep = crate::accounts::Endpoints::of(conn)?;
+                let u = get_url(&ep.token)?;
+                let client = net::client_for(&u, self.allow_private(conn), timeout).await?;
+                let res = client.post(u).header("accept", "application/json").form(&[("grant_type", "authorization_code")]).send().await.map_err(|e| net_words(&e))?;
+                let s = res.status();
+                if s.is_server_error() {
+                    Err(format!("the token endpoint answered HTTP {}", s.as_u16()))
+                } else {
+                    Ok(format!("the token endpoint answers (HTTP {}); people link accounts with it at /gateway/v1/accounts/link", s.as_u16()))
+                }
             }
             k => Err(format!("{k} connections can't be tested")),
         }

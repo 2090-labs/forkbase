@@ -224,6 +224,8 @@ pub async fn delete_user(db: &Db, id: &str) -> Res<bool> {
     )
     .await?;
     tx.execute("delete from auth.mfa_factors where user_id = $1", &[&id]).await?;
+    // the accounts they linked (the gateway's): their tokens go with them
+    tx.execute("delete from gateway.accounts where user_id = $1", &[&id]).await?;
     let n = tx.execute("delete from auth.users where id = $1", &[&id]).await?;
     tx.commit().await?;
     Ok(n > 0)

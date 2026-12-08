@@ -200,6 +200,11 @@ U: a signed-in person, on their own memories only. R: a run's token (writes stag
 | POST | `/actions/{id}/retry`, `/actions/{id}/dismiss` | S |
 | GET | `/prices` | S |
 | PUT, DELETE | `/prices/{model}` | S |
+| POST | `/accounts/link` (`{provider, scopes?, redirect_to?, user_id?}`: the consent URL) | U, S |
+| GET | `/accounts/callback` (the provider sends the browser back here) | — |
+| GET | `/accounts?user_id=&provider=` (a person: their own) | U, S |
+| GET, DELETE | `/accounts/{id}` (`DELETE` revokes at the provider) | U, S |
+| POST | `/accounts/{id}/test` | U, S |
 
 ## `/llm/v1`
 

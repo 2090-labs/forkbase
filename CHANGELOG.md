@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- People's own accounts: OAuth connection kinds `oauth_google`, `oauth_microsoft`, `oauth_github`, `oauth_slack` and
+  `oauth2`, and `/gateway/v1/accounts`: a person links their account (consent URL with PKCE and a sealed state that
+  works once, scopes within the app's, `redirect_to` on the sign-in allowlist), Forkbase keeps the tokens sealed with
+  the scopes the provider granted, refreshes them one caller at a time, marks an account `needs_relink` when a
+  refresh is refused, and revokes at the provider on unlink. Events `account.linked`, `account.unlinked`,
+  `account.needs_relink`. Deleting a person deletes their accounts. Migration `0040` adds `gateway.accounts`.
+
 ## 0.11.0 (2026-12-08)
 
 - Run-scoped MCP: a run's `fbr_` token works on `/mcp` with tools for that run only (`describe_schema`, `sql_query`,
