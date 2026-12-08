@@ -372,7 +372,7 @@ async fn runs_flow(r: &forkbase::Running) {
         .post(format!("{}/platform/v1/sql", t.base))
         .header("apikey", &t.service)
         .bearer_auth(&t.service)
-        .json(&json!({ "query": "create table notes (id int primary key, body text)" }))
+        .json(&json!({ "query": "create table notes (id int primary key, body text); grant select, insert on notes to authenticated" }))
         .send()
         .await
         .unwrap();

@@ -288,7 +288,7 @@ pub async fn stage(app: &App, run: &str, op: &str, id: &str, payload: Value, act
         let r = c
             .execute(
                 "insert into memory.pending (run_id, seq, op, memory_id, payload, created_at) \
-                 select $1, $2, $3, $4, cast($5::text as jsonb), $6 \
+                 select $1::text, $2::int, $3::text, $4::text, cast($5::text as jsonb), $6::bigint \
                  where exists (select 1 from agents.runs where id = $1 and status = 'open')",
                 &[&run, &seq, &op, &id, &payload.to_string(), &now_ms()],
             )
