@@ -479,7 +479,7 @@ impl Agents {
         let mut actions = crate::actions::describe(&effects, &rules);
         let mut problems = rules.problems(&effects);
         // what it does with people's own accounts: only its own person's, linked and usable
-        match self.account_problems(&run, &mut actions).await {
+        match self.account_problems(&run, &rules, &mut actions).await {
             Ok(why) => {
                 for w in why {
                     if !problems.contains(&w) {

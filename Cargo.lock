@@ -723,6 +723,7 @@ name = "fb-agents"
 version = "0.11.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "fb-auth",
  "fb-core",
  "fb-db",

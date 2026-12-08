@@ -13,6 +13,7 @@ use crate::net;
 use crate::send::{Sent, by_status};
 use axum::http::StatusCode;
 use fb_agents::accounts::{Linked, person_of, resolve};
+use fb_agents::account_actions::{self as typed, Call};
 use fb_agents::actions::{ACCOUNT_HTTP, ACCOUNT_READ, Action, clean_path, valid_name};
 use fb_agents::guardrails::{Act, Dir, Hit, HitCtx};
 use fb_agents::{Agents, Fail, Res, Who};
@@ -36,6 +37,15 @@ fn api_url(a: &Access, path: &str) -> Result<url::Url, String> {
         return Err("the path leaves the provider's API".into());
     }
     Ok(u)
+}
+
+/// A typed action goes only through its own provider's kind of connection (`google.*` through `oauth_google`).
+fn check_kind(a: &Access, c: &Call) -> Result<(), String> {
+    let want = format!("oauth_{}", c.family);
+    if a.conn.kind != want {
+        return Err(format!("{} goes through an {want} connection; {} is {}", c.name, c.provider, a.conn.kind));
+    }
+    Ok(())
 }
 
 /// Reads at most `max` bytes of a response's body: (the bytes, whether there was more).
@@ -75,14 +85,30 @@ impl Accounts {
         Ok(())
     }
 
-    /// `POST /accounts/request` (`account_request`): a GET under `provider`'s API with the run's person's account, made
-    /// at once. `{run, provider, account?, path}`; a run's token gives its own run.
+    /// `POST /accounts/request`: a read with the run's person's account, made at once. `{run, provider, account?, path}`
+    /// (`account_request`: a GET under the provider's API) or `{run, action, args}` (a typed read such as
+    /// `google.calendar.list_events`, its answer shaped small); a run's token gives its own run.
     pub async fn request(&self, agents: &Agents, who: &Who, req: &Value) -> Res<Value> {
         for k in req.as_object().into_iter().flatten().map(|(k, _)| k) {
-            if !matches!(k.as_str(), "run" | "provider" | "account" | "path") {
-                return Err(Fail::bad(format!("{k} isn't a field of a request (run, provider, account, path)")));
+            if !matches!(k.as_str(), "run" | "provider" | "account" | "path" | "action" | "args") {
+                return Err(Fail::bad(format!("{k} isn't a field of a request (run, provider, account, path; or run, action, args)")));
             }
         }
+        // a typed read: its request made from its arguments
+        let call: Option<Call> = match req["action"].as_str() {
+            None if req["action"].is_null() => None,
+            None => return Err(Fail::bad("action: a typed read's name, such as google.calendar.list_events")),
+            Some(name) => match typed::typed(name) {
+                None => return Err(Fail::bad(format!("{name} isn't a typed action ({})", typed::TYPED.iter().filter(|t| !t.2).map(|t| t.0).collect::<Vec<_>>().join(", ")))),
+                Some((_, _, true)) => {
+                    return Err(Fail::bad(format!("{name} is a write: a run queues it (NOTIFY ON MERGE \"{name}\", '{{...}}') and it is sent after the merge")));
+                }
+                Some(_) => {
+                    let args = if req["args"].is_null() { json!({}) } else { req["args"].clone() };
+                    Some(typed::parse(name, &args).map_err(Fail::bad)?)
+                }
+            },
+        };
         let run_id = match (who, req["run"].as_str()) {
             (Who::Run(r), Some(x)) if x != r => return Err(Fail::forbidden("a run's token reads for its own run only")),
             (Who::Run(r), _) => r.clone(),
@@ -93,18 +119,28 @@ impl Accounts {
         if run.status != "open" {
             return Err(Fail::conflict("not_open", format!("run {run_id} is {}: a read with an account needs an open run", run.status)));
         }
-        let provider = req["provider"].as_str().filter(|p| valid_name(p)).ok_or_else(|| Fail::bad("provider: the OAuth connection's name"))?;
-        let account = match &req["account"] {
-            Value::Null => None,
-            Value::String(s) => Some(s.as_str()),
-            _ => return Err(Fail::bad("account: an account's id")),
+        let (provider, account, path, name): (&str, Option<&str>, String, &str) = match &call {
+            Some(c) => (c.provider.as_str(), c.account.as_deref(), c.path.clone(), c.name),
+            None => {
+                let provider =
+                    req["provider"].as_str().filter(|p| valid_name(p)).ok_or_else(|| Fail::bad("provider: the OAuth connection's name"))?;
+                let account = match &req["account"] {
+                    Value::Null => None,
+                    Value::String(s) => Some(s.as_str()),
+                    _ => return Err(Fail::bad("account: an account's id")),
+                };
+                let path = clean_path(
+                    req["path"].as_str().ok_or_else(|| Fail::bad("path: a path under the provider's API, such as /calendar/v3/users/me/calendarList"))?,
+                )
+                .map_err(Fail::bad)?;
+                (provider, account, path, ACCOUNT_READ)
+            }
         };
-        let path = clean_path(req["path"].as_str().ok_or_else(|| Fail::bad("path: a path under the provider's API, such as /calendar/v3/users/me/calendarList"))?)
-            .map_err(Fail::bad)?;
         let rules = agents.run_rules(&run_id).await?;
         rules.usable()?;
-        if !rules.accounts.allows_read(provider, ACCOUNT_READ) {
-            return Err(Fail::forbidden(format!("the policy's [forkbase.accounts] doesn't allow account_request on {provider}")));
+        if !rules.accounts.allows_read(provider, name) {
+            let shown = if name == ACCOUNT_READ { "account_request" } else { name };
+            return Err(Fail::forbidden(format!("the policy's [forkbase.accounts] doesn't allow {shown} on {provider}")));
         }
         let person = person_of(&run.act_as)
             .ok_or_else(|| Fail::forbidden(format!("run {run_id} acts for no person: an account is used only in a run that acts for its person (act_as)")))?;
@@ -112,6 +148,13 @@ impl Accounts {
             let c = self.db.conn().await?;
             resolve(&c, &person, provider, account).await?.map_err(|why| Fail::conflict("no_account", why))?
         };
+        // a typed read goes only through its own kind of connection
+        if let Some(c) = &call {
+            let kind = self.connections.get(provider).await?.map(|k| k.kind).unwrap_or_default();
+            if kind != format!("oauth_{}", c.family) {
+                return Err(Fail::bad(format!("{} goes through an oauth_{} connection; {provider} is {kind}", c.name, c.family)));
+            }
+        }
         let actor = who.actor();
         let ctx = HitCtx { run: Some(run_id.clone()), actor: actor.clone(), policy: run.policy.clone(), ..Default::default() };
         let g = &rules.guardrails;
@@ -136,7 +179,7 @@ impl Accounts {
             .with(json!({ "retry_after_s": wait.as_secs().max(1) })));
         }
         let t = std::time::Instant::now();
-        let out = self.read(agents, &linked, &path).await;
+        let out = self.read(agents, &linked, &path, call.as_ref()).await;
         let (ok, line, status) = match &out {
             Ok(v) => {
                 let s = v["status"].as_u64().unwrap_or(0);
@@ -151,7 +194,7 @@ impl Accounts {
             Some(t.elapsed()),
             Some(&actor),
             line,
-            json!({ "provider": provider, "account": linked.id, "path": bare(&path), "status": status }),
+            json!({ "provider": provider, "account": linked.id, "path": bare(&path), "status": status, "action": call.as_ref().map(|c| c.name) }),
         );
         let mut v = out?;
         // text from outside: the policy's injection rule hears about it; the run is told what it holds either way
@@ -165,10 +208,39 @@ impl Accounts {
         Ok(v)
     }
 
-    /// The GET itself: `{provider, account, status, body, truncated, untrusted}`.
-    async fn read(&self, agents: &Agents, linked: &Linked, path: &str) -> Res<Value> {
+    /// The GET itself: `{provider, account, status, body, truncated, untrusted}`; a typed read's body shaped small.
+    async fn read(&self, agents: &Agents, linked: &Linked, path: &str, call: Option<&Call>) -> Res<Value> {
         let a = self.access(&linked.id, Some(&linked.user_id), Some(agents)).await?;
-        let u = api_url(&a, path).map_err(Fail::bad)?;
+        if let Some(c) = call {
+            check_kind(&a, c).map_err(Fail::bad)?;
+        }
+        let (status, mut body, truncated) = self.get(&a, path).await?;
+        if let Some(c) = call
+            && (200..300).contains(&status)
+        {
+            body = typed::shape(c.name, &body);
+            // Gmail's search gives ids: each message's subject, sender, date and snippet, one GET each
+            if c.name == "google.gmail.search" {
+                let mut list = vec![];
+                for m in body["messages"].as_array().cloned().unwrap_or_default() {
+                    let id = m["id"].as_str().unwrap_or_default();
+                    match self.get(&a, &typed::gmail_metadata_path(id)).await {
+                        Ok((s, v, _)) if (200..300).contains(&s) => list.push(typed::gmail_message(&v)),
+                        _ => list.push(m),
+                    }
+                }
+                body = json!({ "messages": list });
+            }
+        }
+        Ok(json!({
+            "provider": linked.provider, "account": linked.account, "status": status, "body": body, "truncated": truncated,
+            "untrusted": true,
+        }))
+    }
+
+    /// One GET with the account's token: (status, body as JSON or text, whether it was cut).
+    async fn get(&self, a: &Access, path: &str) -> Res<(u16, Value, bool)> {
+        let u = api_url(a, path).map_err(Fail::bad)?;
         let client = net::client_for(&u, self.connections.allow_private(&a.conn), TIMEOUT).await.map_err(|e| provider_fail("can't reach the provider", e))?;
         let res = client
             .get(u)
@@ -181,17 +253,17 @@ impl Accounts {
         let (bytes, truncated) = body_upto(res, self.read_max).await.map_err(|e| provider_fail("the provider's answer broke off", net_words(&e)))?;
         let text = String::from_utf8_lossy(&bytes).to_string();
         let body = if truncated { Value::String(text) } else { serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)) };
-        Ok(json!({
-            "provider": linked.provider, "account": linked.account, "status": status, "body": body, "truncated": truncated,
-            "untrusted": true,
-        }))
+        Ok((status, body, truncated))
     }
 
     /// Sends an `account.http` action (effect `effect`) of run `run`, for the actions' executor: again checked against
     /// the run's person and its policy's providers, as a world can queue any effect.
     pub(crate) async fn send_action(&self, agents: Option<&Agents>, run: Option<&str>, action: &Action) -> Sent {
-        let Action::Account { provider, account, method, path, body, headers } = action else {
-            return Sent::Failed("not a request with an account".into());
+        let empty = std::collections::BTreeMap::new();
+        let (provider, account, method, path, body, headers, call) = match action {
+            Action::Account { provider, account, method, path, body, headers } => (provider, account, method.as_str(), path, body, headers, None),
+            Action::Typed(c) => (&c.provider, &c.account, c.method, &c.path, &c.body, &empty, Some(c.as_ref())),
+            _ => return Sent::Failed("not a request with an account".into()),
         };
         let (Some(agents), Some(run)) = (agents, run) else {
             return Sent::Failed("a request with a person's account is made for a run".into());
@@ -227,6 +299,11 @@ impl Accounts {
             Err(f) if matches!(f.code, "needs_relink" | "not_found" | "bad_request") => return Sent::Failed(f.message),
             Err(f) => return Sent::Again { error: f.message, after: None },
         };
+        if let Some(c) = call
+            && let Err(e) = check_kind(&a, c)
+        {
+            return Sent::Failed(e);
+        }
         let u = match api_url(&a, path) {
             Ok(u) => u,
             Err(e) => return Sent::Failed(e),
@@ -253,12 +330,34 @@ impl Accounts {
         }
         let (bytes, _) = body_upto(res, WRITE_ANSWER_MAX).await.unwrap_or_default();
         let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        let id = match &v["id"] {
-            Value::String(s) => json!(s),
-            Value::Number(n) => json!(n),
-            _ => Value::Null,
-        };
-        Sent::Done(json!({ "status": status.as_u16(), "id": id, "provider": provider, "account": linked.account, "channel": ACCOUNT_HTTP }))
+        // Slack answers 200 with ok: false
+        if call.is_some_and(|c| c.family == "slack") && v["ok"] != true {
+            let error = v["error"].as_str().unwrap_or("not ok").to_string();
+            return match error.as_str() {
+                "ratelimited" | "internal_error" | "fatal_error" | "service_unavailable" | "request_timeout" => {
+                    Sent::Again { error: format!("Slack says {error}"), after: None }
+                }
+                _ => Sent::Failed(format!("Slack says {error}")),
+            };
+        }
+        let mut out = json!({ "status": status.as_u16(), "provider": provider, "account": linked.account });
+        match call {
+            Some(c) => {
+                out["channel"] = json!(c.name);
+                for (k, x) in typed::kept(c, &v).as_object().into_iter().flatten() {
+                    out[k] = x.clone();
+                }
+            }
+            None => {
+                out["channel"] = json!(ACCOUNT_HTTP);
+                out["id"] = match &v["id"] {
+                    Value::String(s) => json!(s),
+                    Value::Number(n) => json!(n),
+                    _ => Value::Null,
+                };
+            }
+        }
+        Sent::Done(out)
     }
 }
 

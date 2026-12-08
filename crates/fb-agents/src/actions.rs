@@ -30,7 +30,12 @@ pub const ACCOUNT_READ: &str = "account.request";
 /// Whether Forkbase performs effects on `channel`: the three above, and `tool.<id>` (a write tool of the tool gateway,
 /// called once the run merges).
 pub fn built_in(channel: &str) -> bool {
-    CHANNELS.contains(&channel) || tool_channel(channel).is_some()
+    CHANNELS.contains(&channel) || tool_channel(channel).is_some() || crate::account_actions::is_typed_write(channel)
+}
+
+/// Whether `channel` acts with a person's account: `account.http` or a typed write (`google.gmail.send`).
+pub fn account_channel(channel: &str) -> bool {
+    channel == ACCOUNT_HTTP || crate::account_actions::is_typed_write(channel)
 }
 
 /// The tool a `tool.<id>` channel calls.
@@ -65,6 +70,8 @@ pub enum Action {
     /// A request to a provider's API with a person's linked account: `provider` is the OAuth connection's name,
     /// `account` an account id when the person has more than one there.
     Account { provider: String, account: Option<String>, method: String, path: String, body: Option<Value>, headers: BTreeMap<String, String> },
+    /// A typed action with a person's account (`google.gmail.send`), checked into its request.
+    Typed(Box<crate::account_actions::Call>),
 }
 
 /// An effect's payload as JSON: the engine gives it as text.
@@ -75,7 +82,7 @@ pub fn payload_of(v: &Value) -> Value {
     }
 }
 
-fn text_field(p: &Value, key: &str, max: usize, required: bool) -> Result<Option<String>, String> {
+pub(crate) fn text_field(p: &Value, key: &str, max: usize, required: bool) -> Result<Option<String>, String> {
     match &p[key] {
         Value::Null if required => Err(format!("{key} is missing")),
         Value::Null => Ok(None),
@@ -86,7 +93,7 @@ fn text_field(p: &Value, key: &str, max: usize, required: bool) -> Result<Option
     }
 }
 
-fn no_breaks(key: &str, s: &str) -> Result<(), String> {
+pub(crate) fn no_breaks(key: &str, s: &str) -> Result<(), String> {
     if s.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
         return Err(format!("{key} has a line break"));
     }
@@ -196,6 +203,9 @@ impl Action {
             return Err("its payload isn't a JSON object".into());
         }
         let p = payload;
+        if crate::account_actions::is_typed_write(channel) {
+            return crate::account_actions::parse(channel, p).map(|c| Action::Typed(Box::new(c)));
+        }
         if let Some(id) = channel.strip_prefix("tool.") {
             if !valid_tool_id(id) {
                 return Err(format!("{id:?} isn't a tool's id"));
@@ -293,6 +303,7 @@ impl Action {
             Action::Http { .. } => "http.request",
             Action::Tool { .. } => "tool",
             Action::Account { .. } => ACCOUNT_HTTP,
+            Action::Typed(c) => c.name,
         }
     }
 
@@ -303,7 +314,7 @@ impl Action {
             Action::Email { .. } => "smtp",
             Action::Http { .. } => "http",
             Action::Tool { .. } => "mcp",
-            Action::Account { .. } => "oauth",
+            Action::Account { .. } | Action::Typed(_) => "oauth",
         }
     }
 
@@ -314,6 +325,7 @@ impl Action {
             Action::Http { connection, .. } => Some(connection),
             Action::Tool { id, .. } => id.split_once("__").map(|(c, _)| c),
             Action::Account { provider, .. } => Some(provider),
+            Action::Typed(c) => Some(&c.provider),
         }
     }
 
@@ -330,6 +342,7 @@ impl Action {
             Action::Account { provider, method, path, .. } => {
                 vec![format!("{provider}:{method} {}", path.split('?').next().unwrap_or(path))]
             }
+            Action::Typed(c) => vec![format!("{}:{}", c.provider, c.name)],
         }
     }
 
@@ -345,6 +358,7 @@ impl Action {
             Action::Http { connection, method, path, .. } => format!("{method} {path} on {connection}"),
             Action::Tool { id, arguments } => format!("call {id}: {}", cut(&arguments.to_string())),
             Action::Account { provider, method, path, .. } => format!("{method} {path} on {provider}, as the person"),
+            Action::Typed(c) => c.summary.clone(),
         }
     }
 }
@@ -775,7 +789,7 @@ impl Rules {
             }
             match Action::parse(channel, &payload_of(&e["payload"])) {
                 // an account's write never goes unchecked: a payload that isn't valid holds the run whatever the policy
-                Err(why) if self.hold_invalid || channel == ACCOUNT_HTTP => add(format!("its {channel} effect isn't valid: {why}")),
+                Err(why) if self.hold_invalid || account_channel(channel) => add(format!("its {channel} effect isn't valid: {why}")),
                 Err(_) => {}
                 Ok(Action::Tool { id, .. }) => {
                     if !self.allows_tool(&id) {
@@ -785,6 +799,12 @@ impl Rules {
                 Ok(Action::Account { provider, .. }) => {
                     writes += 1;
                     if let Some(why) = self.accounts.write_problem(&provider, ACCOUNT_HTTP) {
+                        add(why);
+                    }
+                }
+                Ok(Action::Typed(c)) => {
+                    writes += 1;
+                    if let Some(why) = self.accounts.write_problem(&c.provider, c.name) {
                         add(why);
                     }
                 }

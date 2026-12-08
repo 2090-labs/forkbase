@@ -11,6 +11,10 @@
 //! is held, shown with "acts as", approved and sent once, or rejected and never sent; too many writes hold the run; a
 //! run for another person, a run for nobody and a policy without the provider are refused; the per-minute limit; the
 //! ledger keeps the path and status, not the content.
+//!
+//! Typed actions (`typed_actions`): through an `oauth_google` connection, typed reads give small shapes (calendar
+//! events; Gmail messages with their subject); a typed write is sent once with only its ids kept; an email outside the
+//! person's domain is held (`external_recipients`); a typed action through another kind of connection is refused.
 
 use crate::common::*;
 use axum::body::Bytes;
@@ -46,6 +50,8 @@ struct Stub {
     issued: Vec<String>,
     /// what the fake API was sent: (token, body)
     sent: Vec<(String, Value)>,
+    /// what the fake Google API was sent: ("METHOD /path?query", body)
+    typed: Vec<(String, Value)>,
 }
 
 /// The access token on a request, if it is good now.
@@ -66,7 +72,7 @@ fn form(b: &Bytes) -> HashMap<String, String> {
 async fn stub() -> (String, Arc<Mutex<Stub>>) {
     let state: Arc<Mutex<Stub>> = Arc::new(Mutex::new(Stub { code_expires_in: 3600, ..Default::default() }));
     let (s1, s2, s3, s4) = (state.clone(), state.clone(), state.clone(), state.clone());
-    let (s5, s6, s7) = (state.clone(), state.clone(), state.clone());
+    let (s5, s6, s7, s8) = (state.clone(), state.clone(), state.clone(), state.clone());
     let app = axum::Router::new()
         .route(
             "/authorize",
@@ -203,7 +209,42 @@ async fn stub() -> (String, Arc<Mutex<Stub>>) {
                     axum::Json(json!({ "id": id, "body": "the whole message, which Forkbase doesn't keep" })).into_response()
                 }
             }),
-        );
+        )
+        // a fake Google API under /gapi
+        .fallback(move |m: axum::http::Method, u: axum::http::Uri, h: HeaderMap, b: Bytes| {
+            let st = s8.clone();
+            async move {
+                let path = u.path().to_string();
+                if !path.starts_with("/gapi/") {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                if good_token(&st, &h).is_none() {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                match (m.as_str(), path.as_str()) {
+                    ("GET", "/gapi/calendar/v3/calendars/primary/events") => axum::Json(json!({ "kind": "calendar#events", "etag": "x", "items": [
+                        { "id": "ev1", "summary": "Standup", "start": { "dateTime": "2026-12-09T09:00:00Z" }, "end": { "dateTime": "2026-12-09T09:15:00Z" },
+                          "attendees": [{ "email": "bob@acme.test", "responseStatus": "accepted" }], "creator": { "self": true }, "iCalUID": "long-id" }] }))
+                    .into_response(),
+                    ("GET", "/gapi/gmail/v1/users/me/messages") => {
+                        axum::Json(json!({ "messages": [{ "id": "m1", "threadId": "t1" }], "resultSizeEstimate": 1 })).into_response()
+                    }
+                    ("GET", "/gapi/gmail/v1/users/me/messages/m1") => axum::Json(json!({ "id": "m1", "threadId": "t1", "snippet": "See you at 10",
+                        "payload": { "headers": [{ "name": "Subject", "value": "Standup moved" }, { "name": "From", "value": "bob@acme.test" }] } }))
+                    .into_response(),
+                    ("POST", _) | ("PATCH", _) | ("DELETE", _) => {
+                        let mut s = st.lock().unwrap();
+                        let what = format!("{m} {path}?{}", u.query().unwrap_or(""));
+                        s.typed.push((what, serde_json::from_slice(&b).unwrap_or(Value::Null)));
+                        let n = s.typed.len();
+                        axum::Json(json!({ "id": format!("g-{n}"), "threadId": "t9", "htmlLink": format!("https://calendar.test/e/{n}"),
+                                           "labelIds": ["SENT"], "raw": "the whole message, which Forkbase doesn't keep" }))
+                        .into_response()
+                    }
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -294,7 +335,11 @@ async fn flow(mode: DbMode) {
     );
     std::fs::create_dir_all(data.join("policies")).unwrap();
     for (name, text) in [
-        ("assistant", "max_rows = 100\n[forkbase.accounts]\nproviders = [\"acme\"]\nread = [\"account_request\"]\nwrite = [\"account.http\"]\nmax_writes = 1\n"),
+        (
+            "assistant",
+            "max_rows = 100\n[forkbase.accounts]\nproviders = [\"acme\", \"google\"]\nread = [\"account_request\", \"google.calendar.*\", \"google.gmail.search\"]\n\
+             write = [\"account.http\", \"google.calendar.create_event\", \"google.gmail.send\"]\nmax_writes = 1\n",
+        ),
         ("reviewed", "max_rows = 100\n[forkbase.accounts]\nproviders = [\"acme\"]\nread = [\"account_request\"]\nreview = [\"account.http\"]\n"),
         ("plain", "max_rows = 100\n"),
     ] {
@@ -437,6 +482,7 @@ async fn flow(mode: DbMode) {
 
     if engine_at_least((0, 9, 2)) {
         in_runs(&t, &st, &alice, &bob, &account).await;
+        typed_actions(&t, &st, &alice, &oauth).await;
     }
 
     // the provider said no at consent: back on the app's page with its error, nothing kept
@@ -453,7 +499,8 @@ async fn flow(mode: DbMode) {
     let (s, v) = t.call(M::DELETE, &format!("/gateway/v1/accounts/{account}"), &alice, None).await;
     assert_eq!((s, v["revoked"].as_bool()), (200, Some(true)), "{v}");
     assert!(st.lock().unwrap().revoked.iter().any(|x| x.starts_with("stubtok-rt-")), "the refresh token was revoked");
-    assert_eq!(t.call(M::GET, "/gateway/v1/accounts", &alice, None).await.1["accounts"], json!([]));
+    let left = t.call(M::GET, "/gateway/v1/accounts", &alice, None).await.1;
+    assert!(!left["accounts"].as_array().unwrap().iter().any(|a| a["id"] == json!(account)), "{left}");
     assert_eq!(t.events("account.unlinked").await.len(), 1);
 
     // deleting a person deletes their accounts
@@ -648,6 +695,87 @@ async fn in_runs(t: &T, st: &Arc<Mutex<Stub>>, alice: &str, bob: &str, account: 
     }
     let v = limited.expect("the limit of 20 a minute");
     assert!(v["code"] == "rate_limited" && v["retry_after_s"].as_u64().is_some_and(|n| n >= 1), "{v}");
+}
+
+async fn typed_actions(t: &T, st: &Arc<Mutex<Stub>>, alice: &str, oauth: &str) {
+    // a Google app, its endpoints pointed at the stand-in
+    let (s, v) = t
+        .svc(M::POST, "/gateway/v1/connections", Some(json!({ "name": "google", "kind": "oauth_google", "secret": { "client_secret": CLIENT_SECRET },
+            "meta": { "client_id": "stub-client", "auth_url": format!("{oauth}/authorize"), "token_url": format!("{oauth}/token"),
+                      "api_base_url": format!("{oauth}/gapi"), "userinfo_url": format!("{oauth}/userinfo"), "revoke_url": format!("{oauth}/revoke"),
+                      "scopes": ["calendar.events", "gmail.send"], "allow_private": true } })))
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let landing = t.link(alice, json!({ "provider": "google", "redirect_to": BACK })).await;
+    assert_eq!(query_of(&landing)["provider"], "google", "{landing}");
+    let ask = |action: &str, args: Value| json!({ "action": action, "args": args });
+
+    // typed reads: small shapes, not the provider's whole answer
+    let (run, token) = t.run_for("assistant", Some(alice)).await;
+    let (s, v) = t.call(M::POST, "/gateway/v1/accounts/request", &token, Some(ask("google.calendar.list_events", json!({ "time_min": "2026-12-09T00:00:00Z" })))).await;
+    assert_eq!((s, v["status"].as_u64()), (200, Some(200)), "{v}");
+    let ev = &v["body"]["events"][0];
+    assert_eq!((ev["summary"].as_str(), ev["start"].as_str(), ev["attendees"][0].as_str()), (Some("Standup"), Some("2026-12-09T09:00:00Z"), Some("bob@acme.test")), "{v}");
+    assert!(ev.get("iCalUID").is_none() && v["body"].get("etag").is_none(), "{v}");
+    let (s, v) = t.call(M::POST, "/gateway/v1/accounts/request", &token, Some(ask("google.gmail.search", json!({ "q": "from:bob" })))).await;
+    assert_eq!((s, v["body"]["messages"][0]["subject"].as_str()), (200, Some("Standup moved")), "{v}");
+    for (body, code, why) in [
+        (ask("google.gmail.send", json!({ "to": "a@b.co", "subject": "x", "text": "x" })), 400, "a write is queued, not called"),
+        (ask("google.calendar.list_events", json!({ "max": 999 })), 400, "args are checked"),
+        (ask("github.list_issues", json!({ "repo": "a/b" })), 403, "a provider the policy doesn't name"),
+        (ask("google.calendar.list_events", json!({ "provider": "acme" })), 400, "a typed action through another kind of connection"),
+    ] {
+        let (s, v) = t.call(M::POST, "/gateway/v1/accounts/request", &token, Some(body)).await;
+        assert_eq!(s, code, "{why}: {v}");
+    }
+
+    // a typed write: sent once after the merge, keeping the ids and the link
+    let event = json!({ "summary": "Plan 2027", "start": "2026-12-10T15:00:00Z", "end": "2026-12-10T16:00:00Z", "attendees": ["bob@acme.test"] });
+    let (s, v) = t.propose(&run, &token, &format!("insert into public.notes values ('g1'); notify on merge \"google.calendar.create_event\", '{event}'")).await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("merged")), "{v}");
+    let acts = t.settled(&run, 1).await;
+    assert_eq!((acts[0]["status"].as_str(), acts[0]["channel"].as_str()), (Some("done"), Some("google.calendar.create_event")), "{acts:?}");
+    let r = &acts[0]["result"];
+    assert_eq!((r["id"].as_str(), r["htmlLink"].as_str(), r["account"].as_str()), (Some("g-1"), Some("https://calendar.test/e/1"), Some("alice@acme.test")), "{r}");
+    assert!(r.get("raw").is_none() && r.get("labelIds").is_none(), "{r}");
+    {
+        let s = st.lock().unwrap();
+        assert_eq!(s.typed.len(), 1);
+        assert_eq!(s.typed[0].0, "POST /gapi/calendar/v3/calendars/primary/events?sendUpdates=all");
+        assert_eq!((s.typed[0].1["summary"].as_str(), s.typed[0].1["start"]["dateTime"].as_str()), (Some("Plan 2027"), Some("2026-12-10T15:00:00Z")));
+    }
+
+    // an email outside alice's domain: held, with why; inside it: sent
+    let mail = |n: u32, to: &str| {
+        format!(
+            "insert into public.notes values ('g{n}'); notify on merge \"google.gmail.send\", '{}'",
+            json!({ "to": to, "subject": "Quarterly plan", "text": "Attached." })
+        )
+    };
+    let (held, held_token) = t.run_for("assistant", Some(alice)).await;
+    let (s, v) = t.propose(&held, &held_token, &mail(2, "cfo@other.test")).await;
+    assert_eq!((s, v["status"].as_str()), (202, Some("held")), "{v}");
+    assert!(v["reasons"].as_str().unwrap().contains("cfo@other.test outside the person's domain (acme.test)"), "{v}");
+    let (sent, sent_token) = t.run_for("assistant", Some(alice)).await;
+    let (s, v) = t.propose(&sent, &sent_token, &mail(3, "bob@acme.test")).await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("merged")), "{v}");
+    let acts = t.settled(&sent, 1).await;
+    assert_eq!((acts[0]["status"].as_str(), acts[0]["result"]["threadId"].as_str()), (Some("done"), Some("t9")), "{acts:?}");
+    let raw = {
+        let s = st.lock().unwrap();
+        assert_eq!(s.typed.len(), 2, "the held email wasn't sent");
+        assert_eq!(s.typed[1].0, "POST /gapi/gmail/v1/users/me/messages/send?");
+        s.typed[1].1["raw"].as_str().unwrap().to_string()
+    };
+    use base64::Engine;
+    let raw = String::from_utf8(base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw).unwrap()).unwrap();
+    assert!(raw.starts_with("To: bob@acme.test\r\n") && raw.ends_with("Attached."), "{raw}");
+
+    // a payload that isn't valid holds the run
+    let (bad, bad_token) = t.run_for("assistant", Some(alice)).await;
+    let (s, v) = t.propose(&bad, &bad_token, "insert into public.notes values ('g4'); notify on merge \"google.gmail.send\", '{\"to\": \"not an address\"}'").await;
+    assert_eq!((s, v["status"].as_str()), (202, Some("held")), "{v}");
+    assert!(v["reasons"].as_str().unwrap().contains("google.gmail.send effect isn't valid"), "{v}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
