@@ -2,7 +2,7 @@
 //! session's tools in each model API's format, a model loop through the model gateway against a stub provider that
 //! asks for tool calls (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses), each call run in the session's
 //! run, the client's own ledger entries, memory scoped to the session's person and thread, finish (merge) and finish
-//! with an error (discard). Then the runs' ledgers: model calls, tool calls and steps side by side.
+//! with an error (discard). Then the runs' ledgers: model calls, the statements tools ran, and steps side by side.
 
 use crate::common::*;
 use axum::body::Bytes;
@@ -302,7 +302,7 @@ async fn flow(r: &forkbase::Running) {
         let merged = ids["merged"].as_str().unwrap();
         let main = t.main_text("select id, status from tickets order by id").await;
         assert!(main.contains("closed") && !main.contains("broken"), "ticket 1 closed, the discarded run's change gone: {main}");
-        let ledger = t.kinds(merged, &["llm", "tool", "step", "handoff", "checkpoint"]).await;
+        let ledger = t.kinds(merged, &["llm", "sql", "memory.add", "step", "handoff", "checkpoint"]).await;
         let step = ledger.iter().find(|e| e["kind"] == "step").unwrap();
         assert_eq!(step["detail"]["source"], "client", "{step}");
         assert_eq!(ledger.iter().filter(|e| e["kind"] == "llm").count(), 2, "two model calls: {ledger:?}");
@@ -341,7 +341,7 @@ async fn flow(r: &forkbase::Running) {
             assert!(main.contains(id), "ticket {id} closed: {main}");
         }
         assert!(!t.main_text("select id from tickets where status = 'broken'").await.contains('5'), "the discarded run's change is gone");
-        let ledger = t.kinds(merged, &["llm", "tool", "step"]).await;
+        let ledger = t.kinds(merged, &["llm", "sql", "step"]).await;
         let llm: Vec<&Value> = ledger.iter().filter(|e| e["kind"] == "llm").collect();
         assert_eq!(llm.len(), 4, "two Chat Completions and two Responses calls: {ledger:?}");
         assert!(llm.iter().any(|e| e["detail"]["format"] == "openai_responses"), "{llm:?}");
