@@ -14,6 +14,13 @@
   patterns named, path and status on the ledger); writes as the `account.http` action, checked at propose (the
   person's own account, linked and usable; the approval view shows `acts_as`) and sent after the merge.
   `gateway.account_calls_per_minute` limits each person's account at each provider.
+- Typed actions with people's accounts: writes `google.gmail.send`, `google.gmail.draft`,
+  `google.calendar.create_event`, `update_event`, `delete_event`, `microsoft.mail.send`,
+  `microsoft.calendar.create_event`, `github.create_issue`, `github.comment`, `github.create_pr`,
+  `slack.post_as_user` (each its own channel, sent after the merge, keeping only ids and links), and reads
+  `google.calendar.list_events`, `google.gmail.search`, `microsoft.mail.search`, `microsoft.calendar.list_events`,
+  `github.list_issues` (`POST /gateway/v1/accounts/request {action, args}`, shaped small). An email or invitation to
+  an address outside the person's domain holds the run unless `external_recipients = "allow"`.
 
 ## 0.11.0 (2026-12-08)
 

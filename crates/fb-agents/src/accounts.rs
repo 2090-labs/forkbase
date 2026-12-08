@@ -2,7 +2,7 @@
 //! for, and the account an `account.http` action or a read acts as. An account is used only in a run that acts for
 //! its own person (`act_as`); nothing else reaches it, the service key included.
 
-use crate::actions::{ACCOUNT_HTTP, Action, payload_of};
+use crate::actions::{Action, Rules, account_channel, payload_of};
 use crate::runs::Run;
 use crate::{Agents, Res};
 use serde_json::{Value, json};
@@ -59,17 +59,24 @@ impl Agents {
         Ok(person_of(&self.run(id).await?.act_as))
     }
 
-    /// Why the run's `account.http` actions hold it beyond its policy's rules (no person, no such account, one that
-    /// needs linking again), and on each the account it would act as (`acts_as`), for the approval view.
-    pub(crate) async fn account_problems(&self, run: &Run, actions: &mut [Value]) -> Res<Vec<String>> {
+    /// Why the run's actions with people's accounts hold it beyond its policy's rules (no person, no such account, one
+    /// that needs linking again, an email outside the person's domain), and on each the account it would act as
+    /// (`acts_as`), for the approval view.
+    pub(crate) async fn account_problems(&self, run: &Run, rules: &Rules, actions: &mut [Value]) -> Res<Vec<String>> {
         let mut out: Vec<String> = vec![];
-        if !actions.iter().any(|a| a["channel"] == ACCOUNT_HTTP) {
+        let mine = |a: &Value| a["channel"].as_str().is_some_and(account_channel);
+        if !actions.iter().any(mine) {
             return Ok(out);
         }
         let person = person_of(&run.act_as);
         let c = self.db().conn().await?;
-        for a in actions.iter_mut().filter(|a| a["channel"] == ACCOUNT_HTTP) {
-            let Ok(Action::Account { provider, account, .. }) = Action::parse(ACCOUNT_HTTP, &payload_of(&a["payload"])) else { continue };
+        for a in actions.iter_mut().filter(|a| mine(a)) {
+            let channel = a["channel"].as_str().unwrap_or_default().to_string();
+            let (provider, account, recipients) = match Action::parse(&channel, &payload_of(&a["payload"])) {
+                Ok(Action::Account { provider, account, .. }) => (provider, account, vec![]),
+                Ok(Action::Typed(t)) => (t.provider.clone(), t.account.clone(), t.recipients.clone()),
+                _ => continue,
+            };
             let Some(person) = &person else {
                 let why = "an account.http needs a run that acts for a person (act_as)".to_string();
                 if !out.contains(&why) {
@@ -78,7 +85,28 @@ impl Agents {
                 continue;
             };
             match resolve(&c, person, &provider, account.as_deref()).await? {
-                Ok(l) => a["acts_as"] = json!({ "id": l.id, "provider": l.provider, "account": l.account, "user_id": l.user_id }),
+                Ok(l) => {
+                    if rules.accounts.review_external {
+                        let domain = l.account.rsplit_once('@').map(|(_, d)| d.to_ascii_lowercase());
+                        let outside: Vec<&String> =
+                            recipients.iter().filter(|r| r.rsplit_once('@').map(|(_, d)| d.to_ascii_lowercase()) != domain).collect();
+                        if !outside.is_empty() {
+                            let list: Vec<&str> = outside.iter().map(|s| s.as_str()).collect();
+                            let why = format!(
+                                "{channel} goes to {} outside the person's domain{}: held for a person (external_recipients)",
+                                list.join(", "),
+                                domain.map(|d| format!(" ({d})")).unwrap_or_default()
+                            );
+                            if a["problem"].is_null() {
+                                a["problem"] = json!(why);
+                            }
+                            if !out.contains(&why) {
+                                out.push(why);
+                            }
+                        }
+                    }
+                    a["acts_as"] = json!({ "id": l.id, "provider": l.provider, "account": l.account, "user_id": l.user_id });
+                }
                 Err(why) => {
                     if a["problem"].is_null() {
                         a["problem"] = json!(why);

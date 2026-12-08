@@ -3930,6 +3930,38 @@ Without the table a run uses no account. A pattern may end in `*` (`google.calen
 - **Limits.** `gateway.account_calls_per_minute` (60) per person and provider, reads and writes together, on each
   server: a read past it is refused (429, `retry_after_s`), a write waits for the next minute.
 
+#### Typed actions
+
+Typed actions check their arguments, make one request, and keep a small result: a write keeps the ids and links the
+provider gives back, a read a short shape a model can use. A typed read is `POST /gateway/v1/accounts/request {run,
+action, args}`; a typed write is an effect on its own channel, `NOTIFY ON MERGE "google.gmail.send", '{...}'`, sent
+after the merge. `provider` in the args names the OAuth connection (default: the family's name: `google`,
+`microsoft`, `github`, `slack`), and it must be of that family's kind (`oauth_google`...); `account` picks one of the
+person's accounts there. The policy names them in `read`, `write` and `review` (`google.calendar.*` for a family).
+
+| Action | Kind | Arguments | Keeps |
+|---|---|---|---|
+| `google.gmail.send` | write | `to`, `cc?`, `subject`, `text` | `id`, `threadId` |
+| `google.gmail.draft` | write | `to`, `cc?`, `subject`, `text` | `id` |
+| `google.calendar.create_event` | write | `summary`, `start`, `end` (RFC 3339, or a date for all day), `description?`, `location?`, `attendees?`, `calendar?` | `id`, `htmlLink` |
+| `google.calendar.update_event` | write | `event_id`, and any of the above | `id`, `htmlLink` |
+| `google.calendar.delete_event` | write | `event_id`, `calendar?` | |
+| `microsoft.mail.send` | write | `to`, `cc?`, `subject`, `text` or `html` | |
+| `microsoft.calendar.create_event` | write | `summary`, `start`, `end`, `time_zone?` (UTC), `description?`, `location?`, `attendees?` | `id`, `webLink` |
+| `github.create_issue` | write | `repo` (`owner/name`), `title`, `body?`, `labels?` | `number`, `html_url` |
+| `github.comment` | write | `repo`, `number`, `body` | `id`, `html_url` |
+| `github.create_pr` | write | `repo`, `title`, `head`, `base`, `body?`, `draft?` | `number`, `html_url` |
+| `slack.post_as_user` | write | `channel`, `text`, `thread_ts?` | `ts`, `channel` |
+| `google.calendar.list_events` | read | `time_min?`, `time_max?`, `q?`, `max?` (20, up to 50), `calendar?` | `events`: id, summary, start, end, location, organizer, attendees, description, link |
+| `google.gmail.search` | read | `q` (Gmail's search), `max?` (10) | `messages`: id, thread, subject, from, date, snippet |
+| `microsoft.mail.search` | read | `q`, `max?` (10, up to 25) | `messages`: id, subject, from, received, preview, link |
+| `microsoft.calendar.list_events` | read | `start`, `end`, `max?` | `events`: id, summary, start, end, time zone, location, organizer, attendees, link |
+| `github.list_issues` | read | `repo`, `state?` (open, closed, all), `labels?`, `max?` (20, up to 100) | `issues`: number, title, state, author, labels, pull_request, url, updated |
+
+`external_recipients = "review"` (the default) holds a run whose email or invitation (`to`, `cc`, `attendees`) goes
+to an address outside the domain of the account it acts as; `"allow"` lets it merge. A draft isn't sent, so it isn't
+held for its recipients.
+
 ### Functions
 
 A function sees a connection only if it is bound to it: deploy with `"connections": ["slack", "billing"]` and each

@@ -17,6 +17,7 @@
 //! Postgres (its `public` tables with a primary key): merges are written back there, in one checked transaction. A
 //! table made later is taken by attaching again, once no run is open (`workspace`).
 
+pub mod account_actions;
 pub mod accounts;
 pub mod actions;
 mod checkpoints;
@@ -355,7 +356,7 @@ impl Agents {
             "off" => Ok(false),
             // a write tool, or a request with a person's account, is made by Forkbase or by nobody: a webhook holds no
             // token for it
-            _ if actions::tool_channel(channel).is_some() || channel == actions::ACCOUNT_HTTP => Ok(true),
+            _ if actions::tool_channel(channel).is_some() || actions::account_channel(channel) => Ok(true),
             _ => {
                 let c = self.db().conn().await?;
                 let kind = format!("effect.{channel}");

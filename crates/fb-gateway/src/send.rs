@@ -49,7 +49,7 @@ fn request_error(e: &reqwest::Error) -> Sent {
 
 /// Performs `action` (whose effect id is `id`) once.
 pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
-    if let Action::Tool { .. } | Action::Account { .. } = action {
+    if let Action::Tool { .. } | Action::Account { .. } | Action::Typed(_) = action {
         return Sent::Failed("a tool is called by the tool gateway, an account's request by the accounts".into());
     }
     let conn = match conns.pick(action.connection(), action.kind()).await {
@@ -172,7 +172,7 @@ pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
             Sent::Done(json!({ "status": status.as_u16(), "body": body, "truncated": bytes.len() > BODY_MAX }))
         }
         Action::Tool { .. } => Sent::Failed("a tool is called by the tool gateway".into()),
-        Action::Account { .. } => Sent::Failed("a request with a person's account is sent by the accounts".into()),
+        Action::Account { .. } | Action::Typed(_) => Sent::Failed("a request with a person's account is sent by the accounts".into()),
     }
 }
 

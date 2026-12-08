@@ -129,7 +129,7 @@ impl Gateway {
                     Err(_) => Sent::Again { error: "it took too long".into(), after: None },
                 },
             },
-            Ok(a @ Action::Account { .. }) => {
+            Ok(a @ (Action::Account { .. } | Action::Typed(_))) => {
                 match tokio::time::timeout(crate::send::TIMEOUT + Duration::from_secs(20), self.accounts().send_action(self.agents(), run, &a)).await {
                     Ok(s) => s,
                     Err(_) => Sent::Again { error: "it took too long".into(), after: None },
