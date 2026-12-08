@@ -14,7 +14,7 @@ What the machine needs: [Requirements](requirements.md). Docker Engine 20.10+ wi
 | | |
 |---|---|
 | Name | `ghcr.io/2090-labs/forkbase` |
-| Tags | the version, such as `0.10.0`, and `latest`. Pin the version in anything you keep |
+| Tags | the version, such as `0.11.0`, and `latest`. Pin the version in anything you keep |
 | Platforms | `linux/amd64`, `linux/arm64` |
 | Holds | `forkbase`, `chronos` (the engine the release was tested with), Node 22 for TypeScript and JavaScript jobs |
 | User | non-root, uid `65532` |
@@ -24,7 +24,7 @@ What the machine needs: [Requirements](requirements.md). Docker Engine 20.10+ wi
 | Built from | the release's signed tarballs, each checked against its `SHA256SUMS` ([`deploy/Dockerfile.release`](https://github.com/2090-labs/forkbase/blob/main/deploy/Dockerfile.release)) |
 
 ```bash
-docker pull ghcr.io/2090-labs/forkbase:0.10.0
+docker pull ghcr.io/2090-labs/forkbase:0.11.0
 ```
 
 ## Quick start: one container
@@ -36,7 +36,7 @@ docker run -d --name forkbase --restart unless-stopped \
   -p 127.0.0.1:8000:8000 \
   -e FORKBASE_DB=chronos \
   -v forkbase-data:/data \
-  ghcr.io/2090-labs/forkbase:0.10.0
+  ghcr.io/2090-labs/forkbase:0.11.0
 ```
 
 Then:
@@ -61,7 +61,7 @@ Save one of these as `compose.yml`, beside an `.env` file, and run `docker compo
 ```yaml
 services:
   forkbase:
-    image: ghcr.io/2090-labs/forkbase:0.10.0
+    image: ghcr.io/2090-labs/forkbase:0.11.0
     restart: unless-stopped
     environment:
       FORKBASE_DB: chronos
@@ -107,7 +107,7 @@ services:
       retries: 30
 
   forkbase:
-    image: ghcr.io/2090-labs/forkbase:0.10.0
+    image: ghcr.io/2090-labs/forkbase:0.11.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -235,7 +235,7 @@ jobs:
 Change the tag, then pull and recreate. The volume keeps your data; migrations run at start and never drop data.
 
 ```bash
-# compose.yml: ghcr.io/2090-labs/forkbase:0.10.0 -> the new version
+# compose.yml: ghcr.io/2090-labs/forkbase:0.11.0 -> the new version
 docker compose pull && docker compose up -d
 docker compose exec forkbase forkbase status
 ```
@@ -283,9 +283,9 @@ mean to delete the data.
 From a release's tarballs (a minute, both platforms):
 
 ```bash
-git clone --branch v0.10.0 https://github.com/2090-labs/forkbase && cd forkbase
+git clone --branch v0.11.0 https://github.com/2090-labs/forkbase && cd forkbase
 docker buildx build -f deploy/Dockerfile.release --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=0.10.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.10.0 .
+  --build-arg VERSION=0.11.0 --build-arg ENGINE_VERSION=0.9.3 -t forkbase:0.11.0 .
 ```
 
 Or compile it: `docker build -f deploy/Dockerfile -t forkbase .` (wants 8 GB of memory). The repository's
