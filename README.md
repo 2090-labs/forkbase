@@ -38,6 +38,12 @@ adds the part autonomous agents need:
 - **Anything merged can be undone, row by row.**
 - **Guardrails watch what agents say and do.** Personal data, keys and prompt injection in model and tool calls;
   tool limits, budgets, and SQL checks before a merge.
+- **Memory you can undo.** Facts an agent learns about people and work are written in its run, merged by the same
+  policy, versioned, and forgotten on request.
+- **Agents act with your users' own accounts.** A person links their Google, Microsoft, GitHub or Slack account once;
+  an agent working for them reads their calendar or mail at once and sends as them only after its run merges.
+- **Your framework, unchanged.** LangGraph, the OpenAI Agents SDK, the Vercel AI SDK, the Claude Agent SDK and Mastra
+  run in a Forkbase run with one wrapper.
 
 One binary. It runs over a Postgres you already have, or on the bundled Chronos engine. `supabase-js` works against
 it unchanged.
@@ -108,7 +114,58 @@ curl -fsSL http://127.0.0.1:8000/skills/install.sh | sh     # into .claude/skill
 
 </details>
 
-## Your first agent
+## Add it to your agent
+
+Keep your agent as it is. Wrap its work in a run: its tools write to the run's fork, its model calls go through
+Forkbase's gateway on the run's budget, and when it is done the run's policy decides.
+
+```ts
+// Vercel AI SDK
+import { createClient } from "@chronosdb/forkbase";
+import { withForkbaseRun, forkbaseModel, forkbaseTools } from "@chronosdb/forkbase/ai-sdk";
+import { generateText, stepCountIs } from "ai";
+
+const fb = createClient("http://127.0.0.1:8000", process.env.FORKBASE_AGENT_TOKEN!);
+const { outcome } = await withForkbaseRun(fb, { intent: "close stale tickets", user: { token: accessToken } }, (s) =>
+  generateText({
+    model: forkbaseModel(s, "openai/gpt-5-mini"),
+    tools: forkbaseTools(s),            // SQL in the fork, memory, actions after the merge, the person's accounts
+    stopWhen: stepCountIs(8),
+    prompt: "Close tickets nobody touched in 30 days, and tell their owners.",
+  }));
+outcome.status;   // "merged", "held" (waiting in Approvals, with reasons) or "conflict"
+```
+
+```python
+# LangGraph
+from forkbase import create_client
+from forkbase.integrations.langgraph import ForkbaseSaver, ForkbaseStore, with_forkbase_run
+
+fb = create_client("http://127.0.0.1:8000", agent_token)
+graph = builder.compile(checkpointer=ForkbaseSaver(fb), store=ForkbaseStore(fb))   # your graph
+app = with_forkbase_run(graph, fb, intent="close stale tickets")
+app.invoke({"days": 30}, {"configurable": {"thread_id": "cleanup-1"}})
+app.outcomes["cleanup-1"]   # {"status": "held", "reasons": [...]}; going back a checkpoint rewinds the data too
+```
+
+The agent's `fba_` token comes from **Agents ▸ Agents** in the dashboard (or `POST /agents/v1/agents {"name":
+"cleanup", "policy": "careful"}`), and the policy is a file in your repo:
+
+```toml
+# policies/careful.toml
+max_rows = 50          # more rows than this: a person reviews it
+max_deletes = 0        # any delete: a person reviews it
+
+[forkbase.accounts]
+providers = ["google"]
+write = ["google.gmail.send"]   # emails as the person, sent only after the merge
+```
+
+The same for the [OpenAI Agents SDK, the Claude Agent SDK and Mastra](docs/frameworks.md). Any MCP client works as
+an agent too ([MCP](docs/mcp.md)).
+
+<details>
+<summary><b>Without a framework</b>: a run by hand</summary>
 
 An agent is a name, a merge policy and a token. Write the policy as a file beside `forkbase.toml`:
 
@@ -154,6 +211,8 @@ with fb.agents.with_run("delete closed tickets") as run:
     run.sql("delete from tickets where status = $1", ["closed"])
 ```
 
+</details>
+
 Full walkthrough: [Getting started](docs/getting-started.md).
 
 ## What's inside
@@ -169,6 +228,8 @@ Full walkthrough: [Getting started](docs/getting-started.md).
 | **Storage** | Buckets on disk or S3, policies on `storage.objects`, signed URLs, public buckets | [storage](docs/storage.md) |
 | **Vectors** | Collections of embedded items, searched by nearness: agents' memory and retrieval | [vectors](docs/vectors.md) |
 | **Memory** | Facts agents remember about people and work: scoped, searched by words and meaning, versioned, forgettable | [memory](docs/memory.md) |
+| **People's accounts** | Your users link Google, Microsoft, GitHub or Slack; agents read at once and act as them after the merge, under a policy | [accounts](docs/accounts.md) |
+| **Frameworks** | LangGraph (checkpoints that rewind data), OpenAI Agents SDK, Vercel AI SDK, Claude Agent SDK, Mastra | [frameworks](docs/frameworks.md) |
 | **Jobs** | TypeScript and Python functions with retries, durable steps and sleeps, cron, table and event triggers | [jobs](docs/jobs.md) |
 | **Agent runs** | Worlds, merge policies as code, approvals by link, Slack and email, webhooks, undo | [agents](docs/agents.md) |
 | **Guardrails** | Personal data, keys and injection checks on model and tool calls; tool argument limits; SQL checks before merge; call, token and cost limits | [guardrails](docs/guardrails.md) |
