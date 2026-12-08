@@ -57,6 +57,7 @@ export function AgentsMenu() {
         <MenuLink href="/agents/tools/">Tools</MenuLink>
         <MenuLink href="/agents/webhooks/">Webhooks</MenuLink>
         <MenuLink href="/agents/connections/">Connected apps</MenuLink>
+        <MenuLink href="/agents/accounts/">Accounts</MenuLink>
         <MenuLink href="/settings/connections/" on={false}>Connections</MenuLink>
       </MenuSec>
       <MenuSec label="Activity">

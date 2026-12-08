@@ -24,7 +24,17 @@ type Conn = {
   used_by: string[];
 };
 
-type Field = { name: string; label: string; secret?: boolean; required?: boolean; type?: "number" | "flag"; hint?: string };
+type Field = { name: string; label: string; secret?: boolean; required?: boolean; type?: "number" | "flag" | "list"; hint?: string };
+
+/** An OAuth app's fields: people link their own accounts through it (Agents ▸ Accounts). */
+const oauth = (scopes: string, extra: Field[] = [], endpoints: Field[] = []): Field[] => [
+  { name: "client_id", label: "Client ID", required: true },
+  { name: "client_secret", label: "Client secret", secret: true, required: true },
+  ...extra,
+  { name: scopes, label: scopes === "user_scopes" ? "User scopes" : "Scopes", type: "list", hint: "space-separated: the most a person may grant" },
+  ...endpoints,
+];
+const endpoint = (name: string, label: string, required = false): Field => ({ name, label, required, hint: required ? undefined : "the provider's own, unless set" });
 
 /** Each kind's fields, as the server takes them: secrets are sealed and never shown again. */
 const KINDS: Record<string, { label: string; fields: Field[] }> = {
@@ -69,6 +79,21 @@ const KINDS: Record<string, { label: string; fields: Field[] }> = {
       { name: "api_key", label: "API key", secret: true },
       { name: "allow_private", label: "Allow a private address", type: "flag", hint: "a local Ollama" },
     ],
+  },
+  oauth_google: { label: "Google (people's accounts)", fields: oauth("scopes") },
+  oauth_microsoft: { label: "Microsoft (people's accounts)", fields: oauth("scopes", [{ name: "tenant", label: "Tenant", hint: "common (the default), organizations, or your tenant id" }]) },
+  oauth_github: { label: "GitHub (people's accounts)", fields: oauth("scopes", [], [endpoint("api_base_url", "API base URL")]) },
+  oauth_slack: { label: "Slack (people's accounts)", fields: oauth("user_scopes") },
+  oauth2: {
+    label: "OAuth 2 (people's accounts)",
+    fields: oauth("scopes", [], [
+      endpoint("auth_url", "Authorization URL", true),
+      endpoint("token_url", "Token URL", true),
+      endpoint("api_base_url", "API base URL", true),
+      endpoint("userinfo_url", "User info URL"),
+      endpoint("revoke_url", "Revoke URL"),
+      { name: "pkce", label: "PKCE", type: "flag" },
+    ]),
   },
   mcp: {
     label: "MCP server",
@@ -281,6 +306,7 @@ export default function Connections() {
           />
           {sel.kind === "slack" && <Link className="btn" href="/settings/slack/">Slack approvals</Link>}
           {sel.kind === "mcp" && <Link className="btn" href="/agents/tools/">Its tools</Link>}
+          {sel.kind.startsWith("oauth") && <Link className="btn" href={`/agents/accounts/?provider=${sel.name}`}>Its accounts</Link>}
         </>
       )}
     </Pane>
@@ -315,6 +341,7 @@ function Edit({ conn, onClose, onDone }: { conn: Conn | "new" | null; onClose: (
   };
   const value = (f: Field) => {
     if (f.name in vals) return vals[f.name];
+    if (cur && !f.secret && f.type === "list") return Array.isArray(cur.meta[f.name]) ? (cur.meta[f.name] as string[]).join(" ") : "";
     if (cur && !f.secret) return (cur.meta[f.name] as string | boolean | undefined) ?? (f.type === "flag" ? false : "");
     return f.type === "flag" ? false : "";
   };
@@ -333,6 +360,8 @@ function Edit({ conn, onClose, onDone }: { conn: Conn | "new" | null; onClose: (
         }
       } else if (f.type === "flag") {
         if (v === true || cur) meta[f.name] = v === true ? true : null;
+      } else if (f.type === "list" && typeof v === "string" && v.trim() !== "") {
+        meta[f.name] = v.trim().split(/[\s,]+/);
       } else if (typeof v === "string" && v !== "") {
         meta[f.name] = f.type === "number" ? Number(v) : v;
       } else if (cur) {
