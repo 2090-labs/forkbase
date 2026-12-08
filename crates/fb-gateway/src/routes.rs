@@ -1,4 +1,5 @@
-//! The `/gateway/v1` routes. Every one takes the service key.
+//! The `/gateway/v1` routes. Every one takes the service key, but `/accounts`: a person's token works there too, for
+//! their own accounts, and the callback takes none (the browser comes back from the provider with a sealed state).
 
 use crate::Gateway;
 use axum::Router;
@@ -30,6 +31,11 @@ pub fn router(g: Gateway) -> Router {
         .route(&format!("{p}/tools"), get(tools_list))
         .route(&format!("{p}/tools/{{id}}"), get(tool_show).patch(tool_patch))
         .route(&format!("{p}/agents/{{name}}/tools"), get(agent_tools).put(agent_tools_put))
+        .route(&format!("{p}/accounts"), get(accounts_list))
+        .route(&format!("{p}/accounts/link"), post(accounts_link))
+        .route(&format!("{p}/accounts/callback"), get(accounts_callback))
+        .route(&format!("{p}/accounts/{{id}}"), get(accounts_show).delete(accounts_unlink))
+        .route(&format!("{p}/accounts/{{id}}/test"), post(accounts_test))
         .with_state(g)
 }
 
@@ -210,4 +216,110 @@ async fn agent_tools(State(g): State<Gateway>, h: HeaderMap, Path(name): Path<St
 async fn agent_tools_put(State(g): State<Gateway>, h: HeaderMap, Path(name): Path<String>, b: axum::body::Bytes) -> Out {
     g.service(&h).await?;
     Ok(Json(g.tools().assign(&name, &body(&b)?).await?).into_response())
+}
+
+/// Who manages accounts: a person (their own) or the service key (anyone's).
+enum Who {
+    Person(String),
+    Service,
+}
+
+impl Who {
+    /// The person whose accounts a call may reach (None: anyone's).
+    fn only(&self) -> Option<&str> {
+        match self {
+            Who::Person(u) => Some(u),
+            Who::Service => None,
+        }
+    }
+}
+
+async fn who(g: &Gateway, h: &HeaderMap) -> Res<Who> {
+    let caller = g.auth().caller(h).await.map_err(|e| Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", e.message))?;
+    if caller.role == fb_auth::Role::Service {
+        return Ok(Who::Service);
+    }
+    match caller.user_id() {
+        Some(u) => Ok(Who::Person(u.to_string())),
+        None => Err(Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "accounts take a person's token, or the service key")),
+    }
+}
+
+/// This server's address for the provider to send the browser back to: `<external_url>/gateway/v1/accounts/callback`.
+fn callback_url(g: &Gateway) -> String {
+    let base = g.auth().issuer().trim_end_matches('/').trim_end_matches(fb_auth::PREFIX).trim_end_matches('/').to_string();
+    format!("{base}{}/accounts/callback", crate::PREFIX)
+}
+
+async fn accounts_list(State(g): State<Gateway>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Out {
+    let w = who(&g, &h).await?;
+    let user = match &w {
+        Who::Person(u) => {
+            if q.get("user_id").is_some_and(|x| x != u) {
+                return Err(Fail::forbidden("a person sees only their own accounts"));
+            }
+            Some(u.as_str())
+        }
+        Who::Service => q.get("user_id").map(String::as_str),
+    };
+    let list = g.accounts().list(user, q.get("provider").map(String::as_str)).await?;
+    Ok(Json(json!({ "accounts": list })).into_response())
+}
+
+async fn accounts_link(State(g): State<Gateway>, h: HeaderMap, b: axum::body::Bytes) -> Out {
+    let w = who(&g, &h).await?;
+    let v = body(&b)?;
+    for k in v.as_object().into_iter().flatten().map(|(k, _)| k) {
+        if !matches!(k.as_str(), "provider" | "scopes" | "redirect_to" | "user_id") {
+            return Err(Fail::bad(format!("{k} isn't a field of a link (provider, scopes, redirect_to, user_id)")));
+        }
+    }
+    let user = match (&w, v["user_id"].as_str()) {
+        (Who::Person(u), Some(x)) if x != u => return Err(Fail::forbidden("a person links accounts only for themselves")),
+        (Who::Person(u), _) => u.clone(),
+        (Who::Service, Some(x)) => {
+            let c = g.db().conn().await?;
+            if c.query("select 1 from auth.users where id = $1", &[&x]).await?.is_empty() {
+                return Err(Fail::bad(format!("user_id: there is no person {x}")));
+            }
+            x.to_string()
+        }
+        (Who::Service, None) => return Err(Fail::bad("user_id: the person the account is for (with the service key)")),
+    };
+    let provider = v["provider"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| Fail::bad("provider: the OAuth connection's name"))?;
+    let to = fb_auth::redirect_for(g.auth(), v["redirect_to"].as_str()).map_err(|e| Fail::bad(e.message))?;
+    let to = to.ok_or_else(|| Fail::bad("redirect_to: none given, and auth.site_url isn't set"))?;
+    let out = g.accounts().link(&user, provider, v.get("scopes"), &to, &callback_url(&g)).await?;
+    Ok(Json(out).into_response())
+}
+
+async fn accounts_callback(State(g): State<Gateway>, Query(back): Query<crate::accounts::Back>) -> Out {
+    let (to, linked) = g.accounts().callback(&back).await?;
+    if let (Some(a), Some(agents)) = (&linked, g.agents()) {
+        agents
+            .emit_event("account.linked", None, json!({ "id": a["id"], "user_id": a["user_id"], "provider": a["provider"], "account": a["account"], "scopes": a["scopes"] }))
+            .await;
+    }
+    Ok((StatusCode::SEE_OTHER, [(axum::http::header::LOCATION, to), (axum::http::header::CACHE_CONTROL, "no-store".to_string())]).into_response())
+}
+
+async fn accounts_show(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    let w = who(&g, &h).await?;
+    Ok(Json(g.accounts().show(&id, w.only()).await?).into_response())
+}
+
+async fn accounts_unlink(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    let w = who(&g, &h).await?;
+    let out = g.accounts().unlink(&id, w.only()).await?;
+    if let Some(agents) = g.agents() {
+        agents
+            .emit_event("account.unlinked", None, json!({ "id": out["id"], "user_id": out["user_id"], "provider": out["provider"], "account": out["account"], "revoked": out["revoked"] }))
+            .await;
+    }
+    Ok(Json(out).into_response())
+}
+
+async fn accounts_test(State(g): State<Gateway>, h: HeaderMap, Path(id): Path<String>) -> Out {
+    let w = who(&g, &h).await?;
+    Ok(Json(g.accounts().test(&id, w.only(), g.agents()).await?).into_response())
 }

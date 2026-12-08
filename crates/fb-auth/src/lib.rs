@@ -31,7 +31,7 @@ mod xmldsig;
 
 pub use error::{Fail, Res};
 pub use keys::ApiKeys;
-pub use routes::{check_password, dummy_hash, hash_password};
+pub use routes::{allowed_redirect, check_password, dummy_hash, hash_password, redirect_for};
 
 use axum::Router;
 use axum::extract::{Request, State};

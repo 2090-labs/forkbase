@@ -3,6 +3,7 @@
 
 mod common;
 
+mod accounts;
 mod actas;
 mod adapters;
 mod agent_sdks;

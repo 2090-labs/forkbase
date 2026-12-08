@@ -17,6 +17,7 @@ fb-observe.workspace = true
 futures-util.workspace = true
 lettre.workspace = true
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true

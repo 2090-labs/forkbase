@@ -14,8 +14,13 @@
 //! - **Forkbase's own calls:** `Gateway::complete` asks a model connection directly, streamed, for the dashboard's SQL
 //!   assistant: no run's policy or budget, nothing metered to a run.
 //!
-//! Every `/gateway/v1` route takes the service key (the dashboard's admins reach it through the team gate).
+//! - **Accounts:** people link their own Google, Microsoft, GitHub and Slack accounts (or any OAuth 2 server's)
+//!   through an OAuth connection; Forkbase keeps their tokens, sealed, refreshes them, and revokes them on unlink.
+//!
+//! Every `/gateway/v1` route takes the service key (the dashboard's admins reach it through the team gate), except
+//! `/accounts`: a person manages their own accounts with their own token.
 
+pub mod accounts;
 mod actions;
 mod complete;
 mod connections;
@@ -29,7 +34,8 @@ mod slack;
 pub mod tools;
 
 pub use complete::{Answer, Ask, DEFAULT_ANTHROPIC_MODEL, MODEL_KINDS};
-pub use connections::{Connections, KINDS};
+pub use accounts::Accounts;
+pub use connections::{Connections, KINDS, OAUTH_KINDS};
 pub use tools::Tools;
 
 use axum::Router;
@@ -56,6 +62,7 @@ struct Inner {
     auth: Auth,
     cfg: GatewayConfig,
     connections: Connections,
+    accounts: Accounts,
     tools: Tools,
     /// None when agents are off: there are no actions then.
     agents: Option<Agents>,
@@ -80,8 +87,20 @@ impl Gateway {
     pub fn new(db: Db, auth: Auth, agents: Option<Agents>, s: Setup) -> Gateway {
         let connections = Connections::new(db.clone(), &s.secret, s.cfg.allow_private_urls);
         let tools = Tools::new(db.clone(), connections.clone());
+        let accounts = Accounts::new(db.clone(), connections.clone(), &s.secret);
         Gateway {
-            inner: Arc::new(Inner { db, auth, cfg: s.cfg, connections, tools, agents, observe: s.observe, policies: s.policies, in_flight: Default::default() }),
+            inner: Arc::new(Inner {
+                db,
+                auth,
+                cfg: s.cfg,
+                connections,
+                accounts,
+                tools,
+                agents,
+                observe: s.observe,
+                policies: s.policies,
+                in_flight: Default::default(),
+            }),
         }
     }
 
@@ -90,6 +109,13 @@ impl Gateway {
     }
     pub fn connections(&self) -> &Connections {
         &self.inner.connections
+    }
+    /// People's own accounts.
+    pub fn accounts(&self) -> &Accounts {
+        &self.inner.accounts
+    }
+    pub(crate) fn auth(&self) -> &Auth {
+        &self.inner.auth
     }
     /// The tool gateway.
     pub fn tools(&self) -> &Tools {
