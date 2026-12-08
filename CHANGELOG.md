@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-08)
 
 - Memory (`/memory/v1`): facts agents remember about people and work, in both database modes. A memory has a scope
   (`user_id`, `thread`, `agent`, `app`), a kind, tags, entities and an importance; adding one returns the nearest

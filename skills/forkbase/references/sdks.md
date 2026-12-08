@@ -14,12 +14,12 @@ Two kinds of client work with Forkbase:
 | TypeScript, JavaScript | `@chronosdb/forkbase` (npm) | `npm i @chronosdb/forkbase` (Node 18+, browsers, Deno, Bun) |
 | Python | `forkbase` (PyPI) | `pip install forkbase` (3.9+, standard library only) |
 | Dart, Flutter | `forkbase` (pub.dev) | `dart pub add forkbase` or `flutter pub add forkbase` (Dart 3) |
-| Swift | `Forkbase` (SwiftPM) | `.package(url: "https://github.com/2090-labs/forkbase", from: "0.8.1")` (iOS 15, macOS 12) |
+| Swift | `Forkbase` (SwiftPM) | `.package(url: "https://github.com/2090-labs/forkbase", from: "0.10.0")` (iOS 15, macOS 12) |
 | C#, .NET 8 | `Forkbase` (NuGet) | `dotnet add package Forkbase` |
 
 > The TypeScript SDK is on npm as `@chronosdb/forkbase` (npm refuses the bare name `forkbase`); the Python SDK is on
 > PyPI as `forkbase`. Dart (pub.dev) and .NET (NuGet) take the name `forkbase` / `Forkbase`. Swift has no registry:
-> SwiftPM fetches the repository at a release tag (`v0.8.1`), and the repository's root `Package.swift` serves
+> SwiftPM fetches the repository at a release tag (`v0.10.0`), and the repository's root `Package.swift` serves
 > `sdk/swift`. The SDKs' versions follow the Forkbase release they were tested against.
 
 ## Beside Supabase's client: one session
@@ -238,7 +238,7 @@ The same surface as Dart, in Swift's names: `fb.agents`, `Run`, `fb.jobs`, `fb.c
 .text("...") or .embedding([...]), k:, filter:)`), `fb.gateway`, `fb.memory` and `run.memory` (`add(_:scope:)`,
 `search(_:scope:)`, `profile`, `list`, `get`, `update`, `forget`, `restore`, `history`, `extract`, `eraseUser`), `fb.request`. Open shapes are `JSONValue`. Errors
 throw `ForkbaseError` (`status`, `code`, `message`, `body`). Add it with SwiftPM:
-`.package(url: "https://github.com/2090-labs/forkbase", from: "0.8.1")`, product `Forkbase`. See
+`.package(url: "https://github.com/2090-labs/forkbase", from: "0.10.0")`, product `Forkbase`. See
 [sdk/swift/README.md](../sdk/swift/README.md).
 
 ## .NET
