@@ -1,6 +1,6 @@
 {
   "name": "@chronosdb/forkbase",
-  "version": "0.11.0",
+  "version": "1.0.1",
   "description": "Forkbase for TypeScript and JavaScript: agents' runs (worlds, propose, review), jobs, and the job runtime's helpers. Tables, auth, storage and realtime work with supabase-js.",
   "type": "module",
   "main": "./index.mjs",
