@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Includes the memory APIs from 0.10.0 that were missing from the 1.0.0 release.
+
 ## 0.10.0
 
 - `fb.memory` and `run.memory`: add, search, profile, list, read, correct, forget, restore, history, extract and erase

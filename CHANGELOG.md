@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 (2026-12-11)
+
+- Restores the TypeScript and Python framework adapters missing from the published 1.0.0 packages.
 
 - Upgrades. `forkbase upgrade` moves an install to the newest release (or `--version`): it reads the release's
   `install.sh` for the Forkbase and engine versions, downloads each binary and checks it against `SHA256SUMS` (and
