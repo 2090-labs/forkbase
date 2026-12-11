@@ -6,3 +6,7 @@ forkbase.toml
 /.build/
 /.swiftpm/
 /Package.resolved
+
+# Python bytecode (made by the SDK tests)
+__pycache__/
+*.pyc
