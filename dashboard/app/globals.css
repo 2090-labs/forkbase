@@ -189,7 +189,7 @@ kbd{font:500 var(--text-2xs)/1 var(--font-sans);color:var(--fg-lighter);border:1
 .chip svg.i{width:14.5px;height:14.5px}
 
 .card{border:1px solid var(--border);border-radius:var(--radius-xl);background:var(--bg-surface-100);background-image:var(--card);overflow:hidden;box-shadow:var(--card-edge)}
-.scroll{overflow-x:auto}
+.scroll{overflow-x:auto;position:relative}
 table{width:100%;border-collapse:collapse}
 th{height:var(--row-head);padding:0 var(--space-5);text-align:left;font:500 var(--text-2xs)/1 var(--font-sans);text-transform:uppercase;letter-spacing:.06em;color:var(--fg-lighter);border-bottom:1px solid var(--border);white-space:nowrap;background:transparent}
 td{height:53.5px;padding:0 var(--space-5);border-bottom:1px solid var(--border);white-space:nowrap;background:transparent;font-size:var(--text-base)}
@@ -275,6 +275,8 @@ ol.ledger .what{display:flex;flex-direction:column;gap:var(--space-1);min-width:
 ol.ledger .line{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:baseline;overflow-wrap:anywhere}
 ol.ledger .meta{font-size:var(--text-sm)}
 ol.ledger code{font-family:var(--font-mono);font-size:var(--text-xs)}
+a.link{color:var(--brand);font-weight:500}
+a.link:hover{text-decoration:underline}
 button.link{background:none;border:0;padding:0;color:var(--brand);font:inherit;font-weight:500;cursor:pointer;min-height:25px}
 button.link:hover{text-decoration:underline}
 button.link:focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:3.5px}
@@ -477,6 +479,7 @@ select.in{appearance:none;background-image:linear-gradient(45deg,transparent 50%
   .hide-sm{display:none!important}
   .toolbar .field{width:100%}
   .head{flex-wrap:wrap}
+  .ov-head .ov-title{flex-basis:100%}
   .head h1{font-size:23px}
   .kv{grid-template-columns:98.5px minmax(0,1fr)}
   .sh-foot{flex-wrap:wrap}.cli{flex-basis:100%;order:3}.sh-head .pill{display:none}
