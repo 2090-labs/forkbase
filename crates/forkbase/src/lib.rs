@@ -26,6 +26,7 @@ pub mod snippets;
 pub mod studio;
 pub mod team;
 pub mod ops;
+pub mod upgrade;
 pub mod migrations;
 pub mod memory;
 pub mod vault;
@@ -86,6 +87,8 @@ pub struct App {
     pub branches: std::sync::Arc<projects::Projects>,
     /// Backups: made by hand or on `backups.schedule`, kept here or on S3 (`backups`).
     pub backups: std::sync::Arc<backups::Backups>,
+    /// Newer releases: the last check, and an upgrade under way (`upgrade`).
+    pub upgrades: std::sync::Arc<upgrade::Upgrades>,
 }
 
 /// Where the API keys are written for the operator (`forkbase keys`).
@@ -336,6 +339,7 @@ async fn bring_up(
         projects: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Project))),
         branches: std::sync::Arc::new(projects::Projects::new(child(projects::Kind::Branch))),
         backups: std::sync::Arc::new(backups),
+        upgrades: std::sync::Arc::new(upgrade::Upgrades::new(cfg.upgrades.clone(), cfg.data.clone())),
     };
     if let Some(a) = &app.agents {
         // what runs stage in memory is applied, dropped and undone with them
@@ -361,6 +365,7 @@ async fn bring_up(
         tracing::error!("log drains: {e}");
     }
     workers.extend(backups::Backups::start(&app));
+    workers.extend(upgrade::Upgrades::start(&app));
     tracing::info!(%addr, mode = cfg.mode.as_str(), keys = %path.display(), "forkbase is serving");
     Ok(Up { app, addr, keys, shutdown: tx, server, pruning, listening, workers })
 }

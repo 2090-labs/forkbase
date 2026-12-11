@@ -242,6 +242,10 @@ Read the [changelog](https://forkbase.tech/changelog) first, and back up before 
 version means restoring that backup. With several Forkbase containers on one Postgres, run
 `docker compose run --rm forkbase migrate` once before starting the new ones.
 
+The image is the unit to replace: `forkbase upgrade` and `upgrades.auto` don't change a container's binaries (they
+say to change the tag instead). The daily look for a newer release still runs, so the logs and the dashboard say when
+one is out; `FORKBASE_UPGRADES_CHECK=0` turns it off.
+
 ## Back up
 
 What to keep is the `forkbase-data` volume (and, in postgres mode, your Postgres). The Compose files above give it

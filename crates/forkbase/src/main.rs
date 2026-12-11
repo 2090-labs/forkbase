@@ -1,5 +1,5 @@
-//! The `forkbase` command: `init` a project, `start` the server, `migrate`, `keys`, `status`, `deploy` and
-//! `invoke` functions (jobs), and `try`, `eval` and `replay` agent functions without merging anything.
+//! The `forkbase` command: `init` a project, `start` the server, `migrate`, `keys`, `status`, `upgrade`, `deploy`
+//! and `invoke` functions (jobs), and `try`, `eval` and `replay` agent functions without merging anything.
 
 use fb_core::{Config, DbMode};
 use clap::{Parser, Subcommand};
@@ -48,6 +48,31 @@ enum Command {
         /// Also delete this project's data folder (its database, files and keys) and forkbase.toml.
         #[arg(long)]
         purge: bool,
+    },
+    /// Move this install to the newest release (or --version): download and check it, back up the database, put the
+    /// new binaries in place (the old ones kept), and restart the Forkbase here on them. A start that fails goes back.
+    /// With --url, ask that server to upgrade itself instead.
+    Upgrade {
+        /// Only say what is installed, what runs and what is out.
+        #[arg(long)]
+        check: bool,
+        /// A release (1.2.0 or v1.2.0) instead of the newest.
+        #[arg(long)]
+        version: Option<String>,
+        /// Don't ask.
+        #[arg(long, short)]
+        yes: bool,
+        /// Don't back up the database first.
+        #[arg(long)]
+        no_backup: bool,
+        /// The largest step taken: a newer release past it is only reported (for a scheduled `upgrade --yes`).
+        #[arg(long, value_parser = ["patch", "minor", "major"], default_value = "major")]
+        max_step: String,
+        /// Put back the binaries the last upgrade replaced, and restart the Forkbase here on them.
+        #[arg(long, conflicts_with_all = ["check", "version"])]
+        rollback: bool,
+        #[command(flatten)]
+        to: Target,
     },
     /// Set up or update Forkbase's schemas in the database, then exit.
     Migrate,
@@ -417,23 +442,60 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Uninstall { yes, purge } => uninstall(&cli.config, yes, purge).await,
         Command::Start { background: false } => {
+            use forkbase::upgrade::{self as up, AtStart};
+            up::serve_restarts();
             let cfg = Config::load(&cli.config).map_err(|e| e.to_string())?;
             let pid_file = cfg.data.join(PID_FILE);
-            if let Some(pid) = read_pid(&pid_file).filter(|p| alive(*p)) {
+            let me = std::process::id() as i32;
+            // (this process's own id is there after it restarted itself onto a new binary)
+            if let Some(pid) = read_pid(&pid_file).filter(|p| *p != me && alive(*p)) {
                 return Err(format!("Forkbase is running here already (pid {pid}); stop it with `forkbase stop`"));
             }
             let data = cfg.data.clone();
-            let mut running = forkbase::start(cfg).await?;
-            let _ = std::fs::create_dir_all(&data);
-            let _ = std::fs::write(&pid_file, std::process::id().to_string());
-            let _pid = RemoveOnDrop(pid_file);
-            eprintln!("forkbase: serving on http://{} ({} mode)", running.addr, running.app.mode.as_str());
-            tokio::select! {
-                _ = shutdown_signal() => eprintln!("forkbase: stopping"),
-                _ = running.wait() => eprintln!("forkbase: the server ended"),
+            let guard = up::at_start(&data);
+            if let AtStart::RollBack(p, why) = &guard {
+                eprintln!("forkbase: {why}: going back to {}", p.from);
+                let exe = up::give_up(&data, p, why)?;
+                release_pid(&pid_file);
+                return Err(up::exec(&exe));
             }
+            let mut running = match forkbase::start(cfg).await {
+                Ok(r) => r,
+                Err(e) => {
+                    if let AtStart::Trying(p) = &guard {
+                        eprintln!("forkbase: {} didn't start ({e}): going back to {}", p.to, p.from);
+                        let exe = up::give_up(&data, p, &e).map_err(|g| format!("{e}\nforkbase: {g}"))?;
+                        release_pid(&pid_file);
+                        return Err(up::exec(&exe));
+                    }
+                    return Err(e);
+                }
+            };
+            if let AtStart::Trying(p) = &guard {
+                up::started(&data, p);
+                eprintln!("forkbase: upgraded from {} to {}", p.from, p.to);
+            }
+            let _ = std::fs::create_dir_all(&data);
+            let _ = std::fs::write(&pid_file, me.to_string());
+            let _pid = RemoveOnDrop(pid_file.clone());
+            eprintln!("forkbase: serving on http://{} ({} mode)", running.addr, running.app.mode.as_str());
+            let restart = tokio::select! {
+                _ = shutdown_signal() => { eprintln!("forkbase: stopping"); false }
+                _ = running.wait() => { eprintln!("forkbase: the server ended"); false }
+                _ = up::restart_requested() => { eprintln!("forkbase: restarting on the forkbase installed now"); true }
+            };
             running.stop().await;
+            if restart {
+                // the same process id runs the program now on disk: the pid file stays right (and shows it is
+                // alive to `forkbase upgrade` while it starts)
+                let exe = up::exe()?;
+                std::mem::forget(_pid);
+                return Err(up::exec(&exe));
+            }
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Upgrade { check, version, yes, no_backup, max_step, rollback, to } => {
+            upgrade(&cli.config, UpgradeArgs { check, version, yes, no_backup, max_step, rollback }, to).await
         }
         Command::Migrate => {
             let mut cfg = Config::load(&cli.config).map_err(|e| e.to_string())?;
@@ -451,7 +513,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             println!("{}", text.trim());
             Ok(ExitCode::SUCCESS)
         }
-        Command::Status { url } => status(&url).await,
+        Command::Status { url } => status(&cli.config, &url).await,
         Command::Deploy { path, name, entry, agent, cron, timeout_s, memory_mb, max_attempts, http, env, to } => {
             let (url, key) = target(&cli.config, to)?;
             let (files, default_name) = read_function(&path)?;
@@ -1126,13 +1188,347 @@ fn read_hidden(prompt: &str) -> Result<String, String> {
     Ok(line.trim_end_matches(['\n', '\r']).to_string())
 }
 
-async fn status(url: &str) -> Result<ExitCode, String> {
+async fn status(config: &std::path::Path, url: &str) -> Result<ExitCode, String> {
     let url = format!("{}/health", url.trim_end_matches('/'));
     let res = reqwest::get(&url).await.map_err(|e| format!("{url}: {e}"))?;
     let ok = res.status().is_success();
     let body: serde_json::Value = res.json().await.map_err(|e| format!("{url}: {e}"))?;
     println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
+    // what the server's last look for releases found (kept in the data folder: no network here)
+    if let Ok(cfg) = Config::load(config) {
+        for n in forkbase::upgrade::status_note(&cfg.data, body["version"].as_str()) {
+            eprintln!("forkbase: {n}");
+        }
+    }
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Removes the pid file when it holds this process's id (before running another program in its place).
+fn release_pid(pid_file: &std::path::Path) {
+    if read_pid(pid_file) == Some(std::process::id() as i32) {
+        let _ = std::fs::remove_file(pid_file);
+    }
+}
+
+struct UpgradeArgs {
+    check: bool,
+    version: Option<String>,
+    yes: bool,
+    no_backup: bool,
+    max_step: String,
+    rollback: bool,
+}
+
+/// Whether `step` (patch, minor, major) is within `--max-step`.
+fn within(step: &str, max: &str) -> bool {
+    let rank = |s: &str| ["patch", "minor", "major"].iter().position(|x| *x == s).unwrap_or(3);
+    rank(step) <= rank(max)
+}
+
+fn confirm(question: &str, yes: bool) -> bool {
+    if yes {
+        return true;
+    }
+    eprint!("{question} [y/N] ");
+    let mut a = String::new();
+    let _ = std::io::stdin().read_line(&mut a);
+    matches!(a.trim(), "y" | "Y" | "yes")
+}
+
+/// The Forkbase running from this folder's configuration: its URL, service key and version.
+struct Here {
+    url: String,
+    key: String,
+    version: Option<forkbase::upgrade::Version>,
+}
+
+async fn health_of(url: &str) -> Option<serde_json::Value> {
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build().ok()?;
+    let res = http.get(format!("{url}/health")).send().await.ok()?;
+    res.json().await.ok()
+}
+
+/// `forkbase upgrade`: here, the binaries beside this program and the server this folder's configuration runs; with
+/// --url, that server upgrades itself.
+async fn upgrade(config: &std::path::Path, a: UpgradeArgs, to: Target) -> Result<ExitCode, String> {
+    use forkbase::upgrade::{self as up, Version};
+    let cfg = Config::load(config).ok();
+    let own_url = cfg.as_ref().map(|c| format!("http://{}", forkbase::host_port(c.listen)));
+    if to.url.as_deref().is_some_and(|u| Some(u.trim_end_matches('/')) != own_url.as_deref()) {
+        return upgrade_remote(config, a, to).await;
+    }
+    let ucfg = cfg.as_ref().map(|c| c.upgrades.clone()).unwrap_or_else(|| {
+        let mut u = fb_core::UpgradesConfig::default();
+        if let Ok(v) = std::env::var("FORKBASE_RELEASES_URL") {
+            u.releases_url = v.trim().trim_end_matches('/').to_string();
+        }
+        if let Ok(v) = std::env::var("FORKBASE_ENGINE_RELEASES_URL") {
+            u.engine_releases_url = v.trim().trim_end_matches('/').to_string();
+        }
+        u
+    });
+    if let Some(why) = up::not_here() {
+        return Err(why);
+    }
+    let dir = up::install_dir()?;
+    let installed = Version::current();
+    let here = match &cfg {
+        Some(_) => match target(config, Target { url: None, service_key: to.service_key.clone() }) {
+            Ok((url, key)) => health_of(&url).await.map(|h| Here { version: h["version"].as_str().and_then(Version::parse), url, key }),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let data = cfg.as_ref().map(|c| c.data.clone());
+
+    if a.rollback {
+        let prev = up::installed_version(&dir.join(".forkbase.prev")).await;
+        let Some(prev) = prev else { return Err(format!("{} has nothing to go back to (no .forkbase.prev)", dir.display())) };
+        if !confirm(&format!("Put back forkbase {prev} in {} (instead of {installed})?", dir.display()), a.yes) {
+            eprintln!("forkbase: nothing changed");
+            return Ok(ExitCode::from(1));
+        }
+        let back = up::roll_back(&dir)?;
+        eprintln!("forkbase: put back {} in {}", back.join(" and "), dir.display());
+        if let Some(d) = &data {
+            up::clear_pending(d);
+        }
+        if let Some(b) = data.as_deref().and_then(up::read_last).and_then(|l| l["backup"].as_str().map(str::to_string)) {
+            eprintln!("forkbase: if {prev} doesn't start on the database the newer version left, restore the backup {b} (see `forkbase` docs: backups)");
+        }
+        return match &here {
+            Some(h) => restart_and_wait(h, &prev, data.as_deref(), None).await,
+            None => {
+                eprintln!("forkbase: start it with `forkbase start`");
+                Ok(ExitCode::SUCCESS)
+            }
+        };
+    }
+
+    let src = up::Source::new(&ucfg);
+    let rel = match &a.version {
+        Some(v) => src.release(v).await?,
+        None => src.latest().await?,
+    };
+    let running = here.as_ref().and_then(|h| h.version);
+    println!("installed  forkbase {installed} in {}", dir.display());
+    if let (Some(h), Some(r)) = (&here, running) {
+        println!("running    {r} at {}", h.url);
+    }
+    println!("newest     {} (engine {}), notes: {}", rel.version, rel.engine_tag, rel.notes(&ucfg));
+    let behind = running.filter(|r| *r < installed);
+    if a.check {
+        if rel.version > installed {
+            println!("\n{} is out ({} step): `forkbase upgrade`", rel.version, installed.step(rel.version));
+        } else if let Some(r) = behind {
+            println!("\nup to date, but the server runs {r}: `forkbase upgrade` restarts it on {installed}");
+        } else {
+            println!("\nup to date");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if rel.version < installed {
+        return Err(format!(
+            "{} is older than the installed {installed}: `forkbase upgrade --rollback` goes back to the version before the last upgrade; for another, reinstall with the installer's --version",
+            rel.version
+        ));
+    }
+    if rel.version == installed {
+        let (Some(h), Some(r)) = (&here, behind) else {
+            println!("\nup to date");
+            return Ok(ExitCode::SUCCESS);
+        };
+        // installed already (by another server's upgrade, or the installer): only the restart is left
+        if !confirm(&format!("\nThe server here runs {r}. Restart it on {installed}?"), a.yes) {
+            return Ok(ExitCode::from(1));
+        }
+        let backup = pre_upgrade_backup(h, &a, &ucfg).await?;
+        if let Some(d) = &data {
+            let p = up::Pending { from: r.to_string(), to: installed.to_string(), dir: dir.clone(), backup, by: "cli".into(), at: now_ms(), attempts: 0 };
+            up::write_pending(d, &p)?;
+        }
+        return restart_and_wait(h, &installed.to_string(), data.as_deref(), Some(&dir)).await;
+    }
+    let step = installed.step(rel.version);
+    println!();
+    if a.version.is_none() && !within(step, &a.max_step) {
+        println!("{} is a {step} release, past --max-step {}: not upgrading (`forkbase upgrade --version {}` does)", rel.version, a.max_step, rel.version);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if step == "major" {
+        eprintln!("forkbase: {} is a major release: read its notes first ({})", rel.version, rel.notes(&ucfg));
+    }
+    if !confirm(&format!("Upgrade forkbase {installed} to {} ({step})?", rel.version), a.yes) {
+        eprintln!("forkbase: nothing changed");
+        return Ok(ExitCode::from(1));
+    }
+    let lock = up::Lock::take(&dir)?;
+    let plan = up::stage(&src, &rel, &dir, &|m| eprintln!("  {m}")).await?;
+    let backup = match &here {
+        Some(h) => match pre_upgrade_backup(h, &a, &ucfg).await {
+            Ok(b) => b,
+            Err(e) => {
+                plan.discard();
+                return Err(e);
+            }
+        },
+        None => None,
+    };
+    up::swap(&plan)?;
+    drop(lock);
+    for s in &plan.items {
+        eprintln!("forkbase: {} {} -> {}", s.name, s.from.as_deref().unwrap_or("?"), s.to);
+    }
+    for n in &plan.notes {
+        eprintln!("forkbase: note: {n}");
+    }
+    if let Some(d) = &data {
+        let p = up::Pending { from: installed.to_string(), to: rel.version.to_string(), dir: dir.clone(), backup, by: "cli".into(), at: now_ms(), attempts: 0 };
+        up::write_pending(d, &p)?;
+    }
+    match &here {
+        Some(h) => restart_and_wait(h, &rel.version.to_string(), data.as_deref(), Some(&dir)).await,
+        None => {
+            eprintln!("forkbase: installed {}. Nothing runs from this folder: `forkbase start` runs it (its first start updates the database)", rel.version);
+            eprintln!("forkbase: other servers of this install run the old version until they restart");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// The backup made before swapping, by the server here (unless --no-backup or `upgrades.backup = false`).
+async fn pre_upgrade_backup(h: &Here, a: &UpgradeArgs, ucfg: &fb_core::UpgradesConfig) -> Result<Option<String>, String> {
+    if a.no_backup || !ucfg.backup {
+        eprintln!("forkbase: no backup first ({})", if a.no_backup { "--no-backup" } else { "upgrades.backup = false" });
+        return Ok(None);
+    }
+    eprintln!("  backing up the database");
+    match call(&h.url, &h.key, reqwest::Method::POST, "/platform/v1/backups", Some(serde_json::json!({ "kind": "pre-upgrade" }))).await {
+        Ok(b) => {
+            let name = b["name"].as_str().map(str::to_string);
+            eprintln!("  backup {} made", name.as_deref().unwrap_or("?"));
+            Ok(name)
+        }
+        Err(e) => Err(format!("the backup before upgrading failed, so nothing changed: {e} (--no-backup upgrades without one)")),
+    }
+}
+
+/// Asks the server here to restart on the binary installed now, and waits for it to answer as `want`. When it comes
+/// back as another version, its first start failed and it went back; when it doesn't come back, this goes back.
+async fn restart_and_wait(h: &Here, want: &str, data: Option<&std::path::Path>, dir: Option<&std::path::Path>) -> Result<ExitCode, String> {
+    use forkbase::upgrade as up;
+    let hint = "restart it the way it was started: `forkbase stop && forkbase start --background` here, or `systemctl restart forkbase`";
+    match call(&h.url, &h.key, reqwest::Method::POST, "/platform/v1/upgrade/restart", None).await {
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!("forkbase: {want} is installed, but the server didn't restart on it ({e}): {hint}");
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    eprintln!("  restarting the server on {want}");
+    let asked = std::time::Instant::now();
+    while asked.elapsed() < std::time::Duration::from_secs(600) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let Some(health) = health_of(&h.url).await else { continue };
+        let fresh = health["uptime_s"].as_u64().is_some_and(|u| u <= asked.elapsed().as_secs());
+        if !fresh {
+            continue;
+        }
+        let version = health["version"].as_str().unwrap_or("?");
+        if version == want {
+            eprintln!("forkbase: {want} serves at {} ({})", h.url, health["status"].as_str().unwrap_or("?"));
+            if let Some(b) = data.and_then(up::read_last).and_then(|l| l["backup"].as_str().map(str::to_string)) {
+                eprintln!("forkbase: the backup made before it: {b}");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        let why = data.and_then(up::read_last).and_then(|l| l["message"].as_str().or(l["error"].as_str()).map(str::to_string));
+        return Err(format!("{want} didn't start, and the server went back to {version}{}", why.map(|w| format!(": {w}")).unwrap_or_default()));
+    }
+    // it never came back. Still alive: maybe a long first start (migrations); leave it. Gone: go back here.
+    let pending = data.and_then(up::read_pending);
+    let alive_now = data.and_then(|d| read_pid(&d.join(PID_FILE))).is_some_and(alive);
+    if let (Some(d), Some(p), Some(_), false) = (data, &pending, dir, alive_now) {
+        let r = up::give_up(d, p, &format!("Forkbase {want} didn't answer within 10 minutes"));
+        return Err(match r {
+            Ok(_) => format!("Forkbase {want} didn't answer within 10 minutes and isn't running; the old binaries are back: {hint} (its log: {})", d.join(LOG_FILE).display()),
+            Err(e) => e,
+        });
+    }
+    Err(format!("Forkbase {want} hasn't answered at {} in 10 minutes; see its log. `forkbase upgrade --rollback` goes back", h.url))
+}
+
+/// `forkbase upgrade --url ...`: that server upgrades itself (`POST /platform/v1/upgrade`).
+async fn upgrade_remote(config: &std::path::Path, a: UpgradeArgs, to: Target) -> Result<ExitCode, String> {
+    if a.rollback {
+        return Err("--rollback is done on the server's machine: `forkbase upgrade --rollback` there".into());
+    }
+    let (url, key) = target(config, to)?;
+    let s = call(&url, &key, reqwest::Method::GET, "/platform/v1/upgrade?refresh=1", None).await?;
+    let latest = s["latest"]["version"].as_str().unwrap_or("?").to_string();
+    println!("running    {} at {url}", s["version"].as_str().unwrap_or("?"));
+    println!("newest     {latest}, notes: {}", s["latest"]["notes"].as_str().unwrap_or("?"));
+    if let Some(e) = s["check_error"].as_str() {
+        eprintln!("forkbase: looking for releases: {e}");
+    }
+    let want = a.version.clone().map(|v| v.trim_start_matches('v').to_string()).unwrap_or(latest);
+    if a.check {
+        println!("\n{}", if s["available"] == true { format!("{want} is out ({} step)", s["step"].as_str().unwrap_or("?")) } else { "up to date".into() });
+        return Ok(ExitCode::SUCCESS);
+    }
+    if a.version.is_none() && s["available"] != true {
+        println!("\nup to date");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let step = s["step"].as_str().unwrap_or("major");
+    if a.version.is_none() && !within(step, &a.max_step) {
+        println!("\n{want} is a {step} release, past --max-step {}: not upgrading", a.max_step);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(why) = s["why_not"].as_str() {
+        return Err(why.to_string());
+    }
+    if !confirm(&format!("Upgrade the server at {url} to {want}?"), a.yes) {
+        return Ok(ExitCode::from(1));
+    }
+    let mut body = serde_json::json!({ "version": want });
+    if a.no_backup {
+        body["backup"] = false.into();
+    }
+    let asked_at = now_ms() - 60_000;
+    call(&url, &key, reqwest::Method::POST, "/platform/v1/upgrade", Some(body)).await?;
+    eprintln!("  the server is upgrading itself");
+    let started = std::time::Instant::now();
+    let mut said = String::new();
+    while started.elapsed() < std::time::Duration::from_secs(600) {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let Some(h) = health_of(&url).await else { continue };
+        if h["version"].as_str() == Some(want.as_str()) {
+            eprintln!("forkbase: {want} serves at {url}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        let Ok(s) = call(&url, &key, reqwest::Method::GET, "/platform/v1/upgrade", None).await else { continue };
+        match s["phase"].as_str() {
+            Some(p) if p != said => {
+                eprintln!("  {p}");
+                said = p.to_string();
+            }
+            Some(_) => {}
+            None => {
+                // failed before the swap, or went back after it (an outcome written since this was asked)
+                let last = &s["last"];
+                let recent = last["ok"] == false && last["at"].as_i64().is_some_and(|t| t >= asked_at);
+                if let Some(e) = s["error"].as_str().or(last["message"].as_str().filter(|_| recent)).or(last["error"].as_str().filter(|_| recent)) {
+                    return Err(format!("the upgrade failed: {e}"));
+                }
+            }
+        }
+    }
+    Err(format!("{url} isn't serving {want} after 10 minutes: see its log"))
 }
 
 const PID_FILE: &str = "forkbase.pid";

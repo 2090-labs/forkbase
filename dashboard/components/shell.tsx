@@ -617,6 +617,7 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "Realtime clients and channels", href: "/realtime/", g: "Realtime" },
   { label: "Team members", href: "/settings/team/", g: "Settings" },
   { label: "Audit log", href: "/settings/audit/", g: "Settings" },
+  { label: "Upgrades", href: "/settings/upgrades/", g: "Settings" },
   { label: "API keys", href: "/settings/?tab=keys", g: "Settings" },
   { label: "Signing keys", href: "/settings/?tab=signing", g: "Settings" },
   { label: "General settings", href: "/settings/", g: "Settings" },

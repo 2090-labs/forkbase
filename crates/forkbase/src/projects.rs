@@ -534,6 +534,8 @@ impl Projects {
             }
         }
         cmd.env("FORKBASE_PROJECTS", "off");
+        // the main server looks for releases and upgrades the install; a project's own server doesn't
+        cmd.env("FORKBASE_UPGRADES_CHECK", "off").env("FORKBASE_UPGRADES_AUTO", "off");
         cmd.stdin(std::process::Stdio::null())
             .stdout(log.try_clone().map_err(|err| err.to_string())?)
             .stderr(log)

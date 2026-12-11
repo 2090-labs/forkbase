@@ -5,7 +5,7 @@ pub mod config;
 pub mod fault;
 pub mod secrets;
 
-pub use config::{Agents as AgentsConfig, Auth as AuthConfig, Backups as BackupsConfig, Jobs as JobsConfig, Config, ConfigError, DbMode, Gateway as GatewayConfig, MailMode, Observe as ObserveConfig, Owner, Realtime as RealtimeConfig, Rest as RestConfig, Secret, Setting, Settings, Source as SettingSource, Storage as StorageConfig, StorageBackend};
+pub use config::{Agents as AgentsConfig, Auth as AuthConfig, Backups as BackupsConfig, Jobs as JobsConfig, Upgrades as UpgradesConfig, Config, ConfigError, DbMode, Gateway as GatewayConfig, MailMode, Observe as ObserveConfig, Owner, Realtime as RealtimeConfig, Rest as RestConfig, Secret, Setting, Settings, Source as SettingSource, Storage as StorageConfig, StorageBackend};
 pub use secrets::Secrets;
 
 /// Set by the dashboard's team gate (never by a client: it is removed from every request) on a request a member made:

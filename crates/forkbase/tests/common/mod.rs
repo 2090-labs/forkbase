@@ -105,6 +105,8 @@ pub fn config_with(mode: DbMode, data: PathBuf, url: Option<String>, toml: Optio
         ("FORKBASE_LISTEN".to_string(), "127.0.0.1:0".to_string()),
         ("FORKBASE_DB".to_string(), mode.as_str().to_string()),
         ("FORKBASE_POOL_SIZE".to_string(), "4".to_string()),
+        // no test asks the network for releases
+        ("FORKBASE_UPGRADES_CHECK".to_string(), "off".to_string()),
     ];
     if let Some(u) = url {
         env.push(("FORKBASE_DATABASE_URL".to_string(), u));

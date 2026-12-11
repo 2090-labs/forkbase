@@ -6,6 +6,10 @@
 //! - `GET /backups`: the backups (data folder or S3), the schedule and its last run; chronos mode: main's checkpoints
 //!   too; postgres mode: the `pg_dump`/`pg_restore` found.
 //! - `POST /backups`: a backup now (see `backups`): `pg_dump` in postgres mode, the engine's folder in chronos mode.
+//!   `{"kind": "pre-upgrade"}` names it as made before an upgrade.
+//! - `GET /upgrade`: this install's version, the newest release, the settings and the last upgrade (`?refresh=1`
+//!   asks for the newest now). `POST /upgrade {version?, backup?}`: upgrade in the background and restart on it
+//!   (`GET` follows it). `POST /upgrade/restart`: restart on the `forkbase` installed now. Admins only.
 //! - `DELETE /backups/<name>`: deletes a backup. `GET /backups/<name>/download`: its bytes (admins only).
 //! - `POST /backups/restore {backup, confirm: true}`: postgres mode: the database back as a backup holds it, after a
 //!   `pre-restore` backup.
@@ -40,6 +44,8 @@ pub fn router(app: App) -> Router {
         .route(&format!("{PREFIX}/backups/dump"), get(dump))
         .route(&format!("{PREFIX}/backups/{{name}}"), axum::routing::delete(delete_backup))
         .route(&format!("{PREFIX}/backups/{{name}}/download"), get(download_backup))
+        .route(&format!("{PREFIX}/upgrade"), get(upgrade_status).post(upgrade_now))
+        .route(&format!("{PREFIX}/upgrade/restart"), post(upgrade_restart))
         .with_state(app.clone())
         .layer(axum::middleware::from_fn_with_state(app.auth.clone(), fb_auth::cors))
 }
@@ -345,10 +351,16 @@ fn busy() -> Fail {
     Fail::new(StatusCode::CONFLICT, "busy", "a backup or a restore is running: wait for it")
 }
 
-async fn backup_now(State(app): State<App>, h: HeaderMap) -> Res<Response> {
+async fn backup_now(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
     service(&app, &h).await?;
+    // `forkbase upgrade` marks the one it makes before swapping binaries
+    let kind = match body(&b)?["kind"].as_str() {
+        None | Some("manual") => "manual",
+        Some("pre-upgrade") => "pre-upgrade",
+        Some(k) => return Err(Fail::bad(format!("kind {k:?}: manual or pre-upgrade"))),
+    };
     let Ok(_one) = app.backups.busy.try_lock() else { return Err(busy()) };
-    let b = app.backups.make(&app, "manual").await?;
+    let b = app.backups.make(&app, kind).await?;
     Ok((StatusCode::CREATED, Json(b.json())).into_response())
 }
 
@@ -479,6 +491,64 @@ async fn dump(State(app): State<App>, h: HeaderMap) -> Res<Response> {
         axum::body::Body::from_stream(stream),
     )
         .into_response())
+}
+
+// ---- upgrades (see `upgrade`) ----
+
+async fn upgrade_status(State(app): State<App>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res<Json<Value>> {
+    service(&app, &h).await?;
+    let mut checked = None;
+    if q.get("refresh").is_some_and(|v| v == "1" || v == "true") {
+        checked = app.upgrades.check().await.err();
+    }
+    let mut v = app.upgrades.status().await;
+    if let Some(e) = checked {
+        v["check_error"] = e.into();
+    }
+    Ok(Json(v))
+}
+
+/// Starts an upgrade in the background (it ends by restarting this server); `GET /upgrade` follows it.
+async fn upgrade_now(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
+    service(&app, &h).await?;
+    let req = body(&b)?;
+    let version = match &req["version"] {
+        Value::Null => None,
+        Value::String(v) if crate::upgrade::Version::parse(v).is_some() => Some(v.clone()),
+        _ => return Err(Fail::bad("version: a release version, like 1.2.0 (default: the newest)")),
+    };
+    let backup = match &req["backup"] {
+        Value::Null => app.upgrades.cfg.backup,
+        Value::Bool(b) => *b,
+        _ => return Err(Fail::bad("backup: true or false")),
+    };
+    if let Some(why) = crate::upgrade::not_here() {
+        return Err(Fail::new(StatusCode::CONFLICT, "upgrade", why));
+    }
+    if app.upgrades.status().await["phase"].is_string() {
+        return Err(Fail::new(StatusCode::CONFLICT, "busy", "an upgrade is running already"));
+    }
+    let a = app.clone();
+    tokio::spawn(async move {
+        if let Err(e) = a.upgrades.run(&a, version.as_deref(), backup, "dashboard").await {
+            tracing::error!("the upgrade failed: {e}");
+        }
+    });
+    Ok((StatusCode::ACCEPTED, Json(json!({ "started": true, "backup": backup }))).into_response())
+}
+
+/// Restarts this server on the `forkbase` installed now (`forkbase upgrade` asks for it after swapping binaries).
+async fn upgrade_restart(State(app): State<App>, h: HeaderMap) -> Res<Response> {
+    service(&app, &h).await?;
+    if !crate::upgrade::restarts() {
+        return Err(Fail::new(StatusCode::CONFLICT, "restart", "this server isn't run by `forkbase start`, so it can't restart itself: restart it the way it was started"));
+    }
+    tokio::spawn(async {
+        // the answer goes out first
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::upgrade::request_restart();
+    });
+    Ok((StatusCode::ACCEPTED, Json(json!({ "restarting": true, "version": fb_core::VERSION }))).into_response())
 }
 
 pub(crate) fn url_decode(s: &str) -> String {

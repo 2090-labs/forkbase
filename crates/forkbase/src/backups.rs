@@ -11,7 +11,7 @@
 //!   `backups/`; on S3, and when downloaded, a `<name>.tar.gz` of it. Restoring a folder is done with the server
 //!   stopped (see `GET /backups`'s `restore_from_backup`); checkpoints and point-in-time restores are in `ops`.
 //!
-//! A backup's name is `<UTC time>-<kind>`: `manual`, `scheduled` or `pre-restore`. Only `scheduled` ones are
+//! A backup's name is `<UTC time>-<kind>`: `manual`, `scheduled`, `pre-restore` or `pre-upgrade`. Only `scheduled` ones are
 //! deleted by retention (the newest `backups.retain` are kept). One backup or restore runs at a time.
 
 use crate::App;
@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const KINDS: [&str; 3] = ["manual", "scheduled", "pre-restore"];
+pub const KINDS: [&str; 4] = ["manual", "scheduled", "pre-restore", "pre-upgrade"];
 
 /// The backups' settings and what the schedule last did.
 pub struct Backups {

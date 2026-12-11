@@ -66,7 +66,7 @@ export function apiBase(): string {
 }
 
 /** Calls about the install, not one project: they always go to the main server. */
-const SERVER_PATHS = ["/platform/v1/login", "/platform/v1/logout", "/platform/v1/me", "/platform/v1/members", "/platform/v1/audit", "/platform/v1/projects", "/platform/v1/branches"];
+const SERVER_PATHS = ["/platform/v1/login", "/platform/v1/logout", "/platform/v1/me", "/platform/v1/members", "/platform/v1/audit", "/platform/v1/projects", "/platform/v1/branches", "/platform/v1/upgrade"];
 const baseFor = (path: string) => (SERVER_PATHS.some((p) => path === p || path.startsWith(p + "/") || path.startsWith(p + "?")) ? serverBase() : apiBase());
 
 export function setApiBase(url: string | null) {
