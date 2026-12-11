@@ -65,7 +65,7 @@ export default function Upgrades() {
     if (!d?.latest) return;
     const yes = await confirm({
       title: `Upgrade to Forkbase ${d.latest.version}?`,
-      body: `${d.settings.backup ? "The database is backed up first. " : ""}The new release is downloaded and checked, then this server restarts on it: requests pause for a few seconds. If it doesn't start, the old one comes back.`,
+      body: `${d.step === "major" ? "This is a major release: read its notes first. " : ""}${d.settings.backup ? "The database is backed up first. " : ""}The new release is downloaded and checked, then this server restarts on it: requests pause for a few seconds. If it doesn't start, the old one comes back.`,
       ok: `Upgrade to ${d.latest.version}`,
       danger: d.step === "major",
     });
@@ -154,8 +154,8 @@ export default function Upgrades() {
                 "Newest",
                 d.latest ? (
                   <span key="l">
-                    <span className="mono">{d.latest.version}</span> <Pill tone={STEP_TONE[d.step]}>{d.step === "none" ? "up to date" : `${d.step} release`}</Pill>{" "}
-                    <a href={d.latest.notes} target="_blank" rel="noreferrer">Release notes</a>
+                    <span className="mono">{d.latest.version}</span> <Pill tone={STEP_TONE[d.step]}>{d.step === "none" ? "current" : d.step}</Pill>{" "}
+                    <a className="link" href={d.latest.notes} target="_blank" rel="noreferrer">Release notes</a>
                   </span>
                 ) : (
                   <span className="muted" key="l">not checked yet</span>
@@ -170,7 +170,7 @@ export default function Upgrades() {
         <Card title="How upgrades happen" info={<>Set in <code>[upgrades]</code> of forkbase.toml, or the <code>FORKBASE_UPGRADES_*</code> variables.</>}>
           <Kv
             rows={[
-              ["Looks for releases", <Pill key="c" tone={d.settings.check ? "ok-p" : ""}>{d.settings.check ? "once a day" : "off"}</Pill>],
+              ["Looks for releases", <Pill key="c" tone={d.settings.check ? "ok-p" : ""}>{d.settings.check ? "daily" : "off"}</Pill>],
               ["Installs by itself", <span key="a">{AUTO[d.settings.auto]}{d.settings.auto !== "off" && <span className="muted">, between {d.settings.window} UTC</span>}</span>],
               ["Backs up first", <Pill key="b" tone={d.settings.backup ? "ok-p" : "warn-p"}>{d.settings.backup ? "yes" : "no"}</Pill>],
             ]}
