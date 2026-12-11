@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 (release candidate)
+## 1.0.1 (2026-12-11)
 
 - Restores the TypeScript and Python framework adapters missing from the published 1.0.0 packages.
 
