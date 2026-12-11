@@ -159,6 +159,9 @@ fn admin_only(path: &str) -> bool {
         || path == format!("{PREFIX}/sql")
         || path.starts_with(&format!("{PREFIX}/sql/"))
         || path == format!("{PREFIX}/backups/dump")
+        // replacing this install's programs and restarting it
+        || path == format!("{PREFIX}/upgrade")
+        || path.starts_with(&format!("{PREFIX}/upgrade/"))
         || path.starts_with(&format!("{PREFIX}/backups/")) && path.ends_with("/download")
         || path.starts_with(&format!("{PREFIX}/branches/")) && path.ends_with("/keys")
         // a vault secret's value

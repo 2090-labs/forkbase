@@ -182,18 +182,31 @@ cargo build --profile dist -p forkbase          # target/dist/forkbase
 
 ## Upgrade
 
-Run the installer again. It installs the latest release (or `FORKBASE_VERSION`), and the engine version that release
-was tested with. Then restart:
+From the project's folder:
+
+```bash
+forkbase upgrade --check    # what is installed, what runs, what is out
+forkbase upgrade            # the newest release; asks first
+```
+
+It installs the release and the engine version that release was tested with (when the engine is beside `forkbase`),
+each checked like the installer checks it, backs up the database, and restarts the server here on the new version. The
+old binaries stay beside the new ones; if the new version doesn't start, it goes back to them by itself, and
+`forkbase upgrade --rollback` goes back by hand. The server can also look for releases once a day and install them
+itself: see [Upgrades](self-hosting.md#upgrades).
+
+Running the installer again still works too. It installs the latest release (or `FORKBASE_VERSION`); then restart,
+or run `forkbase upgrade`, which restarts a server running an older version than the one installed:
 
 ```bash
 curl -fsSL https://forkbase.tech/install.sh | sh -s -- --yes
-cd myapp && forkbase stop && forkbase start --background
+cd myapp && forkbase upgrade --yes
 ```
 
 Read the release notes first: [releases](https://github.com/2090-labs/forkbase/releases), or the
-[changelog](https://forkbase.tech/changelog). Migrations run at start, are append-only and never drop your data. To
-go back, install the older version with `--version` (a newer database may not run on an older Forkbase: restore a
-backup taken before the upgrade).
+[changelog](https://forkbase.tech/changelog). Migrations run at start, are append-only and never drop your data. A
+newer database may not run on an older Forkbase: going back then means restoring the `pre-upgrade` backup the upgrade
+made.
 
 ## Uninstall
 

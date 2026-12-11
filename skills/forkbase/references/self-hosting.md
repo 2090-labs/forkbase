@@ -57,6 +57,7 @@ Environment=FORKBASE_DATABASE_URL_FILE=/etc/forkbase/database-url
 EnvironmentFile=-/etc/forkbase/env
 ExecStart=/usr/local/bin/forkbase start
 Restart=on-failure
+# `forkbase upgrade` restarts it in place (same process id): nothing to add for upgrades
 
 [Install]
 WantedBy=multi-user.target
@@ -111,16 +112,75 @@ s3_prefix = "forkbase-backups/"
   when downloaded, a `.tar.gz` of it). main also keeps its history: restore it to a checkpoint or a time from the same
   page. To start from a backup folder, stop Forkbase, put it in place of `<data>/chronos/db` (extract the `.tar.gz`
   there), and start it.
-- A backup's name says its kind: `manual`, `scheduled` or `pre-restore`. One backup or restore runs at a time.
+- A backup's name says its kind: `manual`, `scheduled`, `pre-restore` or `pre-upgrade`. One backup or restore runs
+  at a time.
 - Copy the data folder off the server too: `secrets.json` holds the key the signing keys are sealed with.
 - `GET /platform/v1/backups/dump` still streams a `pg_dump` straight to you, without keeping it.
 - **storage**: the local folder or your S3 bucket.
 
 ## Upgrades
 
-Run the installer again (it installs the latest release, or `FORKBASE_VERSION`), or rebuild the image, then restart.
-Read the release's notes first: [releases](https://github.com/2090-labs/forkbase/releases). Migrations run at start, are append-only, and never drop your data. Run
-`forkbase migrate` first if several servers share the database.
+Read the release's notes first: [releases](https://github.com/2090-labs/forkbase/releases). Migrations run at start,
+are append-only, and never drop your data.
+
+**By hand.** `forkbase upgrade` in the project's folder ([CLI](cli.md#forkbase-upgrade)):
+
+1. It reads the newest release (or `--version`) from its `install.sh`, which names the engine it was tested with.
+2. It downloads `forkbase` (and the engine, when one is beside `forkbase` at another version), checks each against
+   the release's `SHA256SUMS`, and its Sigstore signature when `cosign` is on PATH (`FORKBASE_VERIFY=1` requires the
+   signature, `0` skips it), runs it with `--version`, and leaves it beside the installed one. Nothing has changed yet.
+3. It asks the server here for a `pre-upgrade` backup. If that fails, it stops there (`--no-backup` skips it).
+4. It puts the new binaries in place, keeping the old ones as `.forkbase.prev` and `.chronos.prev`.
+5. It asks the server to restart. The server finishes the requests it has, stops its engine and its projects' servers,
+   and runs the new `forkbase` in its own process: the same process id, so a pid file, `start --background` and
+   systemd keep tracking it. Requests pause for a few seconds.
+6. The new version's first start is watched (`<data>/upgrade-pending.json`). If it fails, or the process dies before it
+   serves, the old binaries go back and start. `forkbase upgrade` waits for the server to answer as the new version
+   and says what happened; `forkbase status` and the dashboard's **Settings > Upgrades** say it later.
+
+`forkbase upgrade --rollback` puts the previous binaries back by hand and restarts on them. An older Forkbase may not
+run on a database a newer one changed: restore the `pre-upgrade` backup then (see [Backups](#backups)).
+
+**Knowing.** The main server looks for a newer release once a day (`upgrades.check`, on by default; the first look 5
+minutes after it starts). It logs one it finds, and `forkbase status`, `forkbase upgrade --check` and the dashboard say
+so. Nothing is installed unless `upgrades.auto` says so. Turn the check off on a server with no internet access, or
+point `upgrades.releases_url` and `upgrades.engine_releases_url` at a mirror.
+
+**By itself.** `upgrades.auto = "patch"` (or `"minor"`, `"major"`) lets the server take steps up to that size on its
+own, inside `upgrades.window` (UTC, default `03:00-05:00`), the same way as by hand: backup (`upgrades.backup`), swap,
+restart, and back to the old version if the new one doesn't start. A version whose upgrade failed isn't tried again by
+itself. The server needs to be able to write the folder `forkbase` is installed in: a server running as its own user
+can't replace `/usr/local/bin/forkbase`. Install Forkbase in a folder that user owns, or leave `auto` off and run
+`forkbase upgrade` as root from a timer:
+
+```ini
+# /etc/systemd/system/forkbase-upgrade.service
+[Service]
+Type=oneshot
+WorkingDirectory=/etc/forkbase
+Environment=FORKBASE_DATA=/var/lib/forkbase
+Environment=FORKBASE_DATABASE_URL_FILE=/etc/forkbase/database-url
+EnvironmentFile=-/etc/forkbase/env
+ExecStart=/usr/local/bin/forkbase upgrade --yes --max-step minor
+
+# /etc/systemd/system/forkbase-upgrade.timer
+[Timer]
+OnCalendar=Sun 03:30 UTC
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+```
+
+Files written as root in the data folder are given to its owner, so the server reads them.
+
+**Several servers on one install.** The projects and branches of one install run the same `forkbase`: the main
+server's restart restarts them on it. Other servers using the same binary keep the old version until they restart;
+`forkbase status` in their folders says so. Run `forkbase migrate` first if several servers share one database.
+
+**Containers** don't upgrade in place: change the image's tag and recreate the container ([Docker](docker.md#upgrade)).
+The installer, run again, still works as well; restart afterwards (`forkbase upgrade` does when the installed version
+is newer than the running one).
 
 ## Monitoring
 

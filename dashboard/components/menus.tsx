@@ -101,6 +101,7 @@ export function SettingsMenu() {
         <MenuLink href="/settings/projects/">Projects</MenuLink>
         <MenuLink href="/settings/team/">Team</MenuLink>
         <MenuLink href="/settings/audit/">Audit log</MenuLink>
+        <MenuLink href="/settings/upgrades/">Upgrades</MenuLink>
       </MenuSec>
     </>
   );

@@ -871,6 +871,69 @@ impl Default for Backups {
     }
 }
 
+/// Newer releases: looking for them, and installing them without a person (`[upgrades]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Upgrades {
+    /// Look for a newer release about once a day: the server logs it, and `forkbase status` and the dashboard say so.
+    pub check: bool,
+    /// The largest step the server takes by itself: `off` (the default), `patch`, `minor` or `major`.
+    pub auto: String,
+    /// When an automatic upgrade may start, `HH:MM-HH:MM` in UTC (it may cross midnight).
+    pub window: String,
+    /// Back up the database before an upgrade (see `[backups]`); an upgrade whose backup fails doesn't happen.
+    pub backup: bool,
+    /// Where Forkbase's releases are (a mirror of `https://github.com/2090-labs/forkbase/releases`).
+    pub releases_url: String,
+    /// Where the Chronos engine's releases are.
+    pub engine_releases_url: String,
+}
+
+impl Default for Upgrades {
+    fn default() -> Self {
+        Upgrades {
+            check: true,
+            auto: "off".into(),
+            window: "03:00-05:00".into(),
+            backup: true,
+            releases_url: "https://github.com/2090-labs/forkbase/releases".into(),
+            engine_releases_url: "https://github.com/2090-labs/Chronos-DB/releases".into(),
+        }
+    }
+}
+
+impl Upgrades {
+    /// The automatic upgrades' largest step, from `auto`.
+    pub const AUTO: [&'static str; 4] = ["off", "patch", "minor", "major"];
+
+    /// `window` as minutes after midnight UTC, (from, to).
+    pub fn window_minutes(&self) -> Option<(u32, u32)> {
+        let hm = |s: &str| {
+            let (h, m) = s.trim().split_once(':')?;
+            let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+            (h < 24 && m < 60 && s.trim().len() == 5).then_some(h * 60 + m)
+        };
+        let (a, b) = self.window.split_once('-')?;
+        let (a, b) = (hm(a)?, hm(b)?);
+        (a != b).then_some((a, b))
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if !Self::AUTO.contains(&self.auto.as_str()) {
+            return Err(ConfigError::Invalid(format!("upgrades.auto {:?}: off, patch, minor or major", self.auto)));
+        }
+        if self.window_minutes().is_none() {
+            return Err(ConfigError::Invalid(format!("upgrades.window {:?}: two times, \"03:00-05:00\" (UTC)", self.window)));
+        }
+        for (k, u) in [("upgrades.releases_url", &self.releases_url), ("upgrades.engine_releases_url", &self.engine_releases_url)] {
+            if !(u.starts_with("https://") || u.starts_with("http://")) {
+                return Err(ConfigError::Invalid(format!("{k} {u:?} must start with https:// or http://")));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -887,6 +950,7 @@ struct File {
     observe: Observe,
     gateway: Gateway,
     backups: Backups,
+    upgrades: Upgrades,
 }
 
 impl Default for File {
@@ -905,6 +969,7 @@ impl Default for File {
             observe: Observe::default(),
             gateway: Gateway::default(),
             backups: Backups::default(),
+            upgrades: Upgrades::default(),
         }
     }
 }
@@ -983,6 +1048,8 @@ pub struct Config {
     pub gateway: Gateway,
     /// `[backups]`.
     pub backups: Backups,
+    /// `[upgrades]` (the URLs without a trailing slash).
+    pub upgrades: Upgrades,
     /// Every setting's effective value and where it came from, for the dashboard (secrets redacted).
     pub settings: Settings,
     /// The dashboard's first sign-in, made at start when no member has that email (`FORKBASE_OWNER_EMAIL` and
@@ -1171,6 +1238,12 @@ const VARS: &[(&str, &[&str])] = &[
     ("backups.destination", &["FORKBASE_BACKUP_DESTINATION"]),
     ("backups.s3_bucket", &["FORKBASE_BACKUP_S3_BUCKET"]),
     ("backups.s3_prefix", &["FORKBASE_BACKUP_S3_PREFIX"]),
+    ("upgrades.check", &["FORKBASE_UPGRADES_CHECK"]),
+    ("upgrades.auto", &["FORKBASE_UPGRADES_AUTO"]),
+    ("upgrades.window", &["FORKBASE_UPGRADES_WINDOW"]),
+    ("upgrades.backup", &["FORKBASE_UPGRADES_BACKUP"]),
+    ("upgrades.releases_url", &["FORKBASE_RELEASES_URL"]),
+    ("upgrades.engine_releases_url", &["FORKBASE_ENGINE_RELEASES_URL"]),
 ];
 
 /// Settings whose values are never shown: only whether they are set. (`database.url` carries a password.)
@@ -1465,6 +1538,12 @@ impl Config {
                 "FORKBASE_BACKUP_DESTINATION" => f.backups.destination = v.trim().to_string(),
                 "FORKBASE_BACKUP_S3_BUCKET" => f.backups.s3_bucket = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
                 "FORKBASE_BACKUP_S3_PREFIX" => f.backups.s3_prefix = v.trim().to_string(),
+                "FORKBASE_UPGRADES_CHECK" => f.upgrades.check = flag(&k, &v)?,
+                "FORKBASE_UPGRADES_AUTO" => f.upgrades.auto = v.trim().to_ascii_lowercase(),
+                "FORKBASE_UPGRADES_WINDOW" => f.upgrades.window = v.trim().to_string(),
+                "FORKBASE_UPGRADES_BACKUP" => f.upgrades.backup = flag(&k, &v)?,
+                "FORKBASE_RELEASES_URL" => f.upgrades.releases_url = v.trim().to_string(),
+                "FORKBASE_ENGINE_RELEASES_URL" => f.upgrades.engine_releases_url = v.trim().to_string(),
                 "FORKBASE_OWNER_EMAIL" => owner_email = Some(v.trim().to_lowercase()).filter(|e| !e.is_empty()),
                 "FORKBASE_OWNER_PASSWORD" => owner_pw = Some(v).filter(|p| !p.is_empty()),
                 "FORKBASE_OWNER_PASSWORD_FILE" => owner_pw_file = Some(PathBuf::from(v)),
@@ -1540,6 +1619,11 @@ impl Config {
         if f.backups.retain == 0 {
             return Err(ConfigError::Invalid("backups.retain: at least 1".into()));
         }
+        f.upgrades.validate()?;
+        let mut upgrades = f.upgrades;
+        for u in [&mut upgrades.releases_url, &mut upgrades.engine_releases_url] {
+            *u = u.trim().trim_end_matches('/').to_string();
+        }
         if !matches!(f.gateway.actions.as_str(), "auto" | "on" | "off") {
             return Err(ConfigError::Invalid(format!("gateway.actions {:?}: auto, on or off", f.gateway.actions)));
         }
@@ -1564,6 +1648,7 @@ impl Config {
             agents,
             gateway: f.gateway,
             backups: f.backups,
+            upgrades,
             jobs: f.jobs,
             observe,
             listen,
@@ -1779,7 +1864,11 @@ impl Config {
              service_name = \"forkbase\"\nmetrics_every_s = 60\n\n\
              [backups]\n# schedule = \"0 3 * * *\"   # cron, UTC; unset: backups only by hand\nretain = 7\n\
              destination = \"local\"   # or \"s3\" (storage.s3_* credentials)\n# s3_bucket = \"my-backups\"   # default: storage.s3_bucket\n\
-             s3_prefix = \"forkbase-backups/\"\n"
+             s3_prefix = \"forkbase-backups/\"\n\n\
+             [upgrades]\ncheck = true   # look for a newer release once a day; nothing is installed unless auto says so\n\
+             auto = \"off\"   # or \"patch\", \"minor\", \"major\": the largest step the server takes by itself\n\
+             window = \"03:00-05:00\"   # UTC: when an automatic upgrade may start\n\
+             backup = true   # back up the database before an upgrade\n"
         )
     }
 }
@@ -1963,10 +2052,42 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_settings() {
+        let chronos = [("FORKBASE_DB", "chronos")];
+        let c = parse(None, &chronos).unwrap();
+        assert!(c.upgrades.check);
+        assert_eq!(c.upgrades.auto, "off");
+        assert_eq!(c.upgrades.window_minutes(), Some((180, 300)));
+        let c = parse(
+            Some("[database]\nmode = \"chronos\"\n[upgrades]\nauto = \"minor\"\nwindow = \"23:30-01:00\"\nreleases_url = \"https://mirror.example/fb/\"\n"),
+            &[("FORKBASE_UPGRADES_CHECK", "off"), ("FORKBASE_UPGRADES_BACKUP", "false")],
+        )
+        .unwrap();
+        assert!(!c.upgrades.check && !c.upgrades.backup);
+        assert_eq!(c.upgrades.auto, "minor");
+        assert_eq!(c.upgrades.window_minutes(), Some((1410, 60)));
+        assert_eq!(c.upgrades.releases_url, "https://mirror.example/fb");
+        let s = c.settings.items.iter().find(|s| s.section == "upgrades" && s.key == "check").unwrap();
+        assert_eq!((s.source, s.var.as_deref()), (Source::Env, Some("FORKBASE_UPGRADES_CHECK")));
+        for (k, v, says) in [
+            ("FORKBASE_UPGRADES_AUTO", "weekly", "upgrades.auto"),
+            ("FORKBASE_UPGRADES_WINDOW", "3-5", "upgrades.window"),
+            ("FORKBASE_UPGRADES_WINDOW", "03:00-03:00", "upgrades.window"),
+            ("FORKBASE_UPGRADES_WINDOW", "25:00-03:00", "upgrades.window"),
+            ("FORKBASE_RELEASES_URL", "ftp://x", "upgrades.releases_url"),
+        ] {
+            let e = parse(None, &[chronos[0], (k, v)]).unwrap_err().to_string();
+            assert!(e.contains(says), "{k}={v}: {e}");
+        }
+    }
+
+    #[test]
     fn the_templates_parse() {
         for (mode, url) in [(DbMode::Postgres, Some("postgres://u:p@h:5432/d")), (DbMode::Chronos, None)] {
             let t = Config::template(mode, url);
-            assert_eq!(parse(Some(&t), &[]).unwrap().mode, mode, "{t}");
+            let c = parse(Some(&t), &[]).unwrap();
+            assert_eq!(c.mode, mode, "{t}");
+            assert_eq!(c.upgrades, Upgrades::default(), "the template's [upgrades] are the defaults");
         }
         // without a URL the template is still valid TOML, and asks for one
         let t = Config::template(DbMode::Postgres, None);

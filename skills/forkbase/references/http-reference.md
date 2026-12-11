@@ -283,6 +283,8 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | POST | `/backups` (both modes), `/backups/checkpoints` (chronos), `/backups/restore` (`{backup, confirm}` postgres; `{checkpoint \| at, confirm}` chronos) | S, T admin |
 | DELETE | `/backups/{name}` | S, T admin |
 | GET | `/backups/{name}/download`, `/backups/dump` (postgres mode) | S, T admin |
+| GET | `/upgrade` (`?refresh=1` looks for the newest release now): the running, installed and newest versions, the `[upgrades]` settings, an upgrade under way and the last one | S, T admin |
+| POST | `/upgrade` (`{version?, backup?}`: upgrade in the background, then restart on it; `202`), `/upgrade/restart` (restart on the `forkbase` installed now; `202`) | S, T admin |
 | GET, POST | `/log-drains` ([observability](observability.md#log-drains)) | S, T (POST admin) |
 | PATCH, DELETE | `/log-drains/{id}` | S, T admin |
 | POST | `/log-drains/{id}/test` | S, T admin |

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Upgrades. `forkbase upgrade` moves an install to the newest release (or `--version`): it reads the release's
+  `install.sh` for the Forkbase and engine versions, downloads each binary and checks it against `SHA256SUMS` (and
+  Sigstore with `cosign`, as the installer does), makes a `pre-upgrade` backup through the server, puts the new
+  binaries in place keeping the old ones (`.forkbase.prev`, `.chronos.prev`), and restarts the server on them in the
+  same process (pid files and systemd keep tracking it). A new version whose first start fails, or that dies before it
+  serves, goes back to the old binaries by itself; `--rollback` goes back by hand. `--check`, `--yes`, `--no-backup`,
+  `--max-step`, and `--url` to have another server upgrade itself. Refused in a container (change the image tag).
+- `[upgrades]`: the main server looks for a newer release once a day (`check`, on by default) and logs it;
+  `forkbase status` says so from the data folder. `auto = "patch" | "minor" | "major"` installs releases up to that
+  step by itself inside `window` (UTC), backing up first (`backup`); a version whose upgrade failed isn't retried.
+  `releases_url` and `engine_releases_url` point at a mirror.
+- `GET /platform/v1/upgrade`, `POST /platform/v1/upgrade` and `POST /platform/v1/upgrade/restart` (admins), and the
+  dashboard's **Settings > Upgrades** page: what runs, what is out, upgrade now, and the last upgrade's outcome.
+  `POST /platform/v1/backups` takes `{"kind": "pre-upgrade"}`.
+
 - People's own accounts: OAuth connection kinds `oauth_google`, `oauth_microsoft`, `oauth_github`, `oauth_slack` and
   `oauth2`, and `/gateway/v1/accounts`: a person links their account (consent URL with PKCE and a sealed state that
   works once, scopes within the app's, `redirect_to` on the sign-in allowlist), Forkbase keeps the tokens sealed with

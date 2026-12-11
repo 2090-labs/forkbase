@@ -5408,7 +5408,9 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `GET /platform/v1/database?schema=` | a schema's indexes, views, functions, triggers and enums, and the database's roles (each with its definition) |
 | `GET /platform/v1/connection` | mode, the HTTP URLs, the database URL with its password left out, host, port, pooler |
 | `GET /platform/v1/backups` | chronos: checkpoints and the backups in `<data>/backups`; postgres: whether `pg_dump` is here |
-| `POST /platform/v1/backups` | chronos: back up the engine's folder into `<data>/backups/<time>` while it serves |
+| `POST /platform/v1/backups` | chronos: back up the engine's folder into `<data>/backups/<time>` while it serves; `{"kind": "pre-upgrade"}` names it as made before an upgrade |
+| `GET /platform/v1/upgrade` | the running, installed and newest Forkbase, the `[upgrades]` settings and the last upgrade (**Settings > Upgrades**); `?refresh=1` looks now |
+| `POST /platform/v1/upgrade` | admins: `{"version"?, "backup"?}` upgrades this install in the background and restarts on it ([Upgrades](self-hosting.md#upgrades)) |
 | `POST /platform/v1/backups/checkpoints` | chronos: `{"name"}` marks main as it is |
 | `POST /platform/v1/backups/restore` | chronos: `{"checkpoint"}` or `{"at": "10 minutes ago"}`, with `"confirm": true`. main and Forkbase's own tables go back; history keeps what it replaced |
 | `GET /platform/v1/backups/dump` | postgres: a `pg_dump --format=custom` of the database, streamed (admin) |
@@ -5696,6 +5698,20 @@ sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
 | `s3_bucket` | `FORKBASE_BACKUP_S3_BUCKET` | `storage.s3_bucket` | the bucket, with `[storage]`'s S3 region, endpoint and credentials |
 | `s3_prefix` | `FORKBASE_BACKUP_S3_PREFIX` | `forkbase-backups/` | the folder in the bucket |
 
+## `[upgrades]`
+
+[Upgrades](self-hosting.md#upgrades): looking for newer releases, and installing them without a person. Only the main
+server does either; a project's or a branch's own server doesn't.
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `check` | `FORKBASE_UPGRADES_CHECK` | `true` | look for a newer release about once a day (the first look 5 minutes after start); the server logs one it finds, and `forkbase status` and the dashboard say so. Off: nothing is asked of the network |
+| `auto` | `FORKBASE_UPGRADES_AUTO` | `off` | the largest step the server takes by itself: `off`, `patch`, `minor` or `major` (it acts on what `check` finds, so needs it on). A newer release past it is only reported |
+| `window` | `FORKBASE_UPGRADES_WINDOW` | `03:00-05:00` | when an automatic upgrade may start, `HH:MM-HH:MM` in UTC (it may cross midnight) |
+| `backup` | `FORKBASE_UPGRADES_BACKUP` | `true` | back up the database (a `pre-upgrade` backup, see `[backups]`) before an upgrade; an upgrade whose backup fails doesn't happen |
+| `releases_url` | `FORKBASE_RELEASES_URL` | `https://github.com/2090-labs/forkbase/releases` | where releases are read from: a mirror holding `latest/download/install.sh` and `download/<tag>/<file>` |
+| `engine_releases_url` | `FORKBASE_ENGINE_RELEASES_URL` | `https://github.com/2090-labs/Chronos-DB/releases` | the same for the engine |
+
 ## `[observe]`
 
 The [run ledger and OpenTelemetry export](observability.md).
@@ -5848,11 +5864,31 @@ Against a running server (`--url`, `--service-key`).
 
 ## `forkbase status`
 
-`GET /health` on a running server; exits non-zero unless it's healthy.
+`GET /health` on a running server; exits non-zero unless it's healthy. Run in a project's folder, it also says what the
+server's last look for releases found (a newer release, a newer one installed than the server runs, a failed
+upgrade), from the data folder, without asking the network.
 
 | Flag | |
 |---|---|
 | `--url` | the server (`FORKBASE_URL`; default `http://127.0.0.1:8000`) |
+
+## `forkbase upgrade`
+
+Moves this install to the newest release (see [Upgrades](self-hosting.md#upgrades)): downloads and checks it, backs up
+the database through the server here, puts the new `forkbase` (and the engine beside it) in place with the old ones
+kept, and restarts the server here on them, then waits for it to answer as the new version. A new version that doesn't
+start goes back to the old one by itself. Asks first; with nothing newer out, a server running an older version than
+the one installed is restarted on it.
+
+| Flag | |
+|---|---|
+| `--check` | only say what is installed, what runs and what is out |
+| `--version <v>` | that release (`1.2.0` or `v1.2.0`) instead of the newest; not an older one |
+| `--yes`, `-y` | don't ask |
+| `--no-backup` | don't back up the database first |
+| `--max-step patch\|minor\|major` | the largest step taken (default `major`); a newer release past it is only reported. For a scheduled `upgrade --yes` |
+| `--rollback` | put back the binaries the last upgrade replaced (`.forkbase.prev`, `.chronos.prev`) and restart the server here on them |
+| `--url`, `--service-key` | another server: it upgrades itself (`POST /platform/v1/upgrade`), and this follows it |
 
 ## `forkbase migration new|list|push`
 
@@ -6235,18 +6271,31 @@ cargo build --profile dist -p forkbase          # target/dist/forkbase
 
 ## Upgrade
 
-Run the installer again. It installs the latest release (or `FORKBASE_VERSION`), and the engine version that release
-was tested with. Then restart:
+From the project's folder:
+
+```bash
+forkbase upgrade --check    # what is installed, what runs, what is out
+forkbase upgrade            # the newest release; asks first
+```
+
+It installs the release and the engine version that release was tested with (when the engine is beside `forkbase`),
+each checked like the installer checks it, backs up the database, and restarts the server here on the new version. The
+old binaries stay beside the new ones; if the new version doesn't start, it goes back to them by itself, and
+`forkbase upgrade --rollback` goes back by hand. The server can also look for releases once a day and install them
+itself: see [Upgrades](self-hosting.md#upgrades).
+
+Running the installer again still works too. It installs the latest release (or `FORKBASE_VERSION`); then restart,
+or run `forkbase upgrade`, which restarts a server running an older version than the one installed:
 
 ```bash
 curl -fsSL https://forkbase.tech/install.sh | sh -s -- --yes
-cd myapp && forkbase stop && forkbase start --background
+cd myapp && forkbase upgrade --yes
 ```
 
 Read the release notes first: [releases](https://github.com/2090-labs/forkbase/releases), or the
-[changelog](https://forkbase.tech/changelog). Migrations run at start, are append-only and never drop your data. To
-go back, install the older version with `--version` (a newer database may not run on an older Forkbase: restore a
-backup taken before the upgrade).
+[changelog](https://forkbase.tech/changelog). Migrations run at start, are append-only and never drop your data. A
+newer database may not run on an older Forkbase: going back then means restoring the `pre-upgrade` backup the upgrade
+made.
 
 ## Uninstall
 
@@ -6524,6 +6573,10 @@ docker compose exec forkbase forkbase status
 Read the [changelog](https://forkbase.tech/changelog) first, and back up before an upgrade: going back to an older
 version means restoring that backup. With several Forkbase containers on one Postgres, run
 `docker compose run --rm forkbase migrate` once before starting the new ones.
+
+The image is the unit to replace: `forkbase upgrade` and `upgrades.auto` don't change a container's binaries (they
+say to change the tag instead). The daily look for a newer release still runs, so the logs and the dashboard say when
+one is out; `FORKBASE_UPGRADES_CHECK=0` turns it off.
 
 ## Back up
 
@@ -6874,6 +6927,8 @@ by their role on every call and written to the audit log) and, for admins, `exec
 | POST | `/backups` (both modes), `/backups/checkpoints` (chronos), `/backups/restore` (`{backup, confirm}` postgres; `{checkpoint \| at, confirm}` chronos) | S, T admin |
 | DELETE | `/backups/{name}` | S, T admin |
 | GET | `/backups/{name}/download`, `/backups/dump` (postgres mode) | S, T admin |
+| GET | `/upgrade` (`?refresh=1` looks for the newest release now): the running, installed and newest versions, the `[upgrades]` settings, an upgrade under way and the last one | S, T admin |
+| POST | `/upgrade` (`{version?, backup?}`: upgrade in the background, then restart on it; `202`), `/upgrade/restart` (restart on the `forkbase` installed now; `202`) | S, T admin |
 | GET, POST | `/log-drains` ([observability](observability.md#log-drains)) | S, T (POST admin) |
 | PATCH, DELETE | `/log-drains/{id}` | S, T admin |
 | POST | `/log-drains/{id}/test` | S, T admin |
@@ -6985,6 +7040,7 @@ Environment=FORKBASE_DATABASE_URL_FILE=/etc/forkbase/database-url
 EnvironmentFile=-/etc/forkbase/env
 ExecStart=/usr/local/bin/forkbase start
 Restart=on-failure
+# `forkbase upgrade` restarts it in place (same process id): nothing to add for upgrades
 
 [Install]
 WantedBy=multi-user.target
@@ -7039,16 +7095,75 @@ s3_prefix = "forkbase-backups/"
   when downloaded, a `.tar.gz` of it). main also keeps its history: restore it to a checkpoint or a time from the same
   page. To start from a backup folder, stop Forkbase, put it in place of `<data>/chronos/db` (extract the `.tar.gz`
   there), and start it.
-- A backup's name says its kind: `manual`, `scheduled` or `pre-restore`. One backup or restore runs at a time.
+- A backup's name says its kind: `manual`, `scheduled`, `pre-restore` or `pre-upgrade`. One backup or restore runs
+  at a time.
 - Copy the data folder off the server too: `secrets.json` holds the key the signing keys are sealed with.
 - `GET /platform/v1/backups/dump` still streams a `pg_dump` straight to you, without keeping it.
 - **storage**: the local folder or your S3 bucket.
 
 ## Upgrades
 
-Run the installer again (it installs the latest release, or `FORKBASE_VERSION`), or rebuild the image, then restart.
-Read the release's notes first: [releases](https://github.com/2090-labs/forkbase/releases). Migrations run at start, are append-only, and never drop your data. Run
-`forkbase migrate` first if several servers share the database.
+Read the release's notes first: [releases](https://github.com/2090-labs/forkbase/releases). Migrations run at start,
+are append-only, and never drop your data.
+
+**By hand.** `forkbase upgrade` in the project's folder ([CLI](cli.md#forkbase-upgrade)):
+
+1. It reads the newest release (or `--version`) from its `install.sh`, which names the engine it was tested with.
+2. It downloads `forkbase` (and the engine, when one is beside `forkbase` at another version), checks each against
+   the release's `SHA256SUMS`, and its Sigstore signature when `cosign` is on PATH (`FORKBASE_VERIFY=1` requires the
+   signature, `0` skips it), runs it with `--version`, and leaves it beside the installed one. Nothing has changed yet.
+3. It asks the server here for a `pre-upgrade` backup. If that fails, it stops there (`--no-backup` skips it).
+4. It puts the new binaries in place, keeping the old ones as `.forkbase.prev` and `.chronos.prev`.
+5. It asks the server to restart. The server finishes the requests it has, stops its engine and its projects' servers,
+   and runs the new `forkbase` in its own process: the same process id, so a pid file, `start --background` and
+   systemd keep tracking it. Requests pause for a few seconds.
+6. The new version's first start is watched (`<data>/upgrade-pending.json`). If it fails, or the process dies before it
+   serves, the old binaries go back and start. `forkbase upgrade` waits for the server to answer as the new version
+   and says what happened; `forkbase status` and the dashboard's **Settings > Upgrades** say it later.
+
+`forkbase upgrade --rollback` puts the previous binaries back by hand and restarts on them. An older Forkbase may not
+run on a database a newer one changed: restore the `pre-upgrade` backup then (see [Backups](#backups)).
+
+**Knowing.** The main server looks for a newer release once a day (`upgrades.check`, on by default; the first look 5
+minutes after it starts). It logs one it finds, and `forkbase status`, `forkbase upgrade --check` and the dashboard say
+so. Nothing is installed unless `upgrades.auto` says so. Turn the check off on a server with no internet access, or
+point `upgrades.releases_url` and `upgrades.engine_releases_url` at a mirror.
+
+**By itself.** `upgrades.auto = "patch"` (or `"minor"`, `"major"`) lets the server take steps up to that size on its
+own, inside `upgrades.window` (UTC, default `03:00-05:00`), the same way as by hand: backup (`upgrades.backup`), swap,
+restart, and back to the old version if the new one doesn't start. A version whose upgrade failed isn't tried again by
+itself. The server needs to be able to write the folder `forkbase` is installed in: a server running as its own user
+can't replace `/usr/local/bin/forkbase`. Install Forkbase in a folder that user owns, or leave `auto` off and run
+`forkbase upgrade` as root from a timer:
+
+```ini
+# /etc/systemd/system/forkbase-upgrade.service
+[Service]
+Type=oneshot
+WorkingDirectory=/etc/forkbase
+Environment=FORKBASE_DATA=/var/lib/forkbase
+Environment=FORKBASE_DATABASE_URL_FILE=/etc/forkbase/database-url
+EnvironmentFile=-/etc/forkbase/env
+ExecStart=/usr/local/bin/forkbase upgrade --yes --max-step minor
+
+# /etc/systemd/system/forkbase-upgrade.timer
+[Timer]
+OnCalendar=Sun 03:30 UTC
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+```
+
+Files written as root in the data folder are given to its owner, so the server reads them.
+
+**Several servers on one install.** The projects and branches of one install run the same `forkbase`: the main
+server's restart restarts them on it. Other servers using the same binary keep the old version until they restart;
+`forkbase status` in their folders says so. Run `forkbase migrate` first if several servers share one database.
+
+**Containers** don't upgrade in place: change the image's tag and recreate the container ([Docker](docker.md#upgrade)).
+The installer, run again, still works as well; restart afterwards (`forkbase upgrade` does when the installed version
+is newer than the running one).
 
 ## Monitoring
 

@@ -185,7 +185,9 @@ What the dashboard calls besides the public APIs. Service key or a member key.
 | `GET /platform/v1/database?schema=` | a schema's indexes, views, functions, triggers and enums, and the database's roles (each with its definition) |
 | `GET /platform/v1/connection` | mode, the HTTP URLs, the database URL with its password left out, host, port, pooler |
 | `GET /platform/v1/backups` | chronos: checkpoints and the backups in `<data>/backups`; postgres: whether `pg_dump` is here |
-| `POST /platform/v1/backups` | chronos: back up the engine's folder into `<data>/backups/<time>` while it serves |
+| `POST /platform/v1/backups` | chronos: back up the engine's folder into `<data>/backups/<time>` while it serves; `{"kind": "pre-upgrade"}` names it as made before an upgrade |
+| `GET /platform/v1/upgrade` | the running, installed and newest Forkbase, the `[upgrades]` settings and the last upgrade (**Settings > Upgrades**); `?refresh=1` looks now |
+| `POST /platform/v1/upgrade` | admins: `{"version"?, "backup"?}` upgrades this install in the background and restarts on it ([Upgrades](self-hosting.md#upgrades)) |
 | `POST /platform/v1/backups/checkpoints` | chronos: `{"name"}` marks main as it is |
 | `POST /platform/v1/backups/restore` | chronos: `{"checkpoint"}` or `{"at": "10 minutes ago"}`, with `"confirm": true`. main and Forkbase's own tables go back; history keeps what it replaced |
 | `GET /platform/v1/backups/dump` | postgres: a `pg_dump --format=custom` of the database, streamed (admin) |

@@ -88,11 +88,31 @@ Against a running server (`--url`, `--service-key`).
 
 ## `forkbase status`
 
-`GET /health` on a running server; exits non-zero unless it's healthy.
+`GET /health` on a running server; exits non-zero unless it's healthy. Run in a project's folder, it also says what the
+server's last look for releases found (a newer release, a newer one installed than the server runs, a failed
+upgrade), from the data folder, without asking the network.
 
 | Flag | |
 |---|---|
 | `--url` | the server (`FORKBASE_URL`; default `http://127.0.0.1:8000`) |
+
+## `forkbase upgrade`
+
+Moves this install to the newest release (see [Upgrades](self-hosting.md#upgrades)): downloads and checks it, backs up
+the database through the server here, puts the new `forkbase` (and the engine beside it) in place with the old ones
+kept, and restarts the server here on them, then waits for it to answer as the new version. A new version that doesn't
+start goes back to the old one by itself. Asks first; with nothing newer out, a server running an older version than
+the one installed is restarted on it.
+
+| Flag | |
+|---|---|
+| `--check` | only say what is installed, what runs and what is out |
+| `--version <v>` | that release (`1.2.0` or `v1.2.0`) instead of the newest; not an older one |
+| `--yes`, `-y` | don't ask |
+| `--no-backup` | don't back up the database first |
+| `--max-step patch\|minor\|major` | the largest step taken (default `major`); a newer release past it is only reported. For a scheduled `upgrade --yes` |
+| `--rollback` | put back the binaries the last upgrade replaced (`.forkbase.prev`, `.chronos.prev`) and restart the server here on them |
+| `--url`, `--service-key` | another server: it upgrades itself (`POST /platform/v1/upgrade`), and this follows it |
 
 ## `forkbase migration new|list|push`
 

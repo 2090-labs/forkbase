@@ -245,6 +245,20 @@ sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
 | `s3_bucket` | `FORKBASE_BACKUP_S3_BUCKET` | `storage.s3_bucket` | the bucket, with `[storage]`'s S3 region, endpoint and credentials |
 | `s3_prefix` | `FORKBASE_BACKUP_S3_PREFIX` | `forkbase-backups/` | the folder in the bucket |
 
+## `[upgrades]`
+
+[Upgrades](self-hosting.md#upgrades): looking for newer releases, and installing them without a person. Only the main
+server does either; a project's or a branch's own server doesn't.
+
+| Key | Variable | Default | |
+|---|---|---|---|
+| `check` | `FORKBASE_UPGRADES_CHECK` | `true` | look for a newer release about once a day (the first look 5 minutes after start); the server logs one it finds, and `forkbase status` and the dashboard say so. Off: nothing is asked of the network |
+| `auto` | `FORKBASE_UPGRADES_AUTO` | `off` | the largest step the server takes by itself: `off`, `patch`, `minor` or `major` (it acts on what `check` finds, so needs it on). A newer release past it is only reported |
+| `window` | `FORKBASE_UPGRADES_WINDOW` | `03:00-05:00` | when an automatic upgrade may start, `HH:MM-HH:MM` in UTC (it may cross midnight) |
+| `backup` | `FORKBASE_UPGRADES_BACKUP` | `true` | back up the database (a `pre-upgrade` backup, see `[backups]`) before an upgrade; an upgrade whose backup fails doesn't happen |
+| `releases_url` | `FORKBASE_RELEASES_URL` | `https://github.com/2090-labs/forkbase/releases` | where releases are read from: a mirror holding `latest/download/install.sh` and `download/<tag>/<file>` |
+| `engine_releases_url` | `FORKBASE_ENGINE_RELEASES_URL` | `https://github.com/2090-labs/Chronos-DB/releases` | the same for the engine |
+
 ## `[observe]`
 
 The [run ledger and OpenTelemetry export](observability.md).

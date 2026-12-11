@@ -32,6 +32,8 @@ const SECTIONS: [string, string][] = [
   ["jobs", "Jobs"],
   ["gateway", "Gateway"],
   ["observe", "Observability"],
+  ["backups", "Backups"],
+  ["upgrades", "Upgrades"],
 ];
 
 const FILTERS = ["all", "set", "env", "file", "default"] as const;
