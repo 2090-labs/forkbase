@@ -94,6 +94,7 @@ tr:hover .ad-idc .btn,.ad-idc .btn:focus-visible{opacity:1}
 /* Settings > Server */
 .sv-tools{display:flex;align-items:center;gap:var(--space-4);margin:0 0 var(--space-4);border-bottom:1px solid var(--border)}
 .sv-tools .apv-find{max-width:320px;padding-bottom:var(--space-2)}
+@media (max-width:720px){.sv-tools{flex-wrap:wrap;gap:0 var(--space-4)}.sv-tools .rn-tabs{min-width:0;max-width:100%}.sv-tools .apv-find{max-width:none;flex:1 1 100%}.sv-tools .apv-find .field{width:100%}}
 .sv-groups{display:grid;gap:var(--space-4)}
 .sv-table{table-layout:fixed}
 .sv-table th:nth-child(1){width:36%}
