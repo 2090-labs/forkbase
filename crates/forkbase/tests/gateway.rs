@@ -62,9 +62,11 @@ impl T {
     }
     /// The run's actions once there are `n` and none is pending or running.
     async fn settled(&self, run: &str, n: usize) -> Vec<Value> {
-        // up to 90 s: on a busy machine (the whole suite at once) a try can outlive its 60 s lease and be tried again
+        // up to 180 s: on a busy machine (the whole suite at once, a 4-connection pool) keeping a claimed effect can
+        // wait on the pool until its 60 s outbox claim runs out and it is claimed again, and then a try can outlive its
+        // 60 s lease and be tried again. A lost effect still fails this: it never shows up at all.
         let mut last = Value::Null;
-        for _ in 0..450 {
+        for _ in 0..900 {
             let (s, v) = self.svc(M::GET, &format!("/gateway/v1/actions?run={run}"), None).await;
             assert_eq!(s, 200, "{v}");
             let list = v["actions"].as_array().cloned().unwrap_or_default();
@@ -76,9 +78,9 @@ impl T {
         }
         panic!("run {run}'s actions didn't settle: {last}");
     }
-    /// The run's actions once there are `n`.
+    /// The run's actions once there are `n` (up to 180 s, as `settled`: keeping a claimed effect can wait out its lease).
     async fn queued(&self, run: &str, n: usize) -> Vec<Value> {
-        for _ in 0..150 {
+        for _ in 0..900 {
             let (_, v) = self.svc(M::GET, &format!("/gateway/v1/actions?run={run}"), None).await;
             let list = v["actions"].as_array().cloned().unwrap_or_default();
             if list.len() >= n {
