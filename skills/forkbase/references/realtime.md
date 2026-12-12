@@ -24,6 +24,11 @@ None, until you say. Either list them in `forkbase.toml`:
 tables = ["public.notes", "messages"]   # schema.table, or a table in the first REST schema
 ```
 
+A table listed there that doesn't exist yet (a fresh install, before your migrations) doesn't stop Forkbase from
+starting: it sends changes once it is made, from the first subscription to it or within a few seconds. A setting that
+can't work does stop the start: a schema `rest.schemas` doesn't serve, or a view (changes come from tables).
+`GET /realtime/v1/tables` lists the tables still waiting under `pending`.
+
 or add them while running, with the service key:
 
 ```bash

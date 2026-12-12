@@ -1643,6 +1643,11 @@ None, until you say. Either list them in `forkbase.toml`:
 tables = ["public.notes", "messages"]   # schema.table, or a table in the first REST schema
 ```
 
+A table listed there that doesn't exist yet (a fresh install, before your migrations) doesn't stop Forkbase from
+starting: it sends changes once it is made, from the first subscription to it or within a few seconds. A setting that
+can't work does stop the start: a schema `rest.schemas` doesn't serve, or a view (changes come from tables).
+`GET /realtime/v1/tables` lists the tables still waiting under `pending`.
+
 or add them while running, with the service key:
 
 ```bash
@@ -5624,7 +5629,7 @@ sealed with the instance's key there. See [Auth](auth.md#multi-factor-sign-in).
 
 | Key | Variable | Default | |
 |---|---|---|---|
-| `tables` | `FORKBASE_REALTIME_TABLES` (commas) | `[]` | tables whose changes are sent: `schema.table` or `table` |
+| `tables` | `FORKBASE_REALTIME_TABLES` (commas) | `[]` | tables whose changes are sent: `schema.table` or `table`; one not made yet sends changes once it is |
 | `private_only` | `FORKBASE_REALTIME_PRIVATE_ONLY` | `false` | only private channels may be joined (the dashboard's choice, if set, wins) |
 | `presence_limit` | `FORKBASE_REALTIME_PRESENCE_LIMIT` | `1000` | most clients tracked in one channel's presence (1 to 100000) |
 
