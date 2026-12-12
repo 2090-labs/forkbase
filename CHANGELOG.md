@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- REST: the schema cache no longer stalls under load. When it expired, every request in flight read the catalog
+  again at once (50 requests, 50 reads), which on the Chronos engine held every request for 4 to 7 seconds every 35
+  seconds. Now one read runs at a time: a stale cache keeps serving while one read replaces it in the background, a
+  cold cache is one read shared by every caller, a change (DDL through the SQL editor, migrations, a restore) gets a
+  read begun after it, and a failed read keeps the last schema and isn't retried for 5 seconds.
+
 ## 1.0.1 (2026-12-11)
 
 - Restores the TypeScript and Python framework adapters missing from the published 1.0.0 packages.

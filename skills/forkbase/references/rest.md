@@ -131,6 +131,13 @@ security decides which rows. See [Auth, row-level security](auth.md#row-level-se
 
 Forkbase's own schemas (`auth`, `storage`, `forkbase`, `agents`, `jobs`, `mcp`) are never served.
 
+## The schema cache
+
+Forkbase keeps what the served schemas hold (tables, columns, keys, functions) and reads it again every 30 seconds,
+in the background: requests keep being answered from what it has meanwhile, and one read serves every request, however
+many arrive. A table made through the dashboard's SQL editor, `forkbase migration push` or a restore is served as soon
+as that returns; one made another way (`psql`, your app's own migrations) is found on its first request.
+
 ## Errors
 
 ```json
