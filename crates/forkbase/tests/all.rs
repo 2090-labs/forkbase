@@ -57,3 +57,4 @@ mod vault_advisors;
 mod vault_rotation;
 mod vectors;
 mod version_graph;
+mod schema_cache;

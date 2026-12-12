@@ -40,7 +40,20 @@ pub const ROLES: [&str; 3] = ["anon", "authenticated", "service_role"];
 const SCHEMA_LIFE: Duration = Duration::from_secs(30);
 /// At most one reload this often, however many unknown names arrive.
 const RELOAD_GAP: Duration = Duration::from_millis(500);
+/// After a read of the catalog fails, the next isn't tried before this (the cached schema is used meanwhile).
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 
+/// The schema cache.
+///
+/// - Fresh (read less than `SCHEMA_LIFE` ago): used as it is.
+/// - Stale: still used at once, while one read in the background replaces it (stale-while-revalidate), so a cache
+///   expiring under load costs one catalog read, not one per request in flight.
+/// - Never read (a cold start): callers wait for one read, shared by all of them.
+/// - After a change (`reload`, DDL, migrations, a restore) or for a name it doesn't know (`find`): a read that began
+///   after the ask, so what was just made is seen; asks that one read began after share it.
+///
+/// One read of the catalog runs at a time (`reading`). A failed read keeps the last schema and holds off the next
+/// try for `RETRY_AFTER`, unless a caller needs one now (a change, or a cold start).
 #[derive(Clone)]
 pub struct Rest {
     inner: Arc<Inner>,
@@ -50,8 +63,35 @@ struct Inner {
     db: Db,
     auth: Auth,
     cfg: RestConfig,
-    schema: RwLock<(Arc<Schema>, Instant)>,
-    reloading: Mutex<Instant>,
+    schema: RwLock<Cached>,
+    /// Held while the catalog is read; holds when the last read began (for `RELOAD_GAP`).
+    reading: Mutex<Instant>,
+    /// A background read is under way.
+    refreshing: std::sync::atomic::AtomicBool,
+    /// The last read that failed: when to try again, and why.
+    failed: std::sync::Mutex<Option<(Instant, String)>>,
+    /// Reads of the catalog started so far.
+    loads: std::sync::atomic::AtomicU64,
+    /// This cache's own name, for the test points around its reads (`fb_core::fault`).
+    id: String,
+}
+
+#[derive(Clone)]
+struct Cached {
+    schema: Arc<Schema>,
+    /// When the read that made it began: it saw every change made before then.
+    at: Instant,
+    /// False until a read has succeeded.
+    loaded: bool,
+}
+
+/// What a read of the catalog must give.
+#[derive(Clone, Copy)]
+enum Need {
+    /// Any schema at all (a cold start).
+    Any,
+    /// One read that began at or after this.
+    Since(Instant),
 }
 
 impl Rest {
@@ -62,10 +102,45 @@ impl Rest {
                 db,
                 auth,
                 cfg,
-                schema: RwLock::new((Arc::new(Schema::default()), old)),
-                reloading: Mutex::new(old),
+                schema: RwLock::new(Cached { schema: Arc::new(Schema::default()), at: old, loaded: false }),
+                reading: Mutex::new(old),
+                refreshing: std::sync::atomic::AtomicBool::new(false),
+                failed: std::sync::Mutex::new(None),
+                loads: std::sync::atomic::AtomicU64::new(0),
+                id: fb_core::id("rest"),
             }),
         }
+    }
+
+    /// Reads of the catalog started so far (tests and metrics).
+    pub fn schema_loads(&self) -> u64 {
+        self.inner.loads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether a background read of the catalog is under way.
+    pub fn schema_refreshing(&self) -> bool {
+        self.inner.refreshing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The `fb_core::fault` point each read of this cache's catalog passes (`pause` holds it, `fail` fails it).
+    #[doc(hidden)]
+    pub fn schema_load_point(&self) -> String {
+        format!("rest.schema_load:{}", self.inner.id)
+    }
+
+    /// Makes the cache `by` older (stale sooner), for tests.
+    #[doc(hidden)]
+    pub async fn age_schema_for_test(&self, by: Duration) {
+        let mut c = self.inner.schema.write().await;
+        c.at = c.at.checked_sub(by).unwrap_or(c.at);
+    }
+
+    /// Forgets the cache as if never read (a cold start), for tests.
+    #[doc(hidden)]
+    pub async fn forget_schema_for_test(&self) {
+        let mut c = self.inner.schema.write().await;
+        *c = Cached { schema: Arc::new(Schema::default()), at: Instant::now() - SCHEMA_LIFE * 2, loaded: false };
+        *self.inner.failed.lock().unwrap() = None;
     }
 
     pub fn db(&self) -> &Db {
@@ -151,17 +226,98 @@ impl Rest {
         Ok(())
     }
 
-    /// Reads the schema again now.
+    /// Reads the schema again: what it gives saw every change made before this was called (after DDL, migrations or
+    /// a restore). Calls at once share one read.
     pub async fn reload(&self) -> Res<Arc<Schema>> {
-        let s = Arc::new(schema::load(&self.inner.db, &self.inner.cfg.schemas).await.map_err(RestError::internal)?);
-        *self.inner.schema.write().await = (s.clone(), Instant::now());
-        Ok(s)
+        self.load(Need::Since(Instant::now()), false).await
     }
 
-    /// The schema cache, read again if it is old.
+    /// The schema cache: as it is while fresh; while stale, as it is too, with one read in the background replacing
+    /// it; on a cold start, after one read shared by every caller.
     pub async fn schema(&self) -> Res<Arc<Schema>> {
-        let (s, at) = self.inner.schema.read().await.clone();
-        if at.elapsed() < SCHEMA_LIFE { Ok(s) } else { self.reload().await }
+        let c = self.inner.schema.read().await.clone();
+        if !c.loaded {
+            return self.load(Need::Any, false).await;
+        }
+        if c.at.elapsed() >= SCHEMA_LIFE {
+            self.refresh_in_background();
+        }
+        Ok(c.schema)
+    }
+
+    /// Starts one background read of the catalog, unless one is under way or the last failed a moment ago.
+    fn refresh_in_background(&self) {
+        use std::sync::atomic::Ordering;
+        if self.retry_wait().is_some() {
+            return;
+        }
+        if self.inner.refreshing.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let since = Instant::now();
+            if let Err(e) = me.load(Need::Since(since), false).await {
+                tracing::warn!("reading the schema again: {} (the cached schema is used meanwhile)", e.message);
+            }
+            me.inner.refreshing.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// How long until a failed read may be tried again, if one failed lately.
+    fn retry_wait(&self) -> Option<Duration> {
+        let f = self.inner.failed.lock().unwrap();
+        f.as_ref().and_then(|(at, _)| at.checked_duration_since(Instant::now())).filter(|d| !d.is_zero())
+    }
+
+    /// One read of the catalog at a time. A caller whose need a read already met (made while it waited) takes that
+    /// one; else it reads, `RELOAD_GAP` after the last read began when `gap` (asks for names nobody knows).
+    async fn load(&self, need: Need, gap: bool) -> Res<Arc<Schema>> {
+        use std::sync::atomic::Ordering;
+        let mut last = self.inner.reading.lock().await;
+        let c = self.inner.schema.read().await.clone();
+        let met = match need {
+            Need::Any => c.loaded,
+            Need::Since(t) => c.loaded && c.at >= t,
+        };
+        if met {
+            return Ok(c.schema);
+        }
+        // a cold start while the catalog keeps failing: the last error, not a read per caller
+        if matches!(need, Need::Any)
+            && self.retry_wait().is_some()
+            && let Some((_, why)) = self.inner.failed.lock().unwrap().clone()
+        {
+            return Err(RestError::internal(why));
+        }
+        if gap {
+            let wait = RELOAD_GAP.saturating_sub(last.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+        }
+        let began = Instant::now();
+        *last = began;
+        self.inner.loads.fetch_add(1, Ordering::SeqCst);
+        let point = self.schema_load_point();
+        fb_core::fault::paused(&point).await;
+        let read = if fb_core::fault::failed(&point) {
+            Err("the schema read failed (a test made it fail)".to_string())
+        } else {
+            schema::load(&self.inner.db, &self.inner.cfg.schemas).await.map_err(|e| e.to_string())
+        };
+        match read {
+            Ok(s) => {
+                let s = Arc::new(s);
+                *self.inner.schema.write().await = Cached { schema: s.clone(), at: began, loaded: true };
+                *self.inner.failed.lock().unwrap() = None;
+                Ok(s)
+            }
+            Err(e) => {
+                *self.inner.failed.lock().unwrap() = Some((Instant::now() + RETRY_AFTER, e.clone()));
+                Err(RestError::internal(e))
+            }
+        }
     }
 
     /// The table `schema.name`, reading the schema again (at most every `RELOAD_GAP`) if it isn't known.
@@ -187,21 +343,9 @@ impl Rest {
         if let Some(x) = look(&s) {
             return Ok((s, Some(x)));
         }
-        // One reload at a time, at most one per RELOAD_GAP; a caller whose ask came before a reload finished uses that
-        // one, so a table made a moment ago is always found and a flood of bad names can't hammer the catalog.
-        let asked = Instant::now();
-        let mut last = self.inner.reloading.lock().await;
-        let (cached, at) = self.inner.schema.read().await.clone();
-        let s = if at >= asked {
-            cached
-        } else {
-            let wait = RELOAD_GAP.saturating_sub(last.elapsed());
-            if !wait.is_zero() {
-                tokio::time::sleep(wait).await;
-            }
-            *last = Instant::now();
-            self.reload().await?
-        };
+        // A read that began after the ask, so a table made a moment ago is always found; at most one per RELOAD_GAP,
+        // shared by every ask it began after, so a flood of bad names can't hammer the catalog.
+        let s = self.load(Need::Since(Instant::now()), true).await?;
         let x = look(&s);
         Ok((s, x))
     }
