@@ -12,7 +12,8 @@
 //! public channels.
 //!
 //! A table sends changes once it has Forkbase's trigger (`forkbase.notify_change`): the tables in
-//! `realtime.tables` get it at start, and the service key adds or removes it while running (`/realtime/v1/tables`).
+//! `realtime.tables` get it at start (one not made yet gets it once it is), and the service key adds or removes it
+//! while running (`/realtime/v1/tables`).
 //! Changes reach every Forkbase on the database through `LISTEN forkbase_changes`; while that connection is
 //! down (it reconnects), changes are not sent: a client that must not miss any reads the table again on reconnect.
 
@@ -40,6 +41,8 @@ use tokio::sync::{RwLock, broadcast};
 pub const PREFIX: &str = "/realtime/v1";
 const CHANNEL: &str = "forkbase_changes";
 const TRIGGER: &str = "forkbase_changes";
+/// How often the pending tables of `realtime.tables` (missing at start) are looked for in the schema cache.
+const ADOPT_EVERY: Duration = Duration::from_secs(5);
 
 /// One row's change, as the trigger sent it.
 #[derive(Debug, Clone)]
@@ -103,6 +106,8 @@ struct Inner {
     shouts: broadcast::Sender<Arc<Shout>>,
     /// The tables with the trigger, as `(schema, table)`.
     enabled: RwLock<BTreeSet<(String, String)>>,
+    /// Tables in `realtime.tables` that didn't exist at start: each gets the trigger once it does (see `adopt`).
+    pending: RwLock<BTreeSet<(String, String)>>,
     next_socket: std::sync::atomic::AtomicU64,
     /// The sockets open on this server, for the inspector.
     sockets: std::sync::Mutex<HashMap<u64, SocketInfo>>,
@@ -155,6 +160,7 @@ impl Realtime {
                 changes: broadcast::channel(1024).0,
                 shouts: broadcast::channel(1024).0,
                 enabled: RwLock::new(BTreeSet::new()),
+                pending: RwLock::new(BTreeSet::new()),
                 next_socket: std::sync::atomic::AtomicU64::new(1),
                 sockets: Default::default(),
                 recent: Default::default(),
@@ -179,10 +185,24 @@ impl Realtime {
 
     /// Gives `realtime.tables` the trigger, then listens for changes (connected when this returns, so a change made
     /// after it is sent); the returned task keeps listening, reconnecting when the connection drops.
+    ///
+    /// A table in `realtime.tables` that doesn't exist yet doesn't stop the start: it waits in `pending` and gets the
+    /// trigger once it is made (on a subscription to it, or within `ADOPT_EVERY` of the schema cache seeing it), and its
+    /// changes are sent from then on. A setting that can't work stops it: a schema `rest.schemas` doesn't serve, or a
+    /// view (changes come from tables).
     pub async fn start(&self) -> Result<tokio::task::JoinHandle<()>, String> {
         for t in self.inner.cfg.tables.clone() {
             let (s, n) = self.name(&t);
-            self.enable(&s, &n).await.map_err(|e| format!("realtime.tables {t}: {}", e.message))?;
+            match self.enable(&s, &n).await {
+                Ok(()) => {}
+                Err(e) if e.code == "PGRST205" => {
+                    tracing::warn!(
+                        "realtime.tables {t}: there is no such table yet; its changes are sent once it is made"
+                    );
+                    self.inner.pending.write().await.insert((s, n));
+                }
+                Err(e) => return Err(format!("realtime.tables {t}: {}", e.message)),
+            }
         }
         self.refresh().await.map_err(|e| e.message)?;
         self.grant().await?;
@@ -356,12 +376,17 @@ impl Realtime {
     async fn listen(self, mut l: fb_db::Listening) {
         let mut wait = Duration::from_secs(1);
         let mut prune = tokio::time::interval(Duration::from_secs(3600));
+        let mut adopt = tokio::time::interval(ADOPT_EVERY);
         loop {
             loop {
                 let n = tokio::select! {
                     n = l.next() => n,
                     _ = prune.tick() => {
                         self.prune().await;
+                        continue;
+                    }
+                    _ = adopt.tick() => {
+                        self.adopt().await;
                         continue;
                     }
                 };
@@ -421,10 +446,51 @@ impl Realtime {
         Ok(())
     }
 
+    /// Gives the pending tables (in `realtime.tables`, missing at start) that the schema cache now has their trigger.
+    /// Reads only the cache, which follows the catalog on its own: a waiting table costs no catalog reads.
+    async fn adopt(&self) {
+        if self.inner.pending.read().await.is_empty() {
+            return;
+        }
+        let Ok(schema) = self.inner.rest.schema().await else { return };
+        let ready: Vec<(String, String)> =
+            self.inner.pending.read().await.iter().filter(|(s, t)| schema.table(s, t).is_some()).cloned().collect();
+        for (s, t) in ready {
+            self.adopt_one(&s, &t).await;
+        }
+    }
+
+    /// The trigger for pending `schema.table`, now that it exists: true once it sends changes. A view (or another
+    /// setting that can't work) is dropped from pending with a warning; a passing failure is tried again later.
+    async fn adopt_one(&self, schema: &str, table: &str) -> bool {
+        let key = (schema.to_string(), table.to_string());
+        match self.enable(schema, table).await {
+            Ok(()) => {
+                self.inner.pending.write().await.remove(&key);
+                tracing::info!("realtime.tables {schema}.{table}: made now; its changes are sent from here on");
+                true
+            }
+            Err(e) if e.code == "PGRST205" => false,
+            Err(e) if e.status.is_client_error() => {
+                self.inner.pending.write().await.remove(&key);
+                tracing::warn!("realtime.tables {schema}.{table}: {}; it won't send changes", e.message);
+                false
+            }
+            Err(e) => {
+                tracing::warn!("realtime.tables {schema}.{table}: giving it the trigger: {} (tried again)", e.message);
+                false
+            }
+        }
+    }
+
     pub(crate) async fn is_enabled(&self, schema: &str, table: &str) -> bool {
         let key = (schema.to_string(), table.to_string());
         if self.inner.enabled.read().await.contains(&key) {
             return true;
+        }
+        // a table of realtime.tables made since the start: its trigger now, so this subscription works at once
+        if self.inner.pending.read().await.contains(&key) {
+            return self.adopt_one(schema, table).await;
         }
         // another Forkbase on this database may have added it
         let _ = self.refresh().await;
@@ -647,7 +713,8 @@ async fn list(State(rt): State<Realtime>, h: HeaderMap) -> Res<Json<Value>> {
     service(&rt, &h).await?;
     rt.refresh().await?;
     let t: Vec<String> = rt.inner.enabled.read().await.iter().map(|(s, t)| format!("{s}.{t}")).collect();
-    Ok(Json(json!({ "tables": t })))
+    let pending: Vec<String> = rt.inner.pending.read().await.iter().map(|(s, t)| format!("{s}.{t}")).collect();
+    Ok(Json(json!({ "tables": t, "pending": pending })))
 }
 
 async fn inspect(State(rt): State<Realtime>, h: HeaderMap) -> Res<Json<Value>> {

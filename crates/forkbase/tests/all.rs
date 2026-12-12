@@ -58,3 +58,4 @@ mod vault_rotation;
 mod vectors;
 mod version_graph;
 mod schema_cache;
+mod realtime_pending;
