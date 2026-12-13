@@ -27,10 +27,21 @@ export function useCan() {
   return { role, admin: role === "owner" || role === "admin", operate: role !== "viewer" };
 }
 
+function cloudDashboard() {
+  return Boolean(document.querySelector('script[src="/_cloud/switch.js"]'));
+}
+
+function leaveCloud() {
+  setKey(null);
+  setProject(null);
+  sessionStorage.removeItem("fb.cloudName");
+  location.replace("/_cloud/signin");
+}
+
 /** Signs in with the service key or a member key, then shows the dashboard. */
 export function Gate({ children }: { children: ReactNode }) {
   const [project, setLoaded] = useState<Project | null>(null);
-  const [state, setState] = useState<"loading" | "out" | "in">("loading");
+  const [state, setState] = useState<"loading" | "out" | "in" | "retry">("loading");
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async (key?: string) => {
     try {
@@ -60,6 +71,15 @@ export function Gate({ children }: { children: ReactNode }) {
     } catch (e) {
       const err = e as ApiError;
       const k = key ?? getKey() ?? "";
+      if (cloudDashboard() && k.startsWith("fbts_cloud_")) {
+        if (err.status === 401 || err.status === 403) {
+          leaveCloud();
+        } else {
+          setError(err.message);
+          setState("retry");
+        }
+        return false;
+      }
       setError(
         err.status === 401 || err.status === 403
           ? k.startsWith("fbts_")
@@ -72,8 +92,20 @@ export function Gate({ children }: { children: ReactNode }) {
     }
   }, []);
   useEffect(() => {
-    if (getKey()) void load();
-    else setState("out");
+    const check = () => {
+      if (getKey()) void load();
+      else if (cloudDashboard() && !location.pathname.startsWith("/dashboard/oauth/")) leaveCloud();
+      else setState("out");
+    };
+    check();
+    function restored(e: PageTransitionEvent) {
+      if (e.persisted && cloudDashboard()) {
+        setState("loading");
+        check();
+      }
+    }
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
   }, [load]);
   // the held count in the rail stays current
   useEffect(() => {
@@ -82,6 +114,20 @@ export function Gate({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, [state, load]);
   const signOut = useCallback(() => {
+    const key = getKey();
+    if (cloudDashboard() && key?.startsWith("fbts_cloud_")) {
+      setState("loading");
+      void fetch("/_cloud/logout", {method: "POST", headers: {Authorization: `Bearer ${key}`}, redirect: "error"})
+        .then(response => {
+          if (response.status !== 204) throw new Error();
+          leaveCloud();
+        })
+        .catch(() => {
+          setError("Couldn’t sign out. Check the connection and try again.");
+          setState("retry");
+        });
+      return;
+    }
     // a password sign-in ends on the server too
     if (getKey()?.startsWith("fbts_")) void api("/platform/v1/logout", { method: "POST" }).catch(() => {});
     setKey(null);
@@ -90,6 +136,13 @@ export function Gate({ children }: { children: ReactNode }) {
     setError(null);
   }, []);
   const ctx = useMemo(() => (project ? { project, reload: async () => void (await load()), signOut } : null), [project, load, signOut]);
+  if (state === "retry") return (
+    <main className="signin"><section className="box">
+      <h1>Forkbase Cloud</h1><p role="alert">{error}</p>
+      <Btn onClick={() => void load()}>Reconnect</Btn>
+      <Btn onClick={signOut}>Sign out</Btn>
+    </section></main>
+  );
   if (state === "loading") return <div className="signin" aria-busy="true" />;
   if (state === "out" || !ctx)
     return (
@@ -431,6 +484,13 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab
   return (
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
+      {cloudDashboard() && (
+        <a className="cloud-project" data-cloud-switch="" href="/_cloud/projects" aria-label="Switch project" title="Switch project">
+          <Icon name="home" size={16} />
+          <span>{sessionStorage.getItem("fb.cloudName") || "Switch project"}</span>
+          <Icon name="down" size={14} />
+        </a>
+      )}
       <nav className="crumb" aria-label="Where you are">
         <ContextSwitch mode={project.mode} admin={admin} />
         <AgentStatus on={project.agents} held={project.counts.held ?? 0} />

@@ -18,6 +18,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the multi-tenant console or administer a running SaaS installation.
+    #[cfg(unix)]
+    Saas {
+        /// serve, list, get, create, restore, sleep, pause or delete.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Write a new forkbase.toml (and make the data folder's secrets).
     Init {
         /// Which database holds the data: postgres (yours) or chronos (bundled).
@@ -430,6 +437,11 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
+        #[cfg(unix)]
+        Command::Saas { args } => {
+            forkbase::saas::run(cli.config, args).await.map_err(|e| format!("{e:#}"))?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Init { db, database_url, force } => init(&cli.config, db, database_url, force).await,
         Command::Start { background: true } => background_start(&cli.config).await,
         Command::Stop => {

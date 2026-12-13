@@ -511,6 +511,9 @@ async fn upgrade_status(State(app): State<App>, h: HeaderMap, Query(q): Query<Ha
 /// Starts an upgrade in the background (it ends by restarting this server); `GET /upgrade` follows it.
 async fn upgrade_now(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Response> {
     service(&app, &h).await?;
+    if !app.projects.enabled() {
+        return Err(Fail::forbidden("Only the host operator can upgrade or restart Forkbase."));
+    }
     let req = body(&b)?;
     let version = match &req["version"] {
         Value::Null => None,
@@ -540,6 +543,9 @@ async fn upgrade_now(State(app): State<App>, h: HeaderMap, b: Bytes) -> Res<Resp
 /// Restarts this server on the `forkbase` installed now (`forkbase upgrade` asks for it after swapping binaries).
 async fn upgrade_restart(State(app): State<App>, h: HeaderMap) -> Res<Response> {
     service(&app, &h).await?;
+    if !app.projects.enabled() {
+        return Err(Fail::forbidden("Only the host operator can upgrade or restart Forkbase."));
+    }
     if !crate::upgrade::restarts() {
         return Err(Fail::new(StatusCode::CONFLICT, "restart", "this server isn't run by `forkbase start`, so it can't restart itself: restart it the way it was started"));
     }

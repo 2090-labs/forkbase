@@ -1,0 +1,47 @@
+# /etc/forkbase/saas.toml — rendered by setup.sh (domain, bucket, SMTP host and username).
+runtime = "docker"
+base_domain = "__DOMAIN__"
+console_host = "app"
+console_url = "https://app.__DOMAIN__"
+url_scheme = "https"
+
+listen = "127.0.0.1:8080"
+admin_listen = "127.0.0.1:8081"
+hooks_listen = "172.17.0.1:8092"
+hooks_url = "http://172.17.0.1:8092"
+
+admin_token_file = "/etc/forkbase/admin-token"
+data_root = "/srv/forkbase/projects"
+state_db = "/srv/forkbase/saas.db"
+image = "__TENANT_IMAGE__"
+
+# Only for plans with sleeps = true. Keep scheduled workers online on the free plan.
+sleep_after_s = 21600
+pause_after_s = 604800
+delete_after_s = 604800
+warn_pause_before_s = 172800
+warn_delete_before_s = 259200
+max_projects_per_account = 2
+
+# Per-project disk cap via XFS project quota
+disk_quota_mb = 1024
+quota_mount = "/srv/forkbase"
+
+[archive]
+kind = "s3"
+bucket = "__BUCKET__"
+prefix = "archives/"
+
+[mail]
+kind = "smtp"
+url = "smtp://__SMTP_HOST__:587"
+user = "__SMTP_USER__"
+password_file = "/etc/forkbase/smtp-password"
+from = "Forkbase <noreply@__DOMAIN__>"
+
+[plans.free]
+memory_mb = 768
+cpus = 0.5
+pids = 512
+sleeps = false
+env = { FORKBASE_BRANCHES = "true", FORKBASE_JOBS = "true", FORKBASE_JOB_WORKERS = "2", FORKBASE_GATEWAY_ACTIONS = "off", FORKBASE_MAIL = "log" }

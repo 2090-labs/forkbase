@@ -185,7 +185,7 @@ struct Inner {
     /// Tool calls each open run made on this server, for `max_tool_calls`.
     tool_calls: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// What runs change beside their world (agent memory), set once at start.
-    companion: std::sync::OnceLock<Arc<dyn Companion>>,
+    companion: std::sync::RwLock<Option<Arc<dyn Companion>>>,
 }
 
 /// What `Agents::new` needs beside the database and auth.
@@ -244,17 +244,17 @@ impl Agents {
                 actions: s.actions,
                 actions_since: std::sync::atomic::AtomicI64::new(i64::MAX),
                 tool_calls: Default::default(),
-                companion: std::sync::OnceLock::new(),
+                companion: std::sync::RwLock::new(None),
             }),
         })
     }
 
     /// Registers what runs change beside their world (agent memory). Once; a second call is ignored.
     pub fn set_companion(&self, c: Arc<dyn Companion>) {
-        let _ = self.inner.companion.set(c);
+        self.inner.companion.write().unwrap().get_or_insert(c);
     }
-    pub(crate) fn companion(&self) -> Option<&Arc<dyn Companion>> {
-        self.inner.companion.get()
+    pub(crate) fn companion(&self) -> Option<Arc<dyn Companion>> {
+        self.inner.companion.read().unwrap().clone()
     }
 
     /// A run, for a service beside this one: its status, agent's name and policy.
@@ -538,6 +538,8 @@ impl Agents {
 
     /// Stops the attached engine (postgres mode).
     pub async fn stop(&self) {
+        // The companion holds an App clone. Release it when a hosted project sleeps.
+        self.inner.companion.write().unwrap().take();
         if let Some(ws) = self.ws() {
             ws.stop().await;
         }

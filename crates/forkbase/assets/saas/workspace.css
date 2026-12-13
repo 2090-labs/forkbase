@@ -1,0 +1,160 @@
+/* SaaS console shell — uses shared Chronobase UI components from dashboard/app/components.css. */
+.console{--rail:var(--sidebar-collapsed);--rail-open:var(--sidebar);--bar:var(--topbar);height:100vh;height:100dvh;overflow:hidden;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);background:var(--bg)}
+.console-main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.console header{height:var(--bar);flex:none;z-index:20;background:var(--bg);border-bottom:1px solid var(--border)}
+.console header .in{max-width:none;min-height:0;height:100%;width:100%;padding:0 var(--page-pad);gap:10px;border:0;border-radius:0;background:none;box-shadow:none;display:flex;align-items:center}
+.console .nav-toggle{display:none}
+.top-ctx{display:flex;align-items:center;gap:8px;min-width:0}
+.ctx-slash{color:var(--fg-muted);font-size:15px}
+.ctx-page{font-size:var(--text-base);font-weight:500;color:var(--fg-light);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.console .who{display:flex;align-items:center;gap:8px;flex:none;margin-left:0}
+.console .search-btn{margin-left:auto}
+.console .search-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pop{position:relative}
+.pop>summary{list-style:none;cursor:pointer}
+.pop>summary::-webkit-details-marker{display:none}
+.pop-head{display:flex;align-items:center;gap:10px;padding:8px 10px}
+.pop-user{min-width:0;flex:1}
+.pop-user strong{display:block;font-size:var(--text-sm);font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pop-user small{display:block;font-size:var(--text-2xs);color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+.org>summary{height:var(--control);padding:0 10px 0 8px;border:1px solid var(--border-control);border-radius:var(--radius-md);background:var(--bg-surface-100);font-size:var(--text-base);font-weight:500;color:var(--fg);display:inline-flex;align-items:center;gap:8px;max-width:220px}
+.org>summary:hover{background:var(--bg-surface-200);border-color:var(--border-strong)}
+.org>summary span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.org>summary svg.i{color:var(--fg-muted);width:14px;height:14px}
+.org-ic{display:grid;place-items:center;width:22px;height:22px;border-radius:5px;background:var(--brand-soft);border:1px solid var(--brand-border);color:var(--brand);font-style:normal;font-size:11px;font-weight:650;flex:none}
+
+/* Folding icon rail sidebar — exact match to Chronobase .app.rail .side */
+#side{position:relative;z-index:30;width:var(--rail);height:100dvh;background:var(--bg);border-right:1px solid var(--border);padding:10px 14px 14px;display:flex;flex-direction:column;gap:8px;overflow-x:hidden;overflow-y:auto;transition:width var(--dur-slow) var(--ease),box-shadow var(--dur-slow) var(--ease)}
+#side:hover,#side:focus-within{width:var(--rail-open);box-shadow:var(--shadow-pop)}
+.side-brand{height:var(--control);display:flex;align-items:center;padding:0 6px;margin-bottom:6px;flex:none;overflow:hidden}
+.side-brand .lockup{gap:10px;font-size:16px;white-space:nowrap}
+.side-brand .lockup>span,.side-brand .lockup .sub{opacity:0;transition:opacity var(--dur) var(--ease)}
+#side:hover .side-brand .lockup>span,#side:focus-within .side-brand .lockup>span,#side:hover .side-brand .lockup .sub,#side:focus-within .side-brand .lockup .sub{opacity:1}
+#side nav{display:flex;flex-direction:column;gap:3px;flex:1}
+.nav-label{display:none;color:var(--fg-muted);font:500 var(--text-2xs)/1 var(--font-sans);letter-spacing:.02em;padding:10px 10px 4px;margin:0;white-space:nowrap}
+#side:hover .nav-label,#side:focus-within .nav-label{display:block}
+.nav-sep{border:0;border-top:1px solid var(--border);margin:6px 4px}
+#side nav a{height:38px;display:flex;align-items:center;gap:12px;padding:0 10px;border-radius:var(--radius-md);border:1px solid transparent;font-size:var(--text-base);font-weight:500;color:var(--fg-lighter);text-decoration:none;white-space:nowrap;overflow:hidden;transition:background-color var(--dur) var(--ease),color var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+#side nav a svg.i{width:var(--icon-nav);height:var(--icon-nav)}
+#side nav a .tx{opacity:0;transition:opacity var(--dur) var(--ease)}
+#side:hover nav a .tx,#side:focus-within nav a .tx{opacity:1}
+#side nav a:hover{background:var(--bg-hover);color:var(--fg)}
+#side nav a[aria-current]{background:var(--brand-soft);border-color:var(--brand-border);color:var(--fg)}
+#side nav a[aria-current] svg.i{color:var(--brand)}
+.side-foot{display:none;gap:2px;padding:12px;margin-top:auto;border-radius:var(--radius-lg);border:1px solid var(--border);background:var(--card);font-size:var(--text-xs);white-space:nowrap}
+#side:hover .side-foot,#side:focus-within .side-foot{display:grid}
+.side-foot-label{color:var(--brand);font-size:10px;font-weight:600;letter-spacing:.05em}
+.side-foot strong{font-weight:600;color:var(--fg);font-size:var(--text-xs)}
+.side-foot span:last-child{color:var(--fg-muted);font-size:11px}
+
+/* Workspace container — exact match to Chronobase .wrap */
+.console-body{flex:1;overflow-y:auto;min-height:0}
+.console .workspace{min-width:0;width:100%;max-width:var(--page-max);padding:var(--space-6) var(--page-pad) var(--space-16);margin:0 auto;display:flex;flex-direction:column;gap:var(--gap)}
+.console .head{display:flex;align-items:flex-end;gap:var(--space-4);flex-wrap:wrap;padding:var(--space-1) 0}
+.console .head h1{margin:0;font:500 var(--text-title)/1.15 var(--font-heading);letter-spacing:-.03em;color:var(--fg)}
+.console .head p{color:var(--fg-lighter);margin:var(--space-2) 0 0;font-size:var(--text-base);max-width:74ch}
+.console .head .sp{flex:1}
+.console .head-act{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+
+/* Projects overview & project detail pages (existing console.rs markup) */
+.console .heading{min-height:var(--control);margin-bottom:0}
+.console .overview,.details-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;align-items:start;gap:var(--gap)}
+.overview>div,.details-grid>div,.projects,.project,.endpoint code{min-width:0}
+.projects{gap:var(--gap);grid-template-columns:minmax(0,1fr)}
+.panel,.project,.plan,.first{background:var(--bg-surface-100);background-image:var(--card);border:1px solid var(--border);border-radius:var(--radius-xl);box-shadow:var(--card-edge)}
+.panel,.console .plan,.first{padding:var(--space-5)}
+.panel+.panel,.projects+.panel{margin-top:var(--gap)}
+.panel h2,.plan h2{font:500 var(--text-lg)/1.3 var(--font-heading);margin:0 0 var(--space-3);color:var(--fg)}
+.panel p{color:var(--fg-lighter);font-size:var(--text-sm);max-width:72ch}
+.panel .row button{height:var(--control)}
+.project{transition:border-color var(--dur) var(--ease)}
+.project:is(:hover,:focus-within){border-color:var(--border-strong)}
+.scape{min-height:134px;padding:24px 24px 18px;background:linear-gradient(115deg,#141211 16%,#3d1a0f);color:#fff}
+.projects:not(.compact) .title{max-width:100%}
+.endpoint code{font-size:var(--text-2xs);overflow-wrap:anywhere}
+.endpoint:has([role=status]:empty) [role=status]{display:none}
+.facts{margin:18px 24px}
+.facts dt{font-size:var(--text-2xs)}
+.facts dd{font-size:var(--text-base);margin-top:4px;font-variant-numeric:tabular-nums}
+.facts>div+div{padding-left:16px}
+.shortcuts{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0 16px 12px}
+.shortcuts button{background:transparent;padding:0 8px;height:var(--control-sm);color:var(--fg-light);font-size:var(--text-sm);font-weight:500}
+.shortcuts button svg{width:16px;height:16px;color:var(--fg-lighter)}
+.shortcuts button:is(:hover,:focus-visible){background:var(--bg-surface-200);color:var(--brand)}
+.compact .shortcuts{display:none}
+.actions{padding:12px 24px;background:var(--bg-field)}
+.primary,.add{font-size:var(--text-base);font-weight:550;height:var(--control)}
+.primary{background:var(--brand-fill);color:var(--brand-ink)}
+.primary:hover{background:var(--brand-fill-hover);opacity:1}
+.database dl{display:block;margin:16px 0}
+.database dd{margin:3px 0 14px}
+.database dt{font-size:var(--text-xs);color:var(--fg-lighter)}
+.database h2{display:flex;align-items:center;gap:8px}
+.database h2 svg{color:var(--brand)}
+.credential{border-top:1px solid var(--border);padding-top:16px;margin-top:16px}
+.credential h3{font-size:var(--text-base);font-weight:550;margin:0;color:var(--fg)}
+.credential p{margin:4px 0 10px;font-size:var(--text-xs)}
+.secretline{display:flex;align-items:center;gap:8px}
+.secretline input{min-width:0;font:13px var(--font-mono)}
+.secretline button{flex:none}
+.destructive summary{font-weight:550;color:var(--destructive)}
+.start{max-width:480px;margin:6vh auto 0;padding:28px}
+.start .tile{margin-bottom:16px}
+.start h2{font-size:var(--text-2xl);letter-spacing:-.03em}
+.buttonrow{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin-top:var(--space-4)}
+.mcp-link{display:flex;align-items:center;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid var(--border);font-weight:500;font-size:var(--text-sm);text-decoration:none}
+.mcp-link svg:last-child{margin-left:auto}
+.mcp-link:hover{color:var(--brand)}
+
+/* Charts & OAuth consent */
+.bar-svg{width:100%;height:186px;display:block;overflow:visible}
+.bar-svg .bar-req{fill:var(--chart-1);rx:3}
+.bar-svg .bar-req:hover{fill:var(--violet-light)}
+.bar-svg .bar-err{fill:var(--destructive);rx:2}
+.oauth-card{max-width:540px;margin:4vh auto 0}
+.oauth-head{display:flex;align-items:center;gap:14px}
+.oauth-actions{justify-content:flex-end}
+.av-cell{display:flex;align-items:center;gap:10px;min-width:0}
+.av-sm{width:28px;height:28px;border-radius:50%;background:var(--bg-surface-200);border:1px solid var(--border-control);color:var(--fg-light);display:inline-grid;place-items:center;font-size:11px;font-weight:600;line-height:1;flex:none}
+.av-sm.brand-av{background:var(--brand-soft);border-color:var(--brand-border);color:var(--brand)}
+.av-lg{width:44px;height:44px;border-radius:50%;background:var(--brand-soft);border:1px solid var(--brand-border);color:var(--brand);display:inline-grid;place-items:center;font-size:var(--text-base);font-weight:650;line-height:1;flex:none}
+.profile-row{display:flex;align-items:center;gap:14px}
+.profile-meta strong{display:block;font-size:var(--text-lg);font-weight:550;color:var(--fg)}
+.profile-meta span{display:block;font-size:var(--text-sm);color:var(--fg-lighter);margin-top:2px}
+.form-inline{display:flex;gap:var(--space-3);align-items:flex-end;flex-wrap:wrap}
+.form-inline>.fl{flex:1;min-width:180px;max-width:380px}
+.form-inline>.fl.wide{max-width:none}
+.set-ctrl{display:flex;flex-direction:column;gap:var(--space-3);min-width:0}
+.set-inline{display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap}
+.set-inline input.in,.set-inline select.in{flex:1;min-width:180px;max-width:360px}
+.attn-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.attn-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px var(--space-5);border-bottom:1px solid var(--border);font-size:var(--text-sm)}
+.attn-list li:last-child{border-bottom:0}
+.feat-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:var(--space-3)}
+.feat-item{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg-field)}
+.feat-item svg.i{color:var(--success);margin-top:2px}
+.feat-item strong{display:block;font-size:var(--text-sm);font-weight:550;color:var(--fg)}
+.feat-item span{display:block;font-size:var(--text-xs);color:var(--fg-lighter);margin-top:2px}
+#mcp{scroll-margin-top:calc(var(--bar) + 16px)}
+
+@media(max-width:1100px){
+ .console .overview,.details-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:900px){
+ .console{display:block}
+ .console-main{height:100dvh}
+ .console header .in{padding:0 14px}
+ .console .nav-toggle{display:inline-flex;flex:none}
+ #side:not(.expanded){display:none}
+ #side{position:fixed;top:0;left:0;width:min(260px,86vw);box-shadow:var(--shadow-pop)}
+ #side .tx,#side .side-brand .lockup>span,#side .side-brand .lockup .sub{opacity:1}
+ #side .nav-label{display:block}
+ #side .side-foot{display:grid}
+ .search-btn{width:var(--control);padding:0;justify-content:center}
+ .search-btn span,.search-btn kbd,.agst,.ctx-slash,.ctx-page,.who .btn span{display:none}
+}
+@media(max-width:720px){
+ .console .workspace{padding:16px 14px 48px}
+ .form-inline{flex-direction:column;align-items:stretch}
+ .form-inline>.fl{min-width:0}
+}

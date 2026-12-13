@@ -1057,6 +1057,8 @@ pub struct Config {
     pub owner: Option<Owner>,
     /// More projects in this install (`FORKBASE_PROJECTS`, default on; off inside a project's own server).
     pub projects: bool,
+    /// Allow dev branches independently of hosting nested projects.
+    pub branches: bool,
     /// The forkbase program projects run (`FORKBASE_BIN`; default: the one running).
     pub bin: Option<PathBuf>,
 }
@@ -1362,7 +1364,7 @@ impl Config {
         let mut url_file = None;
         let (mut owner_email, mut owner_pw, mut owner_pw_file): (Option<String>, Option<String>, Option<PathBuf>) = (None, None, None);
         let mut otlp_endpoint: Option<String> = None;
-        let (mut projects, mut bin) = (true, None);
+        let (mut projects, mut branches, mut bin) = (true, None, None);
         for (k, v) in env {
             if k.starts_with("FORKBASE_") || k.starts_with("OTEL_") {
                 seen.insert(k.clone());
@@ -1548,6 +1550,7 @@ impl Config {
                 "FORKBASE_OWNER_PASSWORD" => owner_pw = Some(v).filter(|p| !p.is_empty()),
                 "FORKBASE_OWNER_PASSWORD_FILE" => owner_pw_file = Some(PathBuf::from(v)),
                 "FORKBASE_PROJECTS" => projects = flag(&k, &v)?,
+                "FORKBASE_BRANCHES" => branches = Some(flag(&k, &v)?),
                 "FORKBASE_BIN" => bin = Some(PathBuf::from(v)).filter(|p| !p.as_os_str().is_empty()),
                 _ => {}
             }
@@ -1643,6 +1646,7 @@ impl Config {
         let cfg = Config {
             owner,
             projects,
+            branches: branches.unwrap_or(projects),
             bin,
             settings,
             agents,
@@ -1887,6 +1891,15 @@ mod tests {
 
     fn parse(text: Option<&str>, e: &[(&str, &str)]) -> Result<Config, ConfigError> {
         Config::from_parts(text, Path::new("forkbase.toml"), env(e), Path::new("/srv/app"))
+    }
+
+    #[test]
+    fn branches_do_not_enable_nested_projects() {
+        let mut e = vec![("FORKBASE_DB", "chronos"), ("FORKBASE_PROJECTS", "off")];
+        assert!(!parse(None, &e).unwrap().branches);
+        e.push(("FORKBASE_BRANCHES", "on"));
+        let cfg = parse(None, &e).unwrap();
+        assert!(cfg.branches && !cfg.projects);
     }
 
     #[test]

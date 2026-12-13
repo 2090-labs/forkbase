@@ -42,6 +42,8 @@ pub fn router(app: App) -> Router {
         .merge(crate::advisors::router(app.clone()))
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::team::gate))
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::studio::record));
+    #[cfg(unix)]
+    let routes = crate::saas::mcp::tenant_routes(routes, &app);
     // a project's own domain is turned into `/p/<name>` before the routes are matched
     Router::new().fallback_service(routes).layer(axum::middleware::from_fn_with_state(app, crate::projects::by_domain))
 }

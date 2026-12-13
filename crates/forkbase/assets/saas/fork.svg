@@ -1,0 +1,39 @@
+<svg viewBox="0 0 680 425" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <pattern id="mesh" width="64" height="36" patternUnits="userSpaceOnUse">
+      <path d="M0 18 32 0 64 18 32 36Z" fill="none" stroke="#6f1a01" stroke-opacity=".22"/>
+      <circle cx="32" r="1.7" fill="#8e250a"/>
+    </pattern>
+    <radialGradient id="fade"><stop offset=".42" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="edge"><rect width="680" height="425" fill="url(#fade)"/></mask>
+    <g id="plate" stroke="#30110a" stroke-width="2" stroke-linejoin="round">
+      <path d="M-96 0v21q0 5 6 8l80 45q10 5 20 0l80-45q6-3 6-8V0" fill="#ffb099"/>
+      <path d="M0 54v23l10-3 80-45q6-3 6-8V0" fill="#281611"/>
+      <path d="M-90-6-10-51Q0-56 10-51L90-6Q102 0 90 7L10 52Q0 57-10 52L-90 7Q-102 0-90-6Z" fill="currentColor"/>
+      <path d="M-80 21l17 9m5 3 4 2" stroke-linecap="round" stroke-width="3"/>
+      <path d="M67 28l4-2m5-3 4-2" stroke-linecap="round" stroke="#fff2e6" stroke-width="3"/>
+    </g>
+    <g id="stack">
+      <use href="#plate" y="64"/><use href="#plate" y="32"/><use href="#plate"/>
+      <g transform="matrix(2.15 -1.2 2.15 1.2 -51 10)">
+        <path fill="#26140d" d="M0 16L6 10H32L26 16Z"/>
+        <path fill="#ff5027" d="M7.4 8.6L16 0H32L26 6H18.49L15.89 8.6Z"/>
+      </g>
+    </g>
+    <path id="path" d="M-28 239 244 392Q256 399 269 392L711 143M335 355l-37-21q-18-10 0-20l99-56q18-10 0-20l-92-52"/>
+  </defs>
+  <rect width="680" height="425" fill="url(#mesh)" mask="url(#edge)"/>
+  <g fill="none" stroke-linejoin="round">
+    <use href="#path" stroke="#331509" stroke-width="11" y="4"/>
+    <use href="#path" stroke="#331509" stroke-width="11"/>
+    <use href="#path" stroke="#fff4e9" stroke-width="7"/>
+  </g>
+  <g stroke="#30110a" stroke-width="2" fill="#fff5eb">
+    <ellipse cx="335" cy="354" rx="14" ry="8"/>
+    <ellipse cx="335" cy="350" rx="14" ry="8"/>
+    <ellipse cx="335" cy="350" rx="5" ry="3" fill="#ff5027" stroke="none"/>
+  </g>
+  <use href="#stack" x="160" y="216" color="#fff4e6"/>
+  <use href="#stack" x="300" y="64" color="#ff8968"/>
+  <use href="#stack" x="520" y="141" color="#fff4e6"/>
+</svg>

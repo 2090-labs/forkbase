@@ -1,3 +1,8 @@
+# Forkbase SaaS
+
+For the integrated multi-tenant service, follow [Build and run Forkbase SaaS](docs/SAAS.md).
+The upstream releases and install links below describe standalone Forkbase. Build this checkout to get the `saas` command.
+
 <p align="center">
   <a href="https://forkbase.tech"><img src=".github/assets/banner.png" alt="Forkbase: the backend for products that run themselves. Agents act on real data; every change lands on its own fork, merges by policy, and can be undone row by row." width="100%"></a>
 </p>

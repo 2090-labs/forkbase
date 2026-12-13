@@ -3,3 +3,8 @@ target
 dashboard/.next
 dashboard/out
 .agent
+
+**/.forkbase-saas
+**/saas.toml
+dist/
+.git

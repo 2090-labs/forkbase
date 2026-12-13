@@ -31,7 +31,7 @@ use fb_agents::Who;
 use serde_json::{Value, json};
 
 /// The protocol versions this server speaks, newest first.
-const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const RUN_INSTRUCTIONS: &str = "Forkbase: you work in one run, a private copy of the data (a world). `sql_query` reads \
 it and `sql_execute` changes it; `run_changes` shows what you changed. Nothing reaches the data until the run is \
@@ -144,11 +144,11 @@ async fn handle(State(app): State<App>, h: HeaderMap, b: axum::body::Bytes) -> R
     }
 }
 
-fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+pub(crate) fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-fn rpc_ok(id: Value, result: Value) -> Value {
+pub(crate) fn rpc_ok(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
@@ -225,7 +225,7 @@ async fn one(app: &App, who: &Granted, m: Value) -> Option<Value> {
     })
 }
 
-fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&str], read_only: bool) -> Value {
+pub(crate) fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&str], read_only: bool) -> Value {
     json!({
         "name": name,
         "title": title,
@@ -811,8 +811,15 @@ fn what_role_may(a: &Acting) -> &'static str {
 /// A member grant's tools, by the role it acts with now.
 async fn member_tools(app: &App, m: &MemberGrant) -> Vec<Value> {
     let mut list = vec![tool("whoami", "Who am I", "Your team member, role, and what the role may do on this server.", json!({}), &[], true)];
-    let Ok(a) = acting(app, m).await else { return list };
-    let only_reads = a.read_only || a.role == Role::Viewer;
+    if let Ok(a) = acting(app, m).await {
+        list.extend(project_tools(&a.email, a.role, a.read_only));
+    }
+    list
+}
+
+pub(crate) fn project_tools(email: &str, role: Role, read_only: bool) -> Vec<Value> {
+    let mut list = vec![];
+    let only_reads = read_only || role == Role::Viewer;
     let methods = if only_reads { json!(["GET", "POST"]) } else { json!(["GET", "POST", "PUT", "PATCH", "DELETE"]) };
     list.extend([
         tool("describe_schema", "Describe the schema", "The app's tables: columns, types, primary and foreign keys.", json!({}), &[], true),
@@ -823,9 +830,9 @@ async fn member_tools(app: &App, m: &MemberGrant) -> Vec<Value> {
             &format!(
                 "Calls one route of this server's HTTP API (see api_reference) as {} with the {} role{}. Returns the \
                  status and the JSON body. A route the role can't use answers 403 with the reason.",
-                a.email,
-                a.role.as_str(),
-                if a.read_only { ", read-only" } else { "" }
+                email,
+                role.as_str(),
+                if read_only { ", read-only" } else { "" }
             ),
             json!({
                 "method": { "type": "string", "enum": methods },
@@ -837,7 +844,7 @@ async fn member_tools(app: &App, m: &MemberGrant) -> Vec<Value> {
             only_reads,
         ),
     ]);
-    if a.role == Role::Admin && !a.read_only {
+    if role == Role::Admin && !read_only {
         list.push(tool(
             "execute_sql",
             "Run SQL",
@@ -851,7 +858,7 @@ async fn member_tools(app: &App, m: &MemberGrant) -> Vec<Value> {
     list
 }
 
-async fn member_call(app: &App, m: &MemberGrant, name: &str, args: &Value) -> Result<Value, Value> {
+pub(crate) async fn member_call(app: &App, m: &MemberGrant, name: &str, args: &Value) -> Result<Value, Value> {
     let a = acting(app, m).await?;
     match name {
         "whoami" => Ok(json!({

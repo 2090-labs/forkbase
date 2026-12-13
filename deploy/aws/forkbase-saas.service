@@ -1,0 +1,19 @@
+[Unit]
+Description=Forkbase SaaS control plane and tenant router
+After=network-online.target docker.service forkbase-imds-block.service
+Requires=docker.service forkbase-imds-block.service
+RequiresMountsFor=/srv/forkbase
+
+[Service]
+Type=simple
+UMask=0077
+EnvironmentFile=/etc/forkbase/env
+ExecStartPre=/usr/bin/findmnt -n -M /srv/forkbase -S LABEL=forkbase -t xfs
+ExecStartPre=/usr/bin/test -s /etc/forkbase/smtp-password
+ExecStart=/usr/local/bin/forkbase -c /etc/forkbase/saas.toml saas serve
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

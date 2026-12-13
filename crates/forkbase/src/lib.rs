@@ -19,6 +19,8 @@ pub mod oauth;
 pub mod projects;
 pub mod reports;
 pub mod branches;
+#[cfg(unix)]
+pub mod saas;
 pub mod backups;
 pub mod log_drains;
 pub mod skills;
@@ -302,7 +304,7 @@ async fn bring_up(
     let pruning = auth.start_pruning();
     let backups = backups::Backups::new(cfg.backups.clone(), cfg.mode, cfg.data.clone(), &cfg.storage).map_err(|e| format!("backups: {e}"))?;
     let child = |kind| projects::Setup {
-        enabled: cfg.projects,
+        enabled: if kind == projects::Kind::Branch { cfg.branches } else { cfg.projects },
         data: cfg.data.clone(),
         mode: cfg.mode,
         database_url: (cfg.mode == DbMode::Postgres).then(|| url.to_string()),

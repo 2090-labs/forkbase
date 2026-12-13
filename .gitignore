@@ -10,3 +10,10 @@ forkbase.toml
 # Python bytecode (made by the SDK tests)
 __pycache__/
 *.pyc
+
+.forkbase-saas/
+saas.toml
+!/deploy/aws/saas.toml
+/dist/linux-arm64/
+
+/dist/forkbase
