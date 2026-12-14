@@ -266,16 +266,45 @@ pub struct Connections {
     db: Db,
     sealer: Sealer,
     allow_private: bool,
+    pub(crate) managed: bool,
 }
 
 impl Connections {
     pub fn new(db: Db, secret: &str, allow_private: bool) -> Connections {
-        Connections { db, sealer: Sealer::from_secret(&format!("{secret}:gateway-connections")), allow_private }
+        Connections { db, sealer: Sealer::from_secret(&format!("{secret}:gateway-connections")), allow_private, managed: false }
     }
 
     /// Whether requests made with `c` may reach private addresses.
     pub fn allow_private(&self, c: &Conn) -> bool {
-        self.allow_private || c.meta["allow_private"] == true
+        self.allow_private || (!self.managed && c.meta["allow_private"] == true)
+    }
+
+    // Check stored rows too. Old projects may have opted into a private address before migration.
+    fn check_destination(&self, kind: &str, meta: &Map<String, Value>) -> Res<()> {
+        if !self.managed {
+            return Ok(());
+        }
+        if meta.get("allow_private") == Some(&Value::Bool(true)) {
+            return Err(Fail::bad("hosted connections cannot enable private network access"));
+        }
+        if kind == "smtp" && meta.get("tls").and_then(Value::as_str) == Some("none") {
+            return Err(Fail::bad("hosted SMTP requires TLS or STARTTLS"));
+        }
+        if !self.allow_private {
+            for (name, value) in meta {
+                if (name == "url" || name.ends_with("_url")) && let Some(raw) = value.as_str() {
+                    let url = net::base_url(raw).map_err(Fail::bad)?;
+                    if url.scheme() != "https" {
+                        return Err(Fail::bad("hosted connections require HTTPS"));
+                    }
+                    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+                    if host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(net::private) {
+                        return Err(Fail::bad("hosted connections require a public destination"));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn open(&self, name: &str, kind: &str, sealed: &str, meta: &str) -> Res<Conn> {
@@ -284,7 +313,9 @@ impl Connections {
             .open(sealed)
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .ok_or_else(|| Fail::internal(format!("connection {name}: its secret can't be opened (was the instance secret changed?)")))?;
-        Ok(Conn { name: name.into(), kind: kind.into(), meta: serde_json::from_str(meta).unwrap_or_else(|_| json!({})), secret })
+        let meta: Map<String, Value> = serde_json::from_str(meta).map_err(|_| Fail::internal("invalid connection metadata"))?;
+        self.check_destination(kind, &meta)?;
+        Ok(Conn { name: name.into(), kind: kind.into(), meta: Value::Object(meta), secret })
     }
 
     /// Connection `name`, opened.
@@ -371,6 +402,7 @@ impl Connections {
             }
         }
         let meta = check(kind, &body["meta"], meta_fields, "meta", false)?;
+        self.check_destination(kind, &meta)?;
         let secret = check(kind, &body["secret"], secret_fields, "secret", false)?;
         let sealed = self.sealer.seal(Value::Object(secret).to_string().as_bytes());
         let now = crate::now_ms();
@@ -411,6 +443,13 @@ impl Connections {
             return Err(Fail::bad("meta: an object of fields"));
         }
         let meta = check(&cur.kind, &Value::Object(meta), meta_fields, "meta", false)?;
+        self.check_destination(&cur.kind, &meta)?;
+        if self.managed
+            && ["url", "host", "port", "base_url", "api_base_url", "token_url", "auth_url", "userinfo_url", "revoke_url"]
+                .iter().any(|k| meta.get(*k) != cur.meta.get(*k))
+        {
+            return Err(Fail::bad("create a new connection when changing a hosted destination"));
+        }
         let sealed = match &body["secret"] {
             Value::Null => None,
             s => Some(self.sealer.seal(Value::Object(check(&cur.kind, s, secret_fields, "secret", false)?).to_string().as_bytes())),
@@ -552,7 +591,7 @@ impl Connections {
                 }
             }
             "smtp" => {
-                let t = crate::send::smtp_transport(conn)?;
+                let t = crate::send::smtp_transport(conn, self.managed).await?;
                 match t.test_connection().await {
                     Ok(true) => Ok("the SMTP server answered".into()),
                     Ok(false) => Err("the SMTP server didn't answer NOOP".into()),

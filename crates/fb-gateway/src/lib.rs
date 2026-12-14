@@ -86,7 +86,8 @@ pub struct Setup {
 
 impl Gateway {
     pub fn new(db: Db, auth: Auth, agents: Option<Agents>, s: Setup) -> Gateway {
-        let connections = Connections::new(db.clone(), &s.secret, s.cfg.allow_private_urls);
+        let mut connections = Connections::new(db.clone(), &s.secret, s.cfg.allow_private_urls);
+        connections.managed = s.cfg.managed_tenant;
         let tools = Tools::new(db.clone(), connections.clone());
         let accounts = Accounts::new(db.clone(), connections.clone(), &s.secret, &s.cfg);
         Gateway {

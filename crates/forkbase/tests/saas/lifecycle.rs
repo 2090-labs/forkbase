@@ -40,6 +40,9 @@ async fn a_project_sleeps_wakes_pauses_restores_and_goes() {
     assert_eq!(env["FORKBASE_OWNER_EMAIL"], "owner@example.com");
     assert_eq!(env["FORKBASE_EXTERNAL_URL"], format!("https://{r}.test.local"));
     assert_eq!(env["FORKBASE_JOBS"], "false");
+    assert_eq!(env["FORKBASE_GATEWAY_ACTIONS"], "auto");
+    assert_eq!(env["FORKBASE_SAAS_TENANT"], "true");
+    assert_eq!(env["FORKBASE_ALLOW_PRIVATE_URLS"], "false");
     assert_eq!(env["FORKBASE_DB"], "chronos");
     assert!(!w.root.join("data").join(&r).join(".owner-password").exists());
 
@@ -178,6 +181,28 @@ async fn a_project_sleeps_wakes_pauses_restores_and_goes() {
     assert_eq!(w.get(&host, "/", "*/*").await.0, StatusCode::NOT_FOUND);
     assert!(!w.root.join("archive").join(format!("{r}.tar.gz")).exists());
     assert!(w.cloud.list(None).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&w.root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn public_tenants_keep_hosted_restrictions_and_respect_the_kill_switch() {
+    let w = world_with(
+        "hosted",
+        41950,
+        "",
+        r#"[plans.free]
+memory_mb = 512
+cpus = 0.5
+env = { FORKBASE_GATEWAY_ACTIONS = "off", FORKBASE_ALLOW_PRIVATE_URLS = "true", FORKBASE_SAAS_TENANT = "false" }"#,
+    )
+    .await;
+    let project = w.cloud.create("Hosted", "tenant@example.test", "password123", None).await.unwrap();
+    let spec = w.fake.specs.lock().unwrap()[0].clone();
+    let env: HashMap<_, _> = spec.env.into_iter().collect();
+    assert_eq!(env["FORKBASE_SAAS_TENANT"], "true");
+    assert_eq!(env["FORKBASE_GATEWAY_ACTIONS"], "off");
+    assert_eq!(env["FORKBASE_ALLOW_PRIVATE_URLS"], "false");
+    w.cloud.delete(&project.project.reference).await.unwrap();
     let _ = std::fs::remove_dir_all(&w.root);
 }
 

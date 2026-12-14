@@ -150,6 +150,7 @@ pub struct Setup {
     /// The engine, when one is installed.
     pub chronos_bin: Option<PathBuf>,
     pub kind: Kind,
+    pub managed_tenant: bool,
 }
 
 /// Work done on a child's folder and database after they are made and before it starts (a branch's copy of main).
@@ -534,6 +535,12 @@ impl Projects {
             }
         }
         cmd.env("FORKBASE_PROJECTS", "off");
+        if self.setup.managed_tenant {
+            // A development branch must not dispatch live actions using copied data.
+            cmd.env("FORKBASE_SAAS_TENANT", "true")
+                .env("FORKBASE_GATEWAY_ACTIONS", "off")
+                .env("FORKBASE_ALLOW_PRIVATE_URLS", "false");
+        }
         // the main server looks for releases and upgrades the install; a project's own server doesn't
         cmd.env("FORKBASE_UPGRADES_CHECK", "off").env("FORKBASE_UPGRADES_AUTO", "off");
         cmd.stdin(std::process::Stdio::null())

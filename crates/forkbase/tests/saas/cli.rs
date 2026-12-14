@@ -73,6 +73,8 @@ fn aws_template_accepts_public_domain_with_smtp() {
     let env = &config.plans["free"].env;
     assert_eq!(env["FORKBASE_JOBS"], "true");
     assert_eq!(env["FORKBASE_BRANCHES"], "true");
+    assert_eq!(env["FORKBASE_GATEWAY_ACTIONS"], "auto");
+    assert_eq!(env["FORKBASE_ALLOW_PRIVATE_URLS"], "false");
     let MailConfig::Smtp {
         url,
         user,

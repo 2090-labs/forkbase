@@ -460,7 +460,12 @@ impl Agents {
         self.snapshot_live(&run).await;
         let policy = run.policy.clone().unwrap_or_else(|| self.cfg().default_policy.clone());
         // the actions it queued: shown to whoever approves, and held here when the policy's own rules don't allow them
-        let rules = crate::policies::forkbase_rules(self.cfg(), &policy);
+        let mut rules = crate::policies::forkbase_rules(self.cfg(), &policy);
+        if self.inner.require_action_targets {
+            // A missing allowlist must not release arbitrary requests from a hosted run.
+            rules.actions.get_or_insert_with(Default::default);
+            rules.hold_invalid = true;
+        }
         let count = match self.engine().op("diff", json!({ "branch": run.world, "count": true }), None).await {
             Ok(v) => v,
             Err(e) => {

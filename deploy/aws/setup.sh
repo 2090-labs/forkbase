@@ -7,7 +7,7 @@ log() { echo "forkbase-saas setup: $*"; }
 
 log "packages"
 apt-get update -q
-apt-get install -yq docker.io xfsprogs curl unzip gnupg iptables jq
+apt-get install -yq docker.io xfsprogs curl unzip gnupg iptables jq python3
 if ! command -v caddy >/dev/null; then
   curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt > /etc/apt/sources.list.d/caddy-stable.list
@@ -48,22 +48,58 @@ cat > /etc/docker/daemon.json <<'EOF'
 EOF
 systemctl enable docker
 systemctl restart docker
+# Dedicated IPv4 Docker host. The control plane initiates connections to project APIs.
+# Project-initiated traffic to the host is limited to the signed mail hook.
+cat > /usr/local/sbin/forkbase-tenant-network <<'NETWORK'
+#!/bin/sh
+set -eu
+docker network inspect bridge | jq -e '
+  .[0] | .EnableIPv6 == false and
+  .Options["com.docker.network.bridge.enable_icc"] == "false" and
+  .IPAM.Config[0].Gateway == "172.17.0.1"' >/dev/null
+ensure() {
+  chain=$1
+  shift
+  if ! iptables -w -C "$chain" "$@" 2>/dev/null; then
+    [ "$mode" = install ] || { echo "Missing tenant isolation rule on $chain" >&2; exit 1; }
+    iptables -w -I "$chain" "$@"
+  fi
+}
+mode=$1
+ensure INPUT -i docker0 -m conntrack --ctstate NEW -j DROP
+ensure INPUT -i docker0 -p tcp -d 172.17.0.1 --dport 8092 -j ACCEPT
+for subnet in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; do
+  ensure DOCKER-USER -i docker0 -m conntrack --ctstate NEW -d "$subnet" -j DROP
+done
+# Permit DNS only to the host's configured upstream resolvers on private networks.
+resolvers=/run/systemd/resolve/resolv.conf
+[ -s "$resolvers" ] || resolvers=/etc/resolv.conf
+for ip in $(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ {print $2}' "$resolvers"); do
+  for proto in udp tcp; do
+    ensure DOCKER-USER -i docker0 -p "$proto" -d "$ip" --dport 53 -j RETURN
+  done
+done
+ensure DOCKER-USER -d 169.254.169.254 -j DROP
+NETWORK
+chmod 755 /usr/local/sbin/forkbase-tenant-network
 cat > /etc/systemd/system/forkbase-imds-block.service <<'EOF'
 [Unit]
-Description=Block container access to EC2 IMDS
+Description=Restrict Forkbase tenant network access
+PartOf=docker.service
 After=docker.service
 Requires=docker.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j DROP'
+ExecStart=/usr/local/sbin/forkbase-tenant-network install
 
 [Install]
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now forkbase-imds-block
+systemctl enable forkbase-imds-block
+systemctl restart forkbase-imds-block
 
 log "verify release before installing either executable"
 mkdir -p /etc/forkbase

@@ -262,7 +262,6 @@ impl Runtime for Native {
                 ("FORKBASE_CHRONOS_PG_LISTEN".into(), pg.to_string()),
                 ("FORKBASE_PROJECTS".into(), "off".into()),
                 ("FORKBASE_JOBS".into(), if self.local_development { "on" } else { "off" }.into()),
-                ("FORKBASE_GATEWAY_ACTIONS".into(), "off".into()),
             ]);
             let mut config = fb_core::Config::from_parts(None, &dir.join("forkbase.toml"), env, &dir)?;
             config.branches = self.local_development;

@@ -304,6 +304,7 @@ async fn bring_up(
     let pruning = auth.start_pruning();
     let backups = backups::Backups::new(cfg.backups.clone(), cfg.mode, cfg.data.clone(), &cfg.storage).map_err(|e| format!("backups: {e}"))?;
     let child = |kind| projects::Setup {
+        managed_tenant: cfg.gateway.managed_tenant,
         enabled: if kind == projects::Kind::Branch { cfg.branches } else { cfg.projects },
         data: cfg.data.clone(),
         mode: cfg.mode,
@@ -407,6 +408,7 @@ async fn agents(
         database_url: cfg.database_url.clone(),
         observe: observe.clone(),
         actions: cfg.gateway.actions.clone(),
+        require_action_targets: cfg.gateway.managed_tenant,
     };
     let a = fb_agents::Agents::new(db.clone(), auth.clone(), setup)?;
     a.prepare().await.map_err(|e| format!("agents: {e}"))?;

@@ -44,4 +44,4 @@ memory_mb = 768
 cpus = 0.5
 pids = 512
 sleeps = false
-env = { FORKBASE_BRANCHES = "true", FORKBASE_JOBS = "true", FORKBASE_JOB_WORKERS = "2", FORKBASE_GATEWAY_ACTIONS = "off", FORKBASE_MAIL = "log" }
+env = { FORKBASE_BRANCHES = "true", FORKBASE_JOBS = "true", FORKBASE_JOB_WORKERS = "2", FORKBASE_GATEWAY_ACTIONS = "auto", FORKBASE_ALLOW_PRIVATE_URLS = "false", FORKBASE_MAIL = "log" }

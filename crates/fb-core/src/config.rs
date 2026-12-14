@@ -743,6 +743,9 @@ pub struct Gateway {
     /// Let `http` and `mcp` connections reach private, loopback and link-local addresses (a local Ollama, a service
     /// on this network). A connection can also allow it alone (`allow_private` in its meta).
     pub allow_private_urls: bool,
+    /// Set only by the tenant launcher. Never read this flag from a project file.
+    #[serde(skip)]
+    pub managed_tenant: bool,
     /// How long an action that may go through later (a server error, a timeout, a rate limit) waits before each try
     /// again, in seconds; it gets one try more than this list is long. A 429's `Retry-After` is used instead (at most
     /// an hour).
@@ -762,6 +765,7 @@ impl Default for Gateway {
         Gateway {
             actions: "auto".into(),
             allow_private_urls: false,
+            managed_tenant: false,
             retry_waits_s: vec![60, 300, 1800, 7200, 21600],
             assistant_model: None,
             account_calls_per_minute: 60,
@@ -1505,6 +1509,7 @@ impl Config {
                 "FORKBASE_JOB_WORKERS" => {
                     f.jobs.workers = v.trim().parse().map_err(|_| ConfigError::Invalid(format!("{k} {v:?}: a number")))?
                 }
+                "FORKBASE_SAAS_TENANT" => f.gateway.managed_tenant = flag(&k, &v)?,
                 "FORKBASE_GATEWAY_ACTIONS" => f.gateway.actions = v.trim().to_string(),
                 "FORKBASE_ALLOW_PRIVATE_URLS" => f.gateway.allow_private_urls = flag(&k, &v)?,
                 "FORKBASE_ASSISTANT_MODEL" => {

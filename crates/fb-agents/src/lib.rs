@@ -179,6 +179,7 @@ struct Inner {
     observe: fb_observe::Observe,
     /// `gateway.actions`: auto, on or off.
     actions: String,
+    require_action_targets: bool,
     /// Effects queued before this time (Unix ms, kept in `gateway.settings`) are never performed: an upgrade doesn't
     /// send what a webhook consumer may already have handled.
     actions_since: std::sync::atomic::AtomicI64,
@@ -207,6 +208,8 @@ pub struct Setup {
     pub observe: fb_observe::Observe,
     /// `gateway.actions`: whether Forkbase performs effects on the built-in channels (auto, on, off).
     pub actions: String,
+    /// On hosted projects, missing target lists require a human decision.
+    pub require_action_targets: bool,
 }
 
 impl Agents {
@@ -242,6 +245,7 @@ impl Agents {
                 system_tables: tokio::sync::RwLock::new(vec![]),
                 observe: s.observe,
                 actions: s.actions,
+                require_action_targets: s.require_action_targets,
                 actions_since: std::sync::atomic::AtomicI64::new(i64::MAX),
                 tool_calls: Default::default(),
                 companion: std::sync::RwLock::new(None),

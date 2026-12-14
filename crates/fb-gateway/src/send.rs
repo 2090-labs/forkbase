@@ -99,7 +99,7 @@ pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
             }
         }
         Action::Email { to, subject, text, html, .. } => {
-            let t = match smtp_transport(&conn) {
+            let t = match smtp_transport(&conn, conns.managed).await {
                 Ok(t) => t,
                 Err(e) => return Sent::Failed(e),
             };
@@ -165,6 +165,10 @@ pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
             if let Some(s) = by_status(status, res.headers()) {
                 return s;
             }
+            // A receiver can reflect an Authorization header. Never copy its response into a hosted ledger.
+            if conns.managed {
+                return Sent::Done(json!({ "status": status.as_u16() }));
+            }
             let bytes = res.bytes().await.unwrap_or_default();
             let cut = &bytes[..bytes.len().min(BODY_MAX)];
             let text = String::from_utf8_lossy(cut).to_string();
@@ -177,16 +181,28 @@ pub async fn send(conns: &Connections, id: &str, action: &Action) -> Sent {
 }
 
 /// An SMTP transport for an `smtp` connection.
-pub fn smtp_transport(conn: &Conn) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
+pub async fn smtp_transport(conn: &Conn, managed: bool) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
     let host = conn.meta_str("host").ok_or("the connection has no host")?;
     let port = conn.meta["port"].as_u64().unwrap_or(587) as u16;
-    let builder = match conn.meta_str("tls").unwrap_or("starttls") {
-        "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
-        "none" => Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)),
-        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
-    }
-    .map_err(|e| format!("SMTP host {host:?}: {}", smtp_words(&e)))?;
-    let mut builder = builder.port(port).timeout(Some(TIMEOUT));
+    let mut builder = if managed {
+        use lettre::transport::smtp::client::{Tls, TlsParameters};
+        let addr = net::checked_address(host, port, false).await?;
+        let params = TlsParameters::new(host.to_owned()).map_err(|e| smtp_words(&e))?;
+        let tls = match conn.meta_str("tls") {
+            Some("tls") => Tls::Wrapper(params),
+            Some("none") => return Err("hosted SMTP requires TLS".into()),
+            _ => Tls::Required(params),
+        };
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(addr.ip().to_string()).tls(tls)
+    } else {
+        match conn.meta_str("tls").unwrap_or("starttls") {
+            "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
+            "none" => Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)),
+            _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
+        }
+        .map_err(|e| format!("SMTP host {host:?}: {}", smtp_words(&e)))?
+    };
+    builder = builder.port(port).timeout(Some(TIMEOUT));
     if let Some(user) = conn.meta_str("username") {
         builder = builder.credentials(Credentials::new(user.to_string(), conn.secret_str("password").unwrap_or_default().to_string()));
     }

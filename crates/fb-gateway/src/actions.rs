@@ -20,7 +20,7 @@ use std::time::Duration;
 
 /// How many actions run at once, and how many are leased at a time.
 const AT_ONCE: usize = 4;
-const BATCH: i64 = 20;
+const BATCH: usize = 20;
 /// How long a try holds its action before another may take it.
 const LEASE_MS: i64 = 60_000;
 
@@ -42,7 +42,7 @@ pub fn start(g: Gateway) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match g.run_due().await {
-                Ok(n) if n > 0 => continue,
+                Ok(n) if n > 0 && !g.cfg().managed_tenant => continue,
                 Ok(_) => {}
                 Err(e) => tracing::debug!("actions: {}", e.message),
             }
@@ -56,8 +56,10 @@ impl Gateway {
     pub(crate) async fn run_due(&self) -> Res<usize> {
         let now = now_ms();
         let c = self.db().conn().await?;
+        // Managed workers lease at most one concurrent batch per second, including retries.
+        let limit = if self.cfg().managed_tenant { AT_ONCE } else { BATCH };
         let due = c
-            .query(&format!("select effect_id from gateway.actions where {DUE} order by next_at, effect_id limit {BATCH}"), &[&now])
+            .query(&format!("select effect_id from gateway.actions where {DUE} order by next_at, effect_id limit {limit}"), &[&now])
             .await?;
         let mut leased = vec![];
         for r in &due {

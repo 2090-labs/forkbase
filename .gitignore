@@ -15,5 +15,6 @@ __pycache__/
 saas.toml
 !/deploy/aws/saas.toml
 /dist/linux-arm64/
+/dist/releases/
 
 /dist/forkbase

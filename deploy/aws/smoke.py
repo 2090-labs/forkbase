@@ -15,6 +15,8 @@ import tempfile
 import time
 import urllib.parse
 
+from smoke_actions import exercise_actions
+
 if not __debug__ or os.geteuid() != 0:
     sys.exit("Run with Python assertions enabled as root in a disposable Linux VM")
 binary, image = sys.argv[1:]
@@ -71,7 +73,7 @@ def call(token, name, **args):
 
 def api(token, ref, method, path, body=None, query=None):
     out = call(token, "api_request", project_ref=ref, method=method, path=path, body=body, query=query)
-    assert 200 <= out["status"] < 300, (path, out["status"], str(out["body"])[:120])
+    assert 200 <= out["status"] < 300, (path, out["status"])
     return out["body"]
 
 
@@ -178,6 +180,7 @@ def exercise():
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(concurrent_check, range(20)))
     print(f"40 MCP requests across both organizations passed in {time.monotonic()-began:.2f}s", flush=True)
+    exercise_actions(first, second, api, call, rpc, operator, start, stop, config)
     ref, read, admin, _ = first
     def route(method, path, **kw):
         return api(admin, ref, method, path, **kw)

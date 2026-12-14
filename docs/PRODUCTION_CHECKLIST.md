@@ -16,6 +16,8 @@ Use one copy per release. This covers the [AWS deployment](../deploy/aws/) with 
 - [ ] Run the [Docker release test](SAAS.md#linux-arm64-release) against the exact packaged artifacts. Require two isolated projects, a running development branch, JavaScript, TypeScript and Python jobs, and successful archive recovery.
 - [ ] Verify the organization MCP endpoint lists seven tools for read-only access and nine for explicit admin access. Keep `local_development` off. Admin grants can run SQL and call project APIs.
 - [ ] Confirm the free plan and retention policy match the published offer. The AWS template allows two projects per owner and keeps workers awake for schedules. Size the host for all active tenants. Pausing and deletion are manual. Paid checkout is absent.
+- [ ] Verify [hosted agent actions](SAAS.md#hosted-agent-actions) on two projects with separate credentials. Check policy holds, approval, rejection, automatic webhook delegation, retry deduplication and rotation. Inspect the ledger for exposed secrets.
+- [ ] Before rollout, verify each intended provider connection against a sandbox endpoint with its own credentials. Check outstanding actions before enabling delivery on existing projects.
 
 ## 2. Package a reproducible release
 
@@ -25,7 +27,7 @@ Use one copy per release. This covers the [AWS deployment](../deploy/aws/) with 
 ```sh
 git ls-files --error-unmatch deploy/aws/saas.toml deploy/aws/setup.sh deploy/aws/aws-up.sh \
   deploy/aws/Caddyfile deploy/aws/forkbase-saas.service dashboard/app/components.css \
-  deploy/aws/Dockerfile deploy/aws/package.sh deploy/aws/smoke.py deploy/aws/verify.sh
+  deploy/aws/Dockerfile deploy/aws/package.sh deploy/aws/smoke.py deploy/aws/smoke_actions.py deploy/aws/verify.sh
 sh -n deploy/aws/aws-up.sh && sh -n deploy/aws/setup.sh
 sh deploy/aws/test-preflight.sh
 npm ci --prefix dashboard
@@ -72,7 +74,7 @@ sudo /usr/local/bin/forkbase -c /etc/forkbase/saas.toml saas list >/dev/null
 curl -fsS -H "Host: app.$DOMAIN" http://127.0.0.1:8080/signin >/dev/null
 ```
 
-- [ ] Run `sudo DOMAIN="$DOMAIN" /usr/local/bin/forkbase-verify` after the certificate and restricted DNS are active. Check actual ingress rules, budget notifications and snapshot status separately.
+- [ ] Run `sudo DOMAIN="$DOMAIN" /usr/local/bin/forkbase-verify` after the certificate and restricted DNS are active. Check actual ingress rules, tenant network restrictions, DNS resolution, signed mail hooks, budget notifications and snapshot status separately.
 - [ ] Confirm only Cloudflare reaches public HTTPS. Keep admin and project listeners on loopback and email hooks on the private Docker bridge. Bypass caching for authenticated pages, APIs and MCP.
 
 ## 5. Prove readiness before opening traffic

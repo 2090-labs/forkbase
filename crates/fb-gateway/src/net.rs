@@ -63,9 +63,26 @@ pub fn base_url(s: &str) -> Result<Url, String> {
 pub async fn client_for(url: &Url, allow_private: bool, timeout: Duration) -> Result<reqwest::Client, String> {
     let host = url.host_str().ok_or("the URL has no host")?.trim_start_matches('[').trim_end_matches(']').to_string();
     let port = url.port_or_known_default().ok_or("the URL has no port")?;
+    let first = checked_address(&host, port, allow_private).await?;
+    let mut b = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("forkbase/", env!("CARGO_PKG_VERSION")));
+    if !allow_private {
+        b = b.no_proxy();
+    }
+    if host.parse::<IpAddr>().is_err() {
+        b = b.resolve(&host, first);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+/// Resolve once, check every result and connect only to the returned address.
+pub(crate) async fn checked_address(host: &str, port: u16, allow_private: bool) -> Result<SocketAddr, String> {
     let addrs: Vec<SocketAddr> = match host.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port)))
+        Err(_) => tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, port)))
             .await
             .map_err(|_| format!("looking up {host} took too long"))?
             .map_err(|e| format!("looking up {host}: {e}"))?
@@ -78,15 +95,7 @@ pub async fn client_for(url: &Url, allow_private: bool, timeout: Duration) -> Re
             bad.ip()
         ));
     }
-    let mut b = reqwest::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("forkbase/", env!("CARGO_PKG_VERSION")));
-    if host.parse::<IpAddr>().is_err() {
-        b = b.resolve(&host, first);
-    }
-    b.build().map_err(|e| e.to_string())
+    Ok(first)
 }
 
 #[cfg(test)]

@@ -256,9 +256,9 @@ fn d_true() -> bool {
 }
 fn d_plans() -> BTreeMap<String, Plan> {
     let mut env = BTreeMap::new();
-    // customer code and outbound actions don't run on a shared server for free
+    // Jobs need an explicit resource plan. Managed actions use the project's credentials and policies.
     env.insert("FORKBASE_JOBS".into(), "false".into());
-    env.insert("FORKBASE_GATEWAY_ACTIONS".into(), "off".into());
+    env.insert("FORKBASE_GATEWAY_ACTIONS".into(), "auto".into());
     env.insert("FORKBASE_MAIL".into(), "log".into());
     BTreeMap::from([(
         "free".into(),

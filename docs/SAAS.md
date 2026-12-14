@@ -47,6 +47,26 @@ Call `list_projects`, then pass the exact `project_ref` on every project call. T
 
 Native and Docker projects share the same organization MCP tools. The router checks the credential and current role, starts the selected project if necessary, then rechecks access. For Docker it sends a signed request to that container's loopback-published port. Each tenant has a separate signing key. The public project route denies the internal endpoint. Project-specific OAuth, agent and run credentials still use the individual project URL.
 
+## Hosted agent actions
+
+The default plan sets `FORKBASE_GATEWAY_ACTIONS = "auto"`. A matching webhook takes responsibility for a Slack, email or HTTP effect instead of the built-in sender. Review wildcard webhook subscriptions before rollout. Account writes and external MCP write tools use their own permission checks. The [gateway guide](gateway.md) covers payloads, connection types and action history.
+
+1. In each project's **Settings → Connections**, add its own credentials and endpoint. Connections with the same name in different projects are independent. The project seals credentials with a key derived from its own instance secret. Keep project directories and archives private because they contain the key material as well as data. Never place a provider credential in shared plan variables or in a run payload.
+2. Save a policy through `PUT /agents/v1/policies/dispatch` with the following TOML in the `toml` field. Assign it to the intended agent. Each Docker project persists its own policies in `/data/policies`.
+3. Queue an `http.request` using the `orders` connection. Only a successful merge releases it. Missing or unmatched targets for built-in HTTP, Slack and email actions hold the run for review. A reviewer can explicitly approve that held action. A rejection never dispatches it.
+
+```toml
+max_rows = 5
+[forkbase.actions]
+"http.request" = ["orders:POST /deliver"]
+```
+
+Hosted connections require public HTTPS or encrypted SMTP. The server rejects `allow_private` in a hosted connection. Rotate a credential by replacing its secret on the same connection. Create a new connection to change the destination. Treat project administrators, admin MCP clients and functions with bound credentials as trusted. Branches of hosted projects have automatic dispatch disabled.
+
+Each managed worker leases up to four attempts in a batch, with a one-second delay between batches. Delivery is at least once. Deduplicate HTTP requests using `Idempotency-Key`, including after a timeout or worker restart. Inspect `GET /gateway/v1/actions` and the run ledger. Hosted HTTP results retain the status code only to avoid persisting reflected credentials.
+
+For existing installations, update the plan's environment, deploy the matching tenant image, and recreate containers under a maintenance window. First review pending actions, old connections, policies and webhooks. The explicit `off` setting still stops the built-in executor after container recreation. Independent webhooks and functions keep running. The switch cannot recall requests already sent. Keep the previous image and a tested backup.
+
 ## Operator commands
 
 Run them against a running instance from the same host. The loopback admin API requires the token in `admin_token_file`. Treat output from project creation as secret.
@@ -65,7 +85,7 @@ The default free plan allows two projects per owner across organizations. On pla
 
 ## Hosting boundaries
 
-- Native mode shares a process, OS identity and host resources. Use it for local or trusted workloads. Native jobs and development branches require the trusted local option above. Gateway actions remain disabled. Per-project CPU, memory and PID caps require `runtime = "docker"`. Use isolated infrastructure and review outbound network access before admitting untrusted customers.
+- Native mode shares a process, OS identity and host resources. Use it for local or trusted workloads. Native jobs and development branches require the trusted local option above. Per-project CPU, memory and PID caps require `runtime = "docker"`. Use isolated infrastructure and review outbound network access before admitting untrusted customers.
 - For Docker, set a compatible project image, a private bridge address for `hooks_listen` and a container-reachable `hooks_url`. Docker is optional. No separate Cloud executable is needed. S3 archives require the AWS CLI and SMTP requires curl. Linux XFS quotas require the corresponding host tools and mount.
 - Local log mail marks new accounts verified and writes recovery links to logs. Configure SMTP for non-local use. Set the public `base_domain`, `console_host`, `console_url` and `url_scheme`, removing the local `url_port` for standard HTTPS. Route the console and wildcard project hosts through TLS, preserve Host, support upgrades and overwrite X-Real-IP with the real client address. Keep admin and hook ports private.
 - Existing Cloud installations should be rehearsed on a separate host with copies of the registry, project directories, archives and settings. Stop the old service before a cutover. Explicitly select the matching runtime and check file ownership and engine compatibility. Opening a registry can migrate it and reconcile interrupted operations. Never point two servers at the same data.
@@ -91,7 +111,7 @@ sh deploy/aws/package.sh "$HOME/.cache/chronos-ctest/forkbase-saas/target/aarch6
 
 The packaging script uses Docker to assemble the Linux tenant image from the same binary, pinned Node and Chronos images, and Python 3. The output directory contains a host executable, tenant archive, image ID, configuration template, installer and checksums. The release directory is ignored by Git.
 
-On a disposable Linux ARM64 Docker host with the repo and output available, run the following checks. The harness uses a private registry and temporary data on ports 29880–29893. It runs as root to give each tenant volume to UID 65532. It does not contact AWS.
+On a disposable Linux ARM64 Docker host with the repo and output available, run the following checks. The harness uses a private registry and temporary data on ports 29880–29893. It runs as root to give each tenant volume to UID 65532. The test uses two local HTTP receivers and disposable credentials. It first checks the normal destination restrictions, then temporarily enables private URLs only for the loopback test registry. It restores the strict plan before checking jobs and branches. It does not contact AWS.
 
 ```sh
 (cd dist/linux-arm64 && sha256sum -c SHA256SUMS)
@@ -116,6 +136,8 @@ For a fresh host, install the AWS CLI and jq on the provisioning machine. For SE
 `deploy/aws/aws-up.sh` checks the parameter type before provisioning. It tags the attached data volume and verifies an enabled daily snapshot policy retaining seven snapshots. Check the first completed snapshot separately. The release defaults to `dist/linux-arm64` and can be overridden with `RELEASE_DIR`. The service requires the XFS volume labeled `forkbase` at `/srv/forkbase`.
 
 Rerunning the provisioner leaves existing hosts untouched by cloud-init. For an existing host, update the local SMTP configuration, password file and systemd unit before restarting. Preserve the registry and existing project settings.
+
+On a dedicated AWS host, the installer requires the default IPv4 Docker bridge at 172.17.0.1 with inter-container communication disabled. The tenant network service restricts new connections to the host to the signed mail hook, blocks private network routes and permits configured DNS resolvers. On an existing host, install the updated network script and unit from setup.sh and run the verification script before opening traffic.
 
 The AWS free plan sets `FORKBASE_PROJECTS=off` at runtime, enables development branches independently, and runs two job workers per project. It uses 768 MiB and half a CPU per tenant. With `sleeps = false`, projects stay awake for schedules. The supervisor resumes sleeping workers after restart and checks exited workers each minute. Use pause for persistent suspension. Plan capacity for every active project and the host overhead before opening signups.
 

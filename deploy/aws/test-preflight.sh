@@ -2,7 +2,7 @@
 # No account needed. Every AWS operation is served by a temporary stub.
 set -eu
 dir=$(mktemp -d)
-trap 'rm -f "$dir"/aws "$dir"/*.out "$dir"/SHA256SUMS "$dir"/forkbase; rmdir "$dir"' EXIT
+trap 'rm -f "$dir"/docker "$dir"/iptables "$dir"/network "$dir"/aws "$dir"/*.out "$dir"/SHA256SUMS "$dir"/forkbase; rmdir "$dir"' EXIT
 export RELEASE_DIR="$dir"
 echo fixture > "$dir/forkbase"
 (cd "$dir" && shasum -a 256 forkbase > SHA256SUMS)
@@ -54,3 +54,36 @@ for MODE in new existing sandbox unverified wrongtype nodisk listingfail createf
    case "$MODE" in new|existing|resend) cat "$dir/$MODE.out"; exit 1;; *) echo "$MODE: stopped";; esac
  fi
 done
+
+# Exercise the installer's own network script using a fake bridge and in-memory rules.
+sed -n "/<<'NETWORK'$/,/^NETWORK$/p" deploy/aws/setup.sh | sed '1d;$d' > "$dir/network"
+grep -q 'DOCKER-USER' "$dir/network"
+sh -n "$dir/network"
+cat > "$dir/docker" <<'MOCK'
+#!/bin/sh
+[ "$*" = "network inspect bridge" ] || exit 1
+printf '[{"EnableIPv6":false,"IPAM":{"Config":[{"Gateway":"172.17.0.1"}]},"Options":{"com.docker.network.bridge.enable_icc":"%s"}}]\n' "$ICC"
+MOCK
+cat > "$dir/iptables" <<'MOCK'
+#!/bin/sh
+[ "$1" = "-w" ] || exit 1
+op=$2
+shift 2
+case "$op" in
+  -C) grep -Fqx -- "$*" "$RELEASE_DIR/rules.out";;
+  -I) echo "$*" >> "$RELEASE_DIR/rules.out";;
+  *) exit 1;;
+esac
+MOCK
+chmod 700 "$dir/docker" "$dir/iptables"
+[ "$(command -v docker)" = "$dir/docker" ] && [ "$(command -v iptables)" = "$dir/iptables" ] || exit 1
+export ICC=false
+: > "$dir/rules.out"
+if sh "$dir/network" check 2>/dev/null; then echo "Accepted missing host rules"; exit 1; fi
+sh "$dir/network" install
+sh "$dir/network" check
+grep -q 'INPUT .*8092 -j ACCEPT' "$dir/rules.out"
+grep -q 'DOCKER-USER .*172.16.0.0/12 -j DROP' "$dir/rules.out"
+grep -q 'DOCKER-USER -d 169.254.169.254 -j DROP' "$dir/rules.out"
+if ICC=true sh "$dir/network" check; then echo "Accepted inter-container traffic"; exit 1; fi
+echo "Host network rules and isolation preflight passed"

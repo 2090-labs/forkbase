@@ -355,6 +355,13 @@ impl Cloud {
             .or_else(|| self.config.plans.get("free"))
             .expect("checked at load");
         let mut env: BTreeMap<String, String> = plan.env.clone();
+        env.entry("FORKBASE_GATEWAY_ACTIONS".into()).or_insert_with(|| "auto".into());
+        // Only a loopback development installation can opt into a local integration receiver.
+        let local_receiver = self.config.base_domain == "localhost"
+            && self.config.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback())
+            && env.get("FORKBASE_ALLOW_PRIVATE_URLS").is_some_and(|v| v == "true");
+        env.insert("FORKBASE_ALLOW_PRIVATE_URLS".into(), local_receiver.to_string());
+        env.insert("FORKBASE_SAAS_TENANT".into(), "true".into());
         for (k, v) in [
             ("FORKBASE_DB", "chronos".to_string()),
             ("FORKBASE_LISTEN", "0.0.0.0:8000".to_string()),

@@ -4,7 +4,7 @@ FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6c
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
     && rm -rf /var/lib/apt/lists/* && install -d -o 65532 -g 65532 /data
 COPY --from=engine /usr/local/bin/chronos /usr/local/bin/chronos
-ENV FORKBASE_DATA=/data FORKBASE_LISTEN=0.0.0.0:8000 FORKBASE_CHRONOS_BIN=/usr/local/bin/chronos \
+ENV FORKBASE_DATA=/data FORKBASE_POLICIES=/data/policies FORKBASE_LISTEN=0.0.0.0:8000 FORKBASE_CHRONOS_BIN=/usr/local/bin/chronos \
     FORKBASE_NODE_BIN=/usr/local/bin/node FORKBASE_PYTHON_BIN=/usr/bin/python3
 USER 65532:65532
 EXPOSE 8000
