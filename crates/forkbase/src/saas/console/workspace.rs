@@ -431,55 +431,28 @@ pub(super) fn route(
             return Ok(show(
                 "Help",
                 format!(
-                    r##"<div class="head">
-                      <div>
-                        <h1>Help &amp; Support</h1>
-                        <p>Guides, architecture references, live workspace diagnostics, and direct support for Forkbase Cloud.</p>
+                    r##"<div class="set-page">
+                      <div class="head">
+                        <div>
+                          <h1>Help</h1>
+                          <p>Connection reference, lifecycle rules, and direct support.</p>
+                        </div>
+                        <div class="head-act">
+                          <a class="btn btn-sm" href="/account{q}#mcp">MCP setup</a>
+                          <a class="btn btn-sm btn-primary" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">Documentation ↗</a>
+                        </div>
                       </div>
-                      <div class="head-act">
-                        <span class="pill awake" style="gap:6px"><i class="adm-live-dot" aria-hidden="true"></i>All systems operational</span>
-                        <a class="btn btn-sm" href="/account{q}#mcp">{plug}<span>MCP setup</span></a>
-                        <a class="btn btn-sm btn-primary" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">Documentation ↗</a>
-                      </div>
-                    </div>
-                    <div class="help-grid">
-                      <a class="help-tile" href="/settings{q}">
-                        <span class="help-ic">{db}</span>
-                        <strong>Connect Your App</strong>
-                        <p>Grab your project REST URL, anon key for client RLS, and service role key for server backends.</p>
-                        <span class="help-go">Project settings →</span>
-                      </a>
-                      <a class="help-tile" href="/account{q}#mcp">
-                        <span class="help-ic">{plug}</span>
-                        <strong>Connect AI Agents (MCP)</strong>
-                        <p>Link Claude Code, Cursor, Codex, or Antigravity via OAuth 2.1 + Streamable HTTP.</p>
-                        <span class="help-go">MCP connections →</span>
-                      </a>
-                      <a class="help-tile" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">
-                        <span class="help-ic">{branches}</span>
-                        <strong>Forks &amp; Merge Policies</strong>
-                        <p>Every agent run executes on an isolated Chronos fork. Inspect diffs before merging to main.</p>
-                        <span class="help-go">Read branching docs ↗</span>
-                      </a>
-                      <a class="help-tile" href="/organizations{q}">
-                        <span class="help-ic">{orgs}</span>
-                        <strong>Teams &amp; Access Control</strong>
-                        <p>Invite verified accounts as Viewers or Database Admins with instant session and key revocation.</p>
-                        <span class="help-go">Manage organization →</span>
-                      </a>
-                    </div>
-                    <div class="adm-split">
                       <section class="card ov-card">
                         <div class="ov-card-h">
-                          <h2>Knowledge Base</h2>
+                          <h2>Common questions</h2>
                           <span class="sp"></span>
-                          <input class="in" type="search" data-filter="#help-faq" placeholder="Filter topics (MCP, sleep, keys, RLS)…" aria-label="Filter help topics" style="width:240px;height:30px;font-size:var(--text-xs)">
+                          <input class="in" type="search" data-filter="#help-faq" placeholder="Filter topics…" aria-label="Filter help topics" style="width:220px;height:30px;font-size:var(--text-xs)">
                         </div>
                         <div class="help-faq" id="help-faq">
                           <details open data-filter-item="connect app rest api url anon key service key curl sdk">
-                            <summary>How do I connect my app to Forkbase?</summary>
+                            <summary>How do I connect my app?</summary>
                             <div class="faq-a">
-                              <p>Open <a href="/settings{q}">Project settings</a> and copy your project URL and API keys. Use the <strong>Anon key</strong> in browsers and mobile clients (enforces Row-Level Security), and keep the <strong>Service key</strong> strictly on your server.</p>
+                              <p>Copy your project URL and keys from <a href="/settings{q}">Project settings</a>. Use the <strong>Anon key</strong> in client apps (enforces RLS) and keep the <strong>Service key</strong> on your server.</p>
                               <pre>curl "{sample_url}/rest/v1/items?select=*" \
   -H "apikey: &lt;YOUR_ANON_KEY&gt;" \
   -H "Authorization: Bearer &lt;YOUR_ANON_KEY&gt;"</pre>
@@ -488,90 +461,65 @@ pub(super) fn route(
                           <details data-filter-item="mcp oauth claude code cursor codex antigravity agent ai">
                             <summary>How do I connect Claude Code, Cursor, or Codex via MCP?</summary>
                             <div class="faq-a">
-                              <p>Each project exposes an OAuth 2.1 Streamable HTTP MCP server at <code>{sample_url}/mcp</code>. Point your coding agent at that URL — your browser opens a one-click OAuth consent screen and connects securely without static secrets.</p>
-                              <p>For headless scripts or CI, you can also issue a scoped bearer token under <a href="/account{q}#mcp">Account → MCP connections</a>.</p>
+                              <p>Point your client at <code>{sample_url}/mcp</code>. OAuth 2.1 opens a browser approval screen with no static keys needed. For headless scripts, create a bearer token under <a href="/account{q}#mcp">Account → MCP connections</a>.</p>
                             </div>
                           </details>
                           <details data-filter-item="sleep offline paused wake archive s3 6 hours 14 days lifecycle retention">
-                            <summary>How do idle sleep, archiving, and retention work?</summary>
+                            <summary>How do idle sleep and retention work?</summary>
                             <div class="faq-a">
-                              <p>To keep hosted projects fast and affordable, free-tier databases automatically sleep after <strong>{sleep_s}</strong> of inactivity. The next HTTP, REST, MCP, or Dashboard request wakes them automatically in seconds.</p>
-                              <p>After <strong>{pause_s}</strong> without traffic, inactive projects are archived to S3 (Paused) and can be restored with one click from <a href="/projects{q}">Projects</a>. Archived projects untouched for <strong>{delete_s}</strong> are permanently cleaned up.</p>
+                              <p>Free-tier databases sleep after <strong>{sleep_s}</strong> of inactivity and wake automatically on the next request. Projects idle for <strong>{pause_s}</strong> archive to S3 and can be restored from <a href="/projects{q}">Projects</a>; paused projects untouched for <strong>{delete_s}</strong> are deleted.</p>
                             </div>
                           </details>
                           <details data-filter-item="anon key service role key security rls row level security">
-                            <summary>What is the difference between the Anon key and Service key?</summary>
+                            <summary>Anon key vs Service key</summary>
                             <div class="faq-a">
-                              <p><strong>Anon key:</strong> Safe for client apps (web, iOS, Android). All queries obey your table Row-Level Security (RLS) policies and authenticated user JWTs.</p>
-                              <p><strong>Service key:</strong> Full administrative privilege that bypasses RLS. Never expose it in frontend bundles or public repositories.</p>
+                              <p>The <strong>Anon key</strong> is safe in browsers and mobile apps and respects Row-Level Security. The <strong>Service key</strong> bypasses RLS and belongs only on trusted servers.</p>
                             </div>
                           </details>
                           <details data-filter-item="share project team organization invite member viewer admin owner">
-                            <summary>How do I share projects with my team?</summary>
+                            <summary>How do I share projects with teammates?</summary>
                             <div class="faq-a">
-                              <p>Organization owners can add verified Forkbase accounts under <a href="/organizations{q}">Organization settings</a>. Choose <strong>Viewer</strong> (read-only status &amp; endpoints) or <strong>Database admin</strong> (full dashboard, credentials, restores, and org MCP access). Removing an admin immediately revokes their Cloud sessions and MCP grants.</p>
-                            </div>
-                          </details>
-                          <details data-filter-item="fork branch agent merge diff rollback chronos">
-                            <summary>How do Chronos database forks work for AI agents?</summary>
-                            <div class="faq-a">
-                              <p>Forkbase runs on the Chronos copy-on-write engine. When an AI agent connects via MCP, it creates an instant zero-copy fork of your database, applies schema or data changes there, and lets you inspect the exact diff in the Dashboard before merging to <code>main</code> or discarding.</p>
+                              <p>Add verified accounts under <a href="/organizations{q}">Organization settings</a> as <strong>Viewer</strong> or <strong>Database admin</strong>. Removing an admin revokes their sessions and MCP grants immediately.</p>
                             </div>
                           </details>
                           <details data-filter-item="session expired 401 403 sign in cookie dashboard">
-                            <summary>Troubleshooting 401 / 403 or dashboard session errors</summary>
+                            <summary>Troubleshooting 401 / 403 errors</summary>
                             <div class="faq-a">
-                              <p>Your Console and Project Dashboards share a single rolling 30-day session on <code>{console_url}</code>. If you see a <code>403</code>, sign out and back in, or check <a href="/account{q}">Account settings</a> to verify your active sessions. For API calls to <code>*.{base_domain}</code>, confirm both <code>apikey</code> and <code>Authorization</code> headers are sent.</p>
+                              <p>Console and project dashboards share one rolling 30-day session on <code>{console_url}</code>. For API calls to <code>*.{base_domain}</code>, verify both <code>apikey</code> and <code>Authorization</code> headers.</p>
                             </div>
                           </details>
                         </div>
                       </section>
-                      <div style="display:flex;flex-direction:column;gap:var(--gap)">
+                      <div class="cols2">
                         <section class="card ov-card">
-                          <div class="ov-card-h">
-                            <h2>Workspace Diagnostics</h2>
-                            <span class="sp"></span>
-                            <button type="button" class="btn btn-sm" hidden data-copy-value="{diag}">Copy info</button>
-                          </div>
+                          <div class="ov-card-h"><h2>Support</h2></div>
                           <div class="ov-card-b">
-                            <dl class="kv">
-                              <dt>Organization</dt><dd><strong>{org_name}</strong> <span class="pill">{org_role}</span></dd>
-                              <dt>Projects</dt><dd class="mono">{proj_n} total · {awake_n} awake</dd>
-                              <dt>Control Plane</dt><dd class="mono">{console_url}</dd>
-                              <dt>Idle Sleep</dt><dd class="mono">{sleep_s}</dd>
-                              <dt>Retention</dt><dd class="mono">{delete_s} after pause</dd>
-                            </dl>
-                          </div>
-                        </section>
-                        <section class="card ov-card">
-                          <div class="ov-card-h"><h2>Direct Support</h2></div>
-                          <div class="ov-card-b" style="display:flex;flex-direction:column;gap:12px">
-                            <p class="muted" style="margin:0;font-size:var(--text-sm)">Need help with a migration, custom quota, or production incident? Reach the engineering team directly.</p>
                             <div class="adm-code-row">
                               <code class="key">support@forkbase.tech</code>
                               <button type="button" class="btn btn-sm" hidden data-copy-value="support@forkbase.tech">Copy</button>
                             </div>
                             <div style="display:flex;gap:8px;flex-wrap:wrap">
-                              <a class="btn btn-sm btn-primary" href="mailto:support@forkbase.tech?subject=Forkbase%20Cloud%20Support">Email Support</a>
+                              <a class="btn btn-sm btn-primary" href="mailto:support@forkbase.tech?subject=Forkbase%20Cloud%20Support">Email support</a>
                               <a class="btn btn-sm" href="https://github.com/Abhishekxdg/forkbase/issues" rel="noreferrer" target="_blank">GitHub Issues ↗</a>
                             </div>
                           </div>
                         </section>
                         <section class="card ov-card">
-                          <div class="ov-card-h"><h2>Keyboard Shortcuts</h2></div>
+                          <div class="ov-card-h">
+                            <h2>Workspace details</h2>
+                            <span class="sp"></span>
+                            <button type="button" class="btn btn-sm" hidden data-copy-value="{diag}">Copy</button>
+                          </div>
                           <div class="ov-card-b">
-                            <div class="help-kbd-list">
-                              <div class="help-kbd-row"><span>Global command search</span><kbd>⌘K</kbd></div>
-                              <div class="help-kbd-row"><span>Close modal or popover</span><kbd>ESC</kbd></div>
-                            </div>
+                            <dl class="kv">
+                              <dt>Organization</dt><dd>{org_name} <span class="muted">({org_role})</span></dd>
+                              <dt>Projects</dt><dd class="mono">{proj_n} total · {awake_n} awake</dd>
+                              <dt>Lifecycle</dt><dd class="mono">{sleep_s} sleep · {delete_s} retention</dd>
+                            </dl>
                           </div>
                         </section>
                       </div>
                     </div>"##,
-                    plug = glyph("plug"),
-                    db = glyph("db"),
-                    branches = glyph("branches"),
-                    orgs = glyph("organizations"),
                     sample_url = html(&sample_url),
                     org_name = html(org_name),
                     org_role = html(org_role),
@@ -659,10 +607,7 @@ pub(super) fn route(
                     ));
                 }
                 let oauth_table = if oauth_rows.is_empty() {
-                    format!(
-                        r#"<div class="empty">{}<b>No OAuth clients connected yet</b><p>Point Claude Code, Cursor, or any OAuth 2.1 MCP client at the server URL above. Your browser will open to approve access.</p></div>"#,
-                        glyph("plug")
-                    )
+                    r#"<p class="set-empty">No OAuth clients connected yet. Point Claude Code or Cursor at the server URL above to authorize.</p>"#.to_owned()
                 } else {
                     format!(
                         r#"<div class="scroll"><table class="ov-table"><thead><tr><th>Client</th><th>Scope</th><th class="right">Connected</th><th class="right">Last used</th><th class="right">Expires</th><th></th></tr></thead><tbody>{oauth_rows}</tbody></table></div>"#
@@ -786,71 +731,56 @@ pub(super) fn route(
             } else {
                 r#"<span class="pill warn-p dot-p">Unverified</span>"#
             };
-            let auth_badge = if cloud.clerk.is_some() {
-                r#"<span class="pill info-p">Clerk SSO</span>"#
-            } else {
-                r#"<span class="pill">Email &amp; Password</span>"#
-            };
+            let auth_label = if cloud.clerk.is_some() { "Clerk" } else { "Password" };
             let display_name = if w.profile.is_empty() { &w.account.email } else { &w.profile };
-            let pwd_action = if cloud.clerk.is_some() {
-                r#"<span class="muted" style="font-size:var(--text-xs)">Password and MFA are managed by Clerk.</span>"#
+            let pwd_btn = if cloud.clerk.is_some() {
+                String::new()
             } else {
-                r#"<a class="btn btn-sm" href="/forgot">Reset password</a>"#
+                r#"<a class="btn btn-sm" href="/forgot">Reset password</a>"#.to_owned()
             };
             return Ok(show(
                 "Account settings",
                 format!(
-                    r##"<div class="head">
-                      <div><h1>Account settings</h1><p>Manage your identity, MCP OAuth authorizations, personal tokens, and active browser sessions.</p></div>
-                      <span class="sp"></span>
-                      <div class="head-act">{auth_badge} {verified_pill}</div>
-                    </div>
-                    <nav class="set-nav" aria-label="Account sections">
-                      <a href="#profile">{acct_ic}<span>Profile</span></a>
-                      <a href="#mcp">{plug_ic}<span>MCP Connections</span></a>
-                      <a href="#security">{shield_ic}<span>Security &amp; Sessions</span></a>
-                    </nav>
-                    <section class="card ov-card" id=profile>
-                      <div class="set-profile-banner">
-                        <div class="profile-row">
-                          <span class="av-lg">{}</span>
-                          <div class="profile-meta"><strong>{}</strong><span class="mono">{}</span></div>
-                        </div>
-                        <div class="head-act">{auth_badge} {verified_pill}</div>
+                    r#"<div class="set-page">
+                      <div class="head">
+                        <div><h1>Account settings</h1><p>Profile, MCP connections, and active browser sessions.</p></div>
+                        <span class="sp"></span>
+                        <div class="head-act">{verified_pill}</div>
                       </div>
-                      <div class="set-row">
-                        <div><b>Display name</b><p>Shown to teammates in organization menus, member lists, and audit logs.</p></div>
-                        <form method=post action="/account" class="set-inline-form">{hidden}
-                          <input class="in" id=display name=name aria-label="Display name" value="{}" required maxlength=64 autocomplete=name placeholder="Your display name">
-                          <button class="btn btn-primary">Save changes</button>
-                        </form>
-                      </div>
-                    </section>
-                    {mcp}
-                    <div class="set-grid-rev" id=security>
                       <section class="card ov-card">
-                        <div class="ov-card-h"><h2>Security</h2><span class="sp"></span>{shield_ic}</div>
-                        <div class="ov-card-b">
-                          <p class="muted" style="margin:0">Signing out other sessions revokes every other browser session immediately. Changing your password also revokes all MCP tokens and OAuth grants.</p>
-                          <div class="buttonrow" style="margin-top:0">
-                            {pwd_action}
+                        <div class="ov-card-h"><h2>Profile</h2></div>
+                        <div class="set-row">
+                          <div><b>Identity</b><p>Signed in via {auth_label}.</p></div>
+                          <div class="profile-row">
+                            <span class="av-lg">{}</span>
+                            <div class="profile-meta"><strong>{}</strong><span class="mono">{}</span></div>
+                          </div>
+                        </div>
+                        <div class="set-row">
+                          <div><b>Display name</b><p>Shown in organization menus and audit logs.</p></div>
+                          <form method=post action="/account" class="set-inline-form">{hidden}
+                            <input class="in" id=display name=name aria-label="Display name" value="{}" required maxlength=64 autocomplete=name placeholder="Your name">
+                            <button class="btn btn-primary">Save</button>
+                          </form>
+                        </div>
+                      </section>
+                      {mcp}
+                      <section class="card ov-card">
+                        <div class="ov-card-h">
+                          <h2>Sessions</h2>
+                          <span class="sp"></span>
+                          <div class="head-act">
+                            {pwd_btn}
                             <form method=post action="/account/sessions" class="inline">{hidden}<button class="btn btn-sm">Sign out other sessions</button></form>
                           </div>
                         </div>
+                        <div class="scroll"><table class="ov-table"><thead><tr><th>Started</th><th>Status</th><th class="right"></th></tr></thead><tbody>{session_rows}</tbody></table></div>
                       </section>
-                      <section class="card ov-card">
-                        <div class="ov-card-h"><h2>Active browser sessions</h2><span class="sp"></span><span class="pill">{}</span></div>
-                        <div class="scroll"><table class="ov-table"><thead><tr><th>Session</th><th>Status</th><th class="right">Action</th></tr></thead><tbody>{session_rows}</tbody></table></div>
-                      </section>
-                    </div>"##,
+                    </div>"#,
                     initials(display_name),
                     html(display_name),
                     html(&w.account.email),
                     html(&w.profile),
-                    session_list.len(),
-                    acct_ic = glyph("account"),
-                    plug_ic = glyph("plug"),
-                    shield_ic = glyph("shield"),
                 ),
             ));
         }
@@ -1271,15 +1201,15 @@ pub(super) fn route(
                     html(&o.role),
                 ));
             }
-            let identity_card = if owner {
+            let general_card = if owner {
                 format!(
                     r#"<section class="card ov-card">
-                      <div class="ov-card-h"><h2>Organization identity</h2><span class="sp"></span>{}</div>
-                      <div class="ov-card-b">
-                        <p class="muted" style="margin:0">Renaming updates the workspace header, org switcher, and project cards immediately.</p>
-                        <form method=post action="/organizations/rename" class="set-inline-form" style="max-width:none">{hidden}
+                      <div class="ov-card-h"><h2>General</h2><span class="sp"></span>{}</div>
+                      <div class="set-row">
+                        <div><b>Organization name</b><p>Shown in the workspace switcher and project headers.</p></div>
+                        <form method=post action="/organizations/rename" class="set-inline-form">{hidden}
                           <input class="in" id=orgname name=name aria-label="Organization name" value="{org_name}" required maxlength=64 placeholder="Organization name">
-                          <button class="btn btn-primary">Save changes</button>
+                          <button class="btn btn-primary">Save</button>
                         </form>
                       </div>
                     </section>"#,
@@ -1288,8 +1218,8 @@ pub(super) fn route(
             } else {
                 format!(
                     r#"<section class="card ov-card">
-                      <div class="ov-card-h"><h2>Workspace role</h2><span class="sp"></span>{}</div>
-                      <div class="ov-card-b"><p class="muted" style="margin:0">You are a <strong>{}</strong> in {org_name}. Only the organization owner can rename this workspace or manage members.</p></div>
+                      <div class="ov-card-h"><h2>{org_name}</h2><span class="sp"></span>{}</div>
+                      <div class="ov-card-b"><p class="muted" style="margin:0">Your role is <strong>{}</strong>. Only the organization owner can rename this workspace or manage members.</p></div>
                     </section>"#,
                     role_pill(&org.role),
                     html(&org.role),
@@ -1309,7 +1239,7 @@ pub(super) fn route(
                             <form method=post action="/organizations/remove" class=inline>{hidden}<input type=hidden name=member value="{member}"><button class="btn btn-danger btn-sm">Remove</button></form>"#
                         )
                     } else {
-                        r#"<span class="pill">You</span>"#.to_owned()
+                        r#"<span class="muted">You</span>"#.to_owned()
                     };
                     m_rows.push_str(&format!(
                         r#"<tr>
@@ -1325,20 +1255,16 @@ pub(super) fn route(
                 }
                 format!(
                     r#"<section class="card ov-card">
-                      <div class="ov-card-h"><h2>Team members</h2><span class="sp"></span><span class="pill">{}</span></div>
-                      <div class="scroll"><table class="ov-table"><thead><tr><th>Account</th><th>Role</th><th class="right">Access</th></tr></thead><tbody>{m_rows}</tbody></table></div>
-                      <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Add a verified account</h2></div>
+                      <div class="ov-card-h"><h2>Members</h2><span class="sp"></span><span class="pill">{}</span></div>
+                      <div class="scroll"><table class="ov-table"><thead><tr><th>Account</th><th>Role</th><th class="right"></th></tr></thead><tbody>{m_rows}</tbody></table></div>
+                      <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Add member</h2></div>
                       <div class="ov-card-b">
                         <form method=post action="/organizations/members" class="mcp-token-form">{hidden}
                           <div class="fl"><label for=member>Verified email</label><input class="in" id=member name=email type=email required placeholder="teammate@example.com"></div>
-                          <div class="fl"><label for=role>Workspace role</label><select class="in" name=role id=role><option value=viewer>Viewer · read-only status &amp; endpoints</option><option value=admin>Database admin · dashboards, keys &amp; MCP</option></select></div>
+                          <div class="fl"><label for=role>Role</label><select class="in" name=role id=role><option value=viewer>Viewer · read-only endpoints &amp; status</option><option value=admin>Database admin · dashboards, keys &amp; MCP</option></select></div>
                           <button class="btn btn-primary">Add member</button>
                         </form>
-                        <div class="role-cards">
-                          <div class="role-card"><span class="pill" style="width:fit-content">Viewer</span><p>Sees project names, endpoints, and status. Cannot open dashboards or reveal keys.</p></div>
-                          <div class="role-card"><span class="pill info-p" style="width:fit-content">Database admin</span><p>Full access to dashboards, credentials, restores, and org MCP connections.</p></div>
-                          <div class="role-card"><span class="pill brand" style="width:fit-content">Owner</span><p>All admin access plus project creation, deletion, renaming, and team membership.</p></div>
-                        </div>
+                        <p class="muted" style="margin:0;font-size:var(--text-xs)">Removing a member revokes their sessions, dashboard grants, and MCP tokens immediately.</p>
                       </div>
                     </section>"#,
                     member_list.len(),
@@ -1346,56 +1272,21 @@ pub(super) fn route(
             } else {
                 String::new()
             };
-            let chk = glyph("check");
             let body = format!(
-                r#"<div class="head">
-                  <div><h1>Organization settings</h1><p>Manage team membership, database admin roles, and workspaces for <strong>{org_name}</strong>.</p></div>
-                  <span class="sp"></span>
-                  <div class="head-act"><a class="btn btn-primary btn-sm" href="/organizations/new{q}">{}New organization</a></div>
-                </div>
-                <div class="set-stats">
-                  <div class="set-stat">
-                    <div class="set-stat-k"><span>Workspace</span>{}</div>
-                    <div class="set-stat-v"><span class="org-ic">{}</span><span>{org_name}</span></div>
-                    <div class="set-stat-s"><span>Active organization</span><a href="/settings{q}">Project settings →</a></div>
+                r#"<div class="set-page">
+                  <div class="head">
+                    <div><h1>Organization settings</h1><p>{org_name} · {n} projects ({awake} awake)</p></div>
+                    <span class="sp"></span>
+                    <div class="head-act"><a class="btn btn-primary btn-sm" href="/organizations/new{q}">{}New organization</a></div>
                   </div>
-                  <div class="set-stat">
-                    <div class="set-stat-k"><span>Team members</span><span class="pill">Verified</span></div>
-                    <div class="set-stat-v">{}</div>
-                    <div class="set-stat-s"><span>Shared across all org projects</span></div>
-                  </div>
-                  <div class="set-stat">
-                    <div class="set-stat-k"><span>Projects</span><span class="pill awake">{awake} awake</span></div>
-                    <div class="set-stat-v">{n}</div>
-                    <div class="set-stat-s"><span>Hosted Chronos databases</span><a href="/projects{q}">Open fleet →</a></div>
-                  </div>
-                </div>
-                <div class="set-grid">
-                  <div class="set-col">
-                    {members_card}
-                    {identity_card}
-                  </div>
-                  <div class="set-col">
-                    <section class="card ov-card">
-                      <div class="ov-card-h"><h2>Your organizations</h2><span class="sp"></span><span class="pill">{}</span></div>
-                      <div class="org-list">{org_switch_items}</div>
-                    </section>
-                    <section class="card ov-card">
-                      <div class="ov-card-h"><h2>Revocation &amp; access policy</h2></div>
-                      <div class="ov-card-b">
-                        <ul class="policy-list">
-                          <li>{chk}<span>Removing a member immediately revokes their Cloud sessions, dashboard grants, and org MCP OAuth tokens.</span></li>
-                          <li>{chk}<span>Downgrading a Database admin to Viewer removes dashboard and credential access on the next request.</span></li>
-                          <li>{chk}<span>Rotate any static project API keys a departing admin may have copied to external services.</span></li>
-                        </ul>
-                      </div>
-                    </section>
-                  </div>
+                  {general_card}
+                  {members_card}
+                  <section class="card ov-card">
+                    <div class="ov-card-h"><h2>Organizations</h2><span class="sp"></span><span class="pill">{}</span></div>
+                    <div class="org-list">{org_switch_items}</div>
+                  </section>
                 </div>"#,
                 glyph("plus"),
-                role_pill(&org.role),
-                initials(&org.name),
-                member_list.len(),
                 w.orgs.len(),
             );
             show("Organization settings", body)
