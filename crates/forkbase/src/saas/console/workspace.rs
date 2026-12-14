@@ -786,56 +786,71 @@ pub(super) fn route(
             } else {
                 r#"<span class="pill warn-p dot-p">Unverified</span>"#
             };
+            let auth_badge = if cloud.clerk.is_some() {
+                r#"<span class="pill info-p">Clerk SSO</span>"#
+            } else {
+                r#"<span class="pill">Email &amp; Password</span>"#
+            };
             let display_name = if w.profile.is_empty() { &w.account.email } else { &w.profile };
+            let pwd_action = if cloud.clerk.is_some() {
+                r#"<span class="muted" style="font-size:var(--text-xs)">Password and MFA are managed by Clerk.</span>"#
+            } else {
+                r#"<a class="btn btn-sm" href="/forgot">Reset password</a>"#
+            };
             return Ok(show(
                 "Account settings",
                 format!(
-                    r#"<div class="head">
+                    r##"<div class="head">
                       <div><h1>Account settings</h1><p>Manage your identity, MCP OAuth authorizations, personal tokens, and active browser sessions.</p></div>
                       <span class="sp"></span>
-                      <div class="head-act">{verified_pill}</div>
+                      <div class="head-act">{auth_badge} {verified_pill}</div>
                     </div>
-                    <section class="card ov-card">
-                      <div class="ov-card-h"><h2>Profile</h2><span class="sp"></span>{verified_pill}</div>
-                      <div class="set-row">
-                        <div><b>Account identity</b><p>Signed in as <code>{}</code>. Your avatar and display name appear in organization menus.</p></div>
+                    <nav class="set-nav" aria-label="Account sections">
+                      <a href="#profile">{acct_ic}<span>Profile</span></a>
+                      <a href="#mcp">{plug_ic}<span>MCP Connections</span></a>
+                      <a href="#security">{shield_ic}<span>Security &amp; Sessions</span></a>
+                    </nav>
+                    <section class="card ov-card" id=profile>
+                      <div class="set-profile-banner">
                         <div class="profile-row">
                           <span class="av-lg">{}</span>
-                          <div class="profile-meta"><strong>{}</strong><span>{}</span></div>
+                          <div class="profile-meta"><strong>{}</strong><span class="mono">{}</span></div>
                         </div>
+                        <div class="head-act">{auth_badge} {verified_pill}</div>
                       </div>
                       <div class="set-row">
-                        <div><b>Display name</b><p>Shown to teammates in organization settings and audit logs.</p></div>
-                        <form method=post action="/account" class="set-inline">{hidden}
-                          <input class="in" id=display name=name aria-label="Display name" value="{}" required maxlength=64 autocomplete=name placeholder="Your name">
+                        <div><b>Display name</b><p>Shown to teammates in organization menus, member lists, and audit logs.</p></div>
+                        <form method=post action="/account" class="set-inline-form">{hidden}
+                          <input class="in" id=display name=name aria-label="Display name" value="{}" required maxlength=64 autocomplete=name placeholder="Your display name">
                           <button class="btn btn-primary">Save changes</button>
                         </form>
                       </div>
                     </section>
                     {mcp}
-                    <div class="cols2">
+                    <div class="set-grid-rev" id=security>
                       <section class="card ov-card">
-                        <div class="ov-card-h"><h2>Security</h2><span class="sp"></span>{}</div>
+                        <div class="ov-card-h"><h2>Security</h2><span class="sp"></span>{shield_ic}</div>
                         <div class="ov-card-b">
-                          <p class="muted" style="margin:0">Changing your password signs you out on all devices and revokes all MCP tokens and OAuth grants.</p>
+                          <p class="muted" style="margin:0">Signing out other sessions revokes every other browser session immediately. Changing your password also revokes all MCP tokens and OAuth grants.</p>
                           <div class="buttonrow" style="margin-top:0">
-                            <a class="btn btn-sm" href="/forgot">Reset password</a>
-                            <form method=post action="/account/sessions">{hidden}<button class="btn btn-sm">Sign out other sessions</button></form>
+                            {pwd_action}
+                            <form method=post action="/account/sessions" class="inline">{hidden}<button class="btn btn-sm">Sign out other sessions</button></form>
                           </div>
                         </div>
                       </section>
                       <section class="card ov-card">
-                        <div class="ov-card-h"><h2>Active sessions</h2><span class="sp"></span><span class="pill">{}</span></div>
-                        <div class="scroll"><table class="ov-table"><tbody>{session_rows}</tbody></table></div>
+                        <div class="ov-card-h"><h2>Active browser sessions</h2><span class="sp"></span><span class="pill">{}</span></div>
+                        <div class="scroll"><table class="ov-table"><thead><tr><th>Session</th><th>Status</th><th class="right">Action</th></tr></thead><tbody>{session_rows}</tbody></table></div>
                       </section>
-                    </div>"#,
-                    html(&w.account.email),
+                    </div>"##,
                     initials(display_name),
                     html(display_name),
                     html(&w.account.email),
                     html(&w.profile),
-                    glyph("shield"),
                     session_list.len(),
+                    acct_ic = glyph("account"),
+                    plug_ic = glyph("plug"),
+                    shield_ic = glyph("shield"),
                 ),
             ));
         }
@@ -1235,34 +1250,35 @@ pub(super) fn route(
         }
         ["organizations"] => {
             let member_list = cloud.store().members(org.id)?;
-            let mut org_switch_rows = String::new();
+            let mut org_switch_items = String::new();
             for o in &w.orgs {
                 let is_cur = o.id == org.id;
                 let action = if is_cur {
-                    r#"<span class="pill ok-p dot-p">Current</span>"#.to_owned()
+                    r#"<span class="pill ok-p dot-p">Active</span>"#.to_owned()
                 } else {
                     format!(r#"<a class="btn btn-sm" href="/organizations?org={}">Switch</a>"#, o.id)
                 };
-                org_switch_rows.push_str(&format!(
-                    r#"<tr>
-                      <td><div class="av-cell"><span class="av-sm {}">{}</span><div class="t">{}</div></div></td>
-                      <td>{}</td>
-                      <td><div class="row-actions">{action}</div></td>
-                    </tr>"#,
-                    if is_cur { "brand-av" } else { "" },
+                org_switch_items.push_str(&format!(
+                    r#"<div class="org-item">
+                      <div class="org-item-meta">
+                        <span class="org-ic">{}</span>
+                        <div style="min-width:0"><strong>{}</strong><span>{}</span></div>
+                      </div>
+                      {action}
+                    </div>"#,
                     initials(&o.name),
                     html(&o.name),
-                    role_pill(&o.role),
+                    html(&o.role),
                 ));
             }
             let identity_card = if owner {
                 format!(
                     r#"<section class="card ov-card">
                       <div class="ov-card-h"><h2>Organization identity</h2><span class="sp"></span>{}</div>
-                      <div class="set-row">
-                        <div><b>Organization name</b><p>Updates the workspace header and org switcher immediately.</p></div>
-                        <form method=post action="/organizations/rename" class="set-inline">{hidden}
-                          <input class="in" id=orgname name=name aria-label="Organization name" value="{org_name}" required maxlength=64>
+                      <div class="ov-card-b">
+                        <p class="muted" style="margin:0">Renaming updates the workspace header, org switcher, and project cards immediately.</p>
+                        <form method=post action="/organizations/rename" class="set-inline-form" style="max-width:none">{hidden}
+                          <input class="in" id=orgname name=name aria-label="Organization name" value="{org_name}" required maxlength=64 placeholder="Organization name">
                           <button class="btn btn-primary">Save changes</button>
                         </form>
                       </div>
@@ -1272,51 +1288,28 @@ pub(super) fn route(
             } else {
                 format!(
                     r#"<section class="card ov-card">
-                      <div class="ov-card-h"><h2>{org_name}</h2><span class="sp"></span>{}</div>
-                      <div class="ov-card-b"><p class="muted" style="margin:0">Your role is <strong>{}</strong>. Only the organization owner can rename or manage members.</p></div>
+                      <div class="ov-card-h"><h2>Workspace role</h2><span class="sp"></span>{}</div>
+                      <div class="ov-card-b"><p class="muted" style="margin:0">You are a <strong>{}</strong> in {org_name}. Only the organization owner can rename this workspace or manage members.</p></div>
                     </section>"#,
                     role_pill(&org.role),
                     html(&org.role),
                 )
             };
-            let mut body = format!(
-                r#"<div class="head">
-                  <div><h1>Organization settings</h1><p>Manage team roles, database admin privileges, and workspace membership for <strong>{org_name}</strong>.</p></div>
-                  <span class="sp"></span>
-                  <div class="head-act"><a class="btn btn-primary btn-sm" href="/organizations/new{q}">{}New organization</a></div>
-                </div>
-                <div class="card kpis">
-                  <div class="kpi"><span class="kpi-l">Organization</span><span class="kpi-v" style="font-size:22px">{org_name}</span><span class="kpi-s">Your role: {}</span></div>
-                  <div class="kpi"><span class="kpi-l">Members</span><span class="kpi-v">{}</span><span class="kpi-s">Verified accounts</span></div>
-                  <div class="kpi"><span class="kpi-l">Projects</span><span class="kpi-v">{n}</span><span class="kpi-s">{awake} awake</span></div>
-                </div>
-                <div class="cols2">
-                  {identity_card}
-                  <section class="card ov-card">
-                    <div class="ov-card-h"><h2>Your organizations</h2><span class="sp"></span><span class="pill">{}</span></div>
-                    <div class="scroll"><table class="ov-table"><tbody>{org_switch_rows}</tbody></table></div>
-                  </section>
-                </div>"#,
-                glyph("plus"),
-                html(&org.role),
-                member_list.len(),
-                w.orgs.len(),
-            );
-            if owner {
+            let members_card = if owner {
                 let mut m_rows = String::new();
                 for (member, email, role) in &member_list {
                     let acts = if *member != id {
                         let (next, label) = if role == "admin" {
                             ("viewer", "Make viewer")
                         } else {
-                            ("admin", "Make database admin")
+                            ("admin", "Make admin")
                         };
                         format!(
                             r#"<form method=post action="/organizations/role" class=inline>{hidden}<input type=hidden name=member value="{member}"><input type=hidden name=role value="{next}"><button class="btn btn-sm">{label}</button></form>
                             <form method=post action="/organizations/remove" class=inline>{hidden}<input type=hidden name=member value="{member}"><button class="btn btn-danger btn-sm">Remove</button></form>"#
                         )
                     } else {
-                        r#"<span class="muted">You</span>"#.to_owned()
+                        r#"<span class="pill">You</span>"#.to_owned()
                     };
                     m_rows.push_str(&format!(
                         r#"<tr>
@@ -1330,28 +1323,81 @@ pub(super) fn route(
                         role_pill(role),
                     ));
                 }
-                body.push_str(&format!(
+                format!(
                     r#"<section class="card ov-card">
-                      <div class="ov-card-h"><h2>Members</h2><span class="sp"></span><span class="pill">{}</span></div>
-                      <div class="scroll"><table class="ov-table"><thead><tr><th>Account</th><th>Role</th><th></th></tr></thead><tbody>{m_rows}</tbody></table></div>
+                      <div class="ov-card-h"><h2>Team members</h2><span class="sp"></span><span class="pill">{}</span></div>
+                      <div class="scroll"><table class="ov-table"><thead><tr><th>Account</th><th>Role</th><th class="right">Access</th></tr></thead><tbody>{m_rows}</tbody></table></div>
                       <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Add a verified account</h2></div>
                       <div class="ov-card-b">
-                        <div class="role-grid">
-                          <div class="card"><div class="card-body"><span class="pill">Viewer</span><p class="muted" style="margin:8px 0 0;font-size:var(--text-xs)">Sees project names, endpoints, and status. Cannot open dashboards or reveal keys.</p></div></div>
-                          <div class="card"><div class="card-body"><span class="pill info-p">Database admin</span><p class="muted" style="margin:8px 0 0;font-size:var(--text-xs)">Full access to dashboards, credentials, restores, and org MCP connections.</p></div></div>
-                          <div class="card"><div class="card-body"><span class="pill brand">Owner</span><p class="muted" style="margin:8px 0 0;font-size:var(--text-xs)">All admin access plus project creation, deletion, and team membership.</p></div></div>
-                        </div>
-                        <p class="muted" style="margin:0;font-size:var(--text-xs)">Removing an admin revokes Cloud sessions, dashboard grants, and MCP tokens immediately. Rotate any keys they may have copied.</p>
-                        <form method=post action="/organizations/members" class="form-inline">{hidden}
-                          <div class="fl"><label for=member>Email</label><input class="in" id=member name=email type=email required placeholder="teammate@example.com"></div>
-                          <div class="fl"><label for=role>Access</label><select class="in" name=role id=role><option value=viewer>Viewer</option><option value=admin>Database admin</option></select></div>
+                        <form method=post action="/organizations/members" class="mcp-token-form">{hidden}
+                          <div class="fl"><label for=member>Verified email</label><input class="in" id=member name=email type=email required placeholder="teammate@example.com"></div>
+                          <div class="fl"><label for=role>Workspace role</label><select class="in" name=role id=role><option value=viewer>Viewer · read-only status &amp; endpoints</option><option value=admin>Database admin · dashboards, keys &amp; MCP</option></select></div>
                           <button class="btn btn-primary">Add member</button>
                         </form>
+                        <div class="role-cards">
+                          <div class="role-card"><span class="pill" style="width:fit-content">Viewer</span><p>Sees project names, endpoints, and status. Cannot open dashboards or reveal keys.</p></div>
+                          <div class="role-card"><span class="pill info-p" style="width:fit-content">Database admin</span><p>Full access to dashboards, credentials, restores, and org MCP connections.</p></div>
+                          <div class="role-card"><span class="pill brand" style="width:fit-content">Owner</span><p>All admin access plus project creation, deletion, renaming, and team membership.</p></div>
+                        </div>
                       </div>
                     </section>"#,
                     member_list.len(),
-                ));
-            }
+                )
+            } else {
+                String::new()
+            };
+            let chk = glyph("check");
+            let body = format!(
+                r#"<div class="head">
+                  <div><h1>Organization settings</h1><p>Manage team membership, database admin roles, and workspaces for <strong>{org_name}</strong>.</p></div>
+                  <span class="sp"></span>
+                  <div class="head-act"><a class="btn btn-primary btn-sm" href="/organizations/new{q}">{}New organization</a></div>
+                </div>
+                <div class="set-stats">
+                  <div class="set-stat">
+                    <div class="set-stat-k"><span>Workspace</span>{}</div>
+                    <div class="set-stat-v"><span class="org-ic">{}</span><span>{org_name}</span></div>
+                    <div class="set-stat-s"><span>Active organization</span><a href="/settings{q}">Project settings →</a></div>
+                  </div>
+                  <div class="set-stat">
+                    <div class="set-stat-k"><span>Team members</span><span class="pill">Verified</span></div>
+                    <div class="set-stat-v">{}</div>
+                    <div class="set-stat-s"><span>Shared across all org projects</span></div>
+                  </div>
+                  <div class="set-stat">
+                    <div class="set-stat-k"><span>Projects</span><span class="pill awake">{awake} awake</span></div>
+                    <div class="set-stat-v">{n}</div>
+                    <div class="set-stat-s"><span>Hosted Chronos databases</span><a href="/projects{q}">Open fleet →</a></div>
+                  </div>
+                </div>
+                <div class="set-grid">
+                  <div class="set-col">
+                    {members_card}
+                    {identity_card}
+                  </div>
+                  <div class="set-col">
+                    <section class="card ov-card">
+                      <div class="ov-card-h"><h2>Your organizations</h2><span class="sp"></span><span class="pill">{}</span></div>
+                      <div class="org-list">{org_switch_items}</div>
+                    </section>
+                    <section class="card ov-card">
+                      <div class="ov-card-h"><h2>Revocation &amp; access policy</h2></div>
+                      <div class="ov-card-b">
+                        <ul class="policy-list">
+                          <li>{chk}<span>Removing a member immediately revokes their Cloud sessions, dashboard grants, and org MCP OAuth tokens.</span></li>
+                          <li>{chk}<span>Downgrading a Database admin to Viewer removes dashboard and credential access on the next request.</span></li>
+                          <li>{chk}<span>Rotate any static project API keys a departing admin may have copied to external services.</span></li>
+                        </ul>
+                      </div>
+                    </section>
+                  </div>
+                </div>"#,
+                glyph("plus"),
+                role_pill(&org.role),
+                initials(&org.name),
+                member_list.len(),
+                w.orgs.len(),
+            );
             show("Organization settings", body)
         }
         _ => not_found(cloud),
