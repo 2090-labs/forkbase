@@ -1,6 +1,72 @@
-// The dashboard mounts after session validation and remounts on sign-in.
+// Unified Forkbase Cloud bridge: mounts the project dashboard directly under app.forkbase.tech/dashboard/
+// using the single Cloud session cookie while preserving the project's public <ref>.forkbase.tech API/MCP URLs.
 (() => {
-  const projects = "/_cloud/projects";
+  const scriptEl = document.currentScript || document.querySelector('script[src="/_cloud/switch.js"]');
+  const ref = scriptEl?.dataset?.ref || "";
+  const cloudName = scriptEl?.dataset?.name || "";
+  const pub = (scriptEl?.dataset?.pub || location.origin).replace(/\/+$/, "");
+  const projects = ref ? `/projects?from=${encodeURIComponent(ref)}` : "/projects";
+
+  if (ref) {
+    try {
+      localStorage.removeItem("fb.project");
+      localStorage.setItem("fb.api", pub);
+      if (cloudName) sessionStorage.setItem("fb.cloudName", cloudName);
+      sessionStorage.setItem("fb.key", "fbts_cloud_unified");
+    } catch {}
+
+    const proxyBase = `${location.origin}/_p/${encodeURIComponent(ref)}`;
+    const apiPrefixes = [
+      "/platform/", "/rest/", "/auth/", "/storage/", "/functions/", "/jobs/",
+      "/agents/", "/evals/", "/gateway/", "/memory/", "/chat/", "/realtime/",
+      "/graphql", "/oauth/", "/p/", "/b/", "/health"
+    ];
+
+    function mapHttp(raw) {
+      try {
+        const u = new URL(raw, location.origin);
+        if (u.origin === pub) {
+          return proxyBase + u.pathname + u.search;
+        }
+        if (u.origin === location.origin && apiPrefixes.some(p => u.pathname === p || u.pathname.startsWith(p))) {
+          return proxyBase + u.pathname + u.search;
+        }
+      } catch {}
+      return null;
+    }
+
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
+      const mapped = url ? mapHttp(url) : null;
+      if (!mapped) return origFetch(input, init);
+      const nextInit = { credentials: "same-origin", ...init };
+      if (typeof input === "object" && !(input instanceof URL)) {
+        return origFetch(new Request(mapped, input), nextInit);
+      }
+      return origFetch(mapped, nextInit);
+    };
+
+    const OrigWS = window.WebSocket;
+    if (OrigWS) {
+      const wsPub = pub.replace(/^http/, "ws");
+      const wsSelf = location.origin.replace(/^http/, "ws");
+      const wsProxy = `${wsSelf}/_p/${encodeURIComponent(ref)}`;
+      const WrappedWS = function (url, protocols) {
+        let s = String(url);
+        if (s.startsWith(wsPub + "/")) {
+          s = wsProxy + s.slice(wsPub.length);
+        } else if (s.startsWith(wsSelf + "/") && !s.startsWith(wsSelf + "/_p/")) {
+          s = wsProxy + s.slice(wsSelf.length);
+        }
+        return protocols !== undefined ? new OrigWS(s, protocols) : new OrigWS(s);
+      };
+      WrappedWS.prototype = OrigWS.prototype;
+      Object.assign(WrappedWS, OrigWS);
+      window.WebSocket = WrappedWS;
+    }
+  }
+
   const style = document.createElement("style");
   style.textContent = `
     .crumb .ctx:has(.ctx-br) > .ctx-seg:first-child,
@@ -10,39 +76,7 @@
   `;
   document.head.append(style);
 
-  // Cover just the initial Cloud session check, without modifying the hydrated app tree.
-  const root = document.documentElement;
-  let cloudSession = false;
-  try { cloudSession = sessionStorage.getItem("fb.key")?.startsWith("fbts_cloud_"); } catch {}
-  if (cloudSession) {
-    style.textContent += `
-      html[data-fb-wait]::after {
-        content:"Opening dashboard…"; position:fixed; inset:0; z-index:9999;
-        font:500 14px system-ui; color:#bbb; padding:12vh 10vw; pointer-events:none;
-        background:linear-gradient(#242424 0 0) 10vw 21vh / 26vw 4vh,
-          linear-gradient(#202020 0 0) 10vw 29vh / 51vw 32vh,
-          linear-gradient(#202020 0 0) 64vw 29vh / 26vw 32vh,
-          linear-gradient(#202020 0 0) 10vw 66vh / 60vw 2vh, #101010;
-        background-repeat:no-repeat;
-      }
-      @media (prefers-reduced-motion:no-preference) {
-        html[data-fb-wait]::after{animation:fb-enter 1s alternate infinite}
-        @keyframes fb-enter{to{filter:brightness(1.2)}}
-      }`;
-    const ready = () => document.querySelector("header.top, input[type=password], [role=alert]");
-    const delay = setTimeout(() => { if (!ready()) root.dataset.fbWait = ""; }, 160);
-    const finish = () => {
-      clearTimeout(delay);
-      delete root.dataset.fbWait;
-      observer.disconnect();
-    };
-    const observer = new MutationObserver(() => { if (ready()) finish(); });
-    observer.observe(document.body, {childList:true,subtree:true});
-    setTimeout(finish, 8000);
-    window.addEventListener("pagehide", finish, {once:true});
-  }
   const isProjects = path => /^\/dashboard\/settings\/projects\/?$/.test(path);
-  // Next handles internal links without requesting another HTML document.
   document.addEventListener("click", event => {
     const link = event.target.closest?.("a[href]");
     if (!link || link.origin !== location.origin || !isProjects(link.pathname)) return;
@@ -53,7 +87,6 @@
   }, true);
 
   function attach() {
-    // Also cover command palette and programmatic navigation.
     if (isProjects(location.pathname)) {
       location.replace(projects);
       return;
@@ -70,6 +103,12 @@
     if (crumb) crumb.before(link);
     else bar.prepend(link);
   }
-  new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
-  attach();
+
+  const startObserver = () => {
+    if (!document.body) return;
+    new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
+    attach();
+  };
+  if (document.body) startObserver();
+  else document.addEventListener("DOMContentLoaded", startObserver, { once: true });
 })();

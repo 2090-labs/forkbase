@@ -41,6 +41,8 @@ pub(super) fn glyph(name: &str) -> String {
         "external" => "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3",
         "logout" => "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
         "plus" => "M12 5v14M5 12h14",
+        "mail" => "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zm0 0 8 6 8-6",
+        "refresh" => "M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5",
         _ => "M7 9l5-5 5 5M7 15l5 5 5-5",
     };
     format!(r#"<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="{d}"/></svg>"#)
@@ -61,6 +63,16 @@ pub(super) fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str)
     let display = html(profile);
     let csrf = html(&w.csrf);
     let q = suffix(w);
+    if w.orgs.is_empty() && matches!(w.path.as_str(), "/projects" | "/organizations/new") {
+        return format!(
+            r#"<div class="setup">
+              <header>{logo}<div class="who">{theme}
+                <form method=post action=/signout><input type=hidden name=csrf value="{csrf}"><button class="btn btn-ghost">Sign out</button></form>
+              </div></header>
+              <main>{body}</main>
+            </div>"#
+        );
+    }
     let mut choices = String::new();
     let active_org_id = w.active.as_ref().map(|o| o.id);
     for org in &w.orgs {
@@ -89,6 +101,7 @@ pub(super) fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str)
         "settings" => "Project settings",
         "usage" => "Usage",
         "billing" => "Billing",
+        "organizations" if w.path == "/organizations/new" => "New organization",
         "organizations" => "Organization settings",
         "account" => "Account settings",
         "help" => "Help",
@@ -141,6 +154,23 @@ pub(super) fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str)
                 glyph("plug")
             ));
         }
+    }
+    if cloud.config.is_admin(&w.account.email) {
+        let on = if w.path == "/admin" || w.path.starts_with("/admin/") {
+            r#" aria-current="page""#
+        } else {
+            ""
+        };
+        links.push_str(&format!(
+            r#"<a href="/admin"{on}>{}<span class="tx">Platform Admin</span></a>"#,
+            glyph("settings")
+        ));
+        results.push_str(&format!(
+            r#"<a href="/admin"{on}>{}<span>Platform Admin</span><span class="g">Operator</span></a>"#,
+            glyph("settings")
+        ));
+    }
+    if let Some(o) = &w.active {
         if let Ok(projects) = cloud.store().org_projects(w.account.id, o.id) {
             for p in projects {
                 results.push_str(&format!(
@@ -228,30 +258,111 @@ fn field(w: &Who) -> String {
     format!(r#"<input type=hidden name=csrf value="{}">{org}"#, html(&w.csrf))
 }
 
-fn org_form(w: &Who) -> String {
+fn stepper(current: usize) -> String {
+    let mut steps = String::from(r#"<ol class="onb-steps" aria-label="Setup progress">"#);
+    for (i, label) in ["Account", "Email", "Organization"].iter().enumerate() {
+        let step = i + 1;
+        let (state, marker) = if step < current {
+            (
+                r#" class="onb-done""#,
+                format!(r#"{}<span class="sr">Completed </span>"#, glyph("check")),
+            )
+        } else if step == current {
+            (r#" aria-current="step""#, step.to_string())
+        } else {
+            ("", step.to_string())
+        };
+        steps.push_str(&format!(r#"<li{state}><span class="onb-mark">{marker}</span>{label}</li>"#));
+    }
+    steps.push_str("</ol>");
+    steps
+}
+
+fn org_form(cloud: &Cloud, w: &Who, feedback: &str) -> String {
+    let (progress, secondary) = if w.orgs.is_empty() {
+        let limit = cloud.config.max_projects_per_account;
+        let unit = if limit == 1 { "project" } else { "projects" };
+        (stepper(3), format!("<span>Up to {limit} {unit} per account</span>"))
+    } else {
+        (
+            String::new(),
+            format!(r#"<a class="btn btn-ghost" href="/organizations{}">Cancel</a>"#, suffix(w)),
+        )
+    };
+    let profile = if w.profile.is_empty() { &w.account.email } else { &w.profile };
     format!(
-        r#"<section class="panel start"><div class="symbol">{}</div><h2>Create an organization</h2>
-        <p>Group your projects and manage who can access them. Each project has its own database.</p>
-        <form method=post action="/organizations/new">{}
-        <label for=orgname>Organization name</label><input id=orgname name=name maxlength=64 required placeholder="Your name or team">
-        <button class="pri full">Create organization{ARROW}</button></form></section>"#,
-        glyph("organizations"),
-        field(w)
+        r#"<div class="onb-wrap">
+          {progress}
+          <div class="head"><div>
+            <h1>Create an organization</h1>
+            <p>Group your projects and manage who can access them.</p>
+          </div></div>
+          <form class="card ov-card" method=post action="/organizations/new">
+            {}
+            <div class="ov-card-b">
+              {feedback}
+              <div class="fl">
+                <label for=orgname>Organization name</label>
+                <input class="in" id=orgname name=name maxlength=64 required placeholder="Acme Studio" autocomplete="organization">
+              </div>
+              <div class="av-cell onb-owner">
+                <span class="av-sm" aria-hidden="true">{}</span>
+                <span>{}</span><span class="pill">Owner</span>
+              </div>
+            </div>
+            <div class="onb-foot">
+              {secondary}
+              <button type=submit class="btn btn-primary">Create organization</button>
+            </div>
+          </form>
+        </div>"#,
+        field(w),
+        initials(profile),
+        html(&w.account.email)
     )
 }
 
 pub(super) fn onboarding(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str) -> Response<Out> {
-    let mut body = notice(error, "err");
-    if w.account.verified_at.is_none() {
-        if m == Some("sent") {
-            body.push_str(&notice("Check your inbox for a new link.", "ok"));
-        }
-        body.push_str(&format!(r#"<section class="panel start"><h1>Confirm your email</h1><p>Open the link sent to {} before creating an organization.</p>
-        <form method=post action="/verify/resend">{}<button class=pri>Send it again</button></form></section>"#,html(&w.account.email),field(w)));
-    } else {
-        body.push_str(&org_form(w))
+    let feedback = notice(error, "err");
+    if w.account.verified_at.is_some() {
+        return page(
+            cloud,
+            StatusCode::OK,
+            "Create an organization",
+            Some(w),
+            &org_form(cloud, w, &feedback),
+        );
     }
-    page(cloud, StatusCode::OK, "Organization", Some(w), &body)
+    let sent = if m == Some("sent") {
+        notice("A new verification link was sent.", "ok")
+    } else {
+        String::new()
+    };
+    let body = format!(
+        r#"<div class="onb-wrap">
+          {}
+          <div class="head"><div>
+            <h1>Confirm your email</h1>
+            <p>Open the link we sent to <strong>{}</strong> to finish setting up your account.</p>
+          </div></div>
+          <div class="card ov-card">
+            <div class="ov-card-b">
+              {feedback}{sent}
+              <p>Can’t find the email? Check your spam folder or request a new link.</p>
+              <form method=post action="/verify/resend">{}<button class="btn">Resend verification email</button></form>
+            </div>
+            <div class="onb-foot">
+              <form method=post action="/signout"><input type=hidden name=csrf value="{}"><button class="btn btn-ghost">Switch account</button></form>
+              <a href="/projects" class="btn btn-primary">I’ve confirmed it</a>
+            </div>
+          </div>
+        </div>"#,
+        stepper(2),
+        html(&w.account.email),
+        field(w),
+        html(&w.csrf)
+    );
+    page(cloud, StatusCode::OK, "Confirm your email", Some(w), &body)
 }
 
 fn valid(name: &str) -> bool {
@@ -292,15 +403,182 @@ pub(super) fn route(
     let hidden = field(w);
     match (method, parts) {
         (&Method::GET, ["help"]) => {
+            let projects = w
+                .active
+                .as_ref()
+                .and_then(|o| cloud.store().org_projects(id, o.id).ok())
+                .unwrap_or_default();
+            let sample_url = projects
+                .first()
+                .map(|p| cloud.config.project_url(&p.reference))
+                .unwrap_or_else(|| format!("https://<project-ref>.{}", cloud.config.base_domain));
+            let org_name = w.active.as_ref().map(|o| o.name.as_str()).unwrap_or("Personal");
+            let org_role = w.active.as_ref().map(|o| o.role.as_str()).unwrap_or("owner");
+            let awake_n = projects.iter().filter(|p| p.state == State::Awake).count();
+            let sleep_s = span(cloud.config.sleep_after_s);
+            let pause_s = span(cloud.config.pause_after_s);
+            let delete_s = span(cloud.config.delete_after_s);
+            let console_url = cloud.config.console_url.trim_end_matches('/');
+            let diag = format!(
+                "Account: {} | Org: {} ({}) | Projects: {} ({} awake) | Console: {}",
+                w.account.email,
+                org_name,
+                org_role,
+                projects.len(),
+                awake_n,
+                console_url
+            );
             return Ok(show(
                 "Help",
                 format!(
-                    r#"<div class="head"><div><h1>Help</h1><p>Quick answers for connecting apps, sharing organizations, and managing project lifecycle.</p></div></div>
-            <section class="card ov-card"><div class="ov-card-h"><h2>Using Forkbase Cloud</h2></div><div class="ov-card-b">
-            <details><summary>How do I connect my app?</summary><p>In Project settings, select a project. Use the project URL and anon key in your app. Keep the service key on your server.</p></details>
-            <details><summary>How do I share a project?</summary><p>Organization owners can add verified accounts under Organization settings. Access covers every project in the organization.</p></details>
-            <details><summary>Why is my database offline?</summary><p>Sleeping databases wake on request. Paused projects need to be restored from <a href="/projects{q}">Projects</a> before use.</p></details>
-            <p><a class="btn btn-sm" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">Read documentation ↗</a></p></div></section>"#
+                    r##"<div class="head">
+                      <div>
+                        <h1>Help &amp; Support</h1>
+                        <p>Guides, architecture references, live workspace diagnostics, and direct support for Forkbase Cloud.</p>
+                      </div>
+                      <div class="head-act">
+                        <span class="pill awake" style="gap:6px"><i class="adm-live-dot" aria-hidden="true"></i>All systems operational</span>
+                        <a class="btn btn-sm" href="/account{q}#mcp">{plug}<span>MCP setup</span></a>
+                        <a class="btn btn-sm btn-primary" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">Documentation ↗</a>
+                      </div>
+                    </div>
+                    <div class="help-grid">
+                      <a class="help-tile" href="/settings{q}">
+                        <span class="help-ic">{db}</span>
+                        <strong>Connect Your App</strong>
+                        <p>Grab your project REST URL, anon key for client RLS, and service role key for server backends.</p>
+                        <span class="help-go">Project settings →</span>
+                      </a>
+                      <a class="help-tile" href="/account{q}#mcp">
+                        <span class="help-ic">{plug}</span>
+                        <strong>Connect AI Agents (MCP)</strong>
+                        <p>Link Claude Code, Cursor, Codex, or Antigravity via OAuth 2.1 + Streamable HTTP.</p>
+                        <span class="help-go">MCP connections →</span>
+                      </a>
+                      <a class="help-tile" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">
+                        <span class="help-ic">{branches}</span>
+                        <strong>Forks &amp; Merge Policies</strong>
+                        <p>Every agent run executes on an isolated Chronos fork. Inspect diffs before merging to main.</p>
+                        <span class="help-go">Read branching docs ↗</span>
+                      </a>
+                      <a class="help-tile" href="/organizations{q}">
+                        <span class="help-ic">{orgs}</span>
+                        <strong>Teams &amp; Access Control</strong>
+                        <p>Invite verified accounts as Viewers or Database Admins with instant session and key revocation.</p>
+                        <span class="help-go">Manage organization →</span>
+                      </a>
+                    </div>
+                    <div class="adm-split">
+                      <section class="card ov-card">
+                        <div class="ov-card-h">
+                          <h2>Knowledge Base</h2>
+                          <span class="sp"></span>
+                          <input class="in" type="search" data-filter="#help-faq" placeholder="Filter topics (MCP, sleep, keys, RLS)…" aria-label="Filter help topics" style="width:240px;height:30px;font-size:var(--text-xs)">
+                        </div>
+                        <div class="help-faq" id="help-faq">
+                          <details open data-filter-item="connect app rest api url anon key service key curl sdk">
+                            <summary>How do I connect my app to Forkbase?</summary>
+                            <div class="faq-a">
+                              <p>Open <a href="/settings{q}">Project settings</a> and copy your project URL and API keys. Use the <strong>Anon key</strong> in browsers and mobile clients (enforces Row-Level Security), and keep the <strong>Service key</strong> strictly on your server.</p>
+                              <pre>curl "{sample_url}/rest/v1/items?select=*" \
+  -H "apikey: &lt;YOUR_ANON_KEY&gt;" \
+  -H "Authorization: Bearer &lt;YOUR_ANON_KEY&gt;"</pre>
+                            </div>
+                          </details>
+                          <details data-filter-item="mcp oauth claude code cursor codex antigravity agent ai">
+                            <summary>How do I connect Claude Code, Cursor, or Codex via MCP?</summary>
+                            <div class="faq-a">
+                              <p>Each project exposes an OAuth 2.1 Streamable HTTP MCP server at <code>{sample_url}/mcp</code>. Point your coding agent at that URL — your browser opens a one-click OAuth consent screen and connects securely without static secrets.</p>
+                              <p>For headless scripts or CI, you can also issue a scoped bearer token under <a href="/account{q}#mcp">Account → MCP connections</a>.</p>
+                            </div>
+                          </details>
+                          <details data-filter-item="sleep offline paused wake archive s3 6 hours 14 days lifecycle retention">
+                            <summary>How do idle sleep, archiving, and retention work?</summary>
+                            <div class="faq-a">
+                              <p>To keep hosted projects fast and affordable, free-tier databases automatically sleep after <strong>{sleep_s}</strong> of inactivity. The next HTTP, REST, MCP, or Dashboard request wakes them automatically in seconds.</p>
+                              <p>After <strong>{pause_s}</strong> without traffic, inactive projects are archived to S3 (Paused) and can be restored with one click from <a href="/projects{q}">Projects</a>. Archived projects untouched for <strong>{delete_s}</strong> are permanently cleaned up.</p>
+                            </div>
+                          </details>
+                          <details data-filter-item="anon key service role key security rls row level security">
+                            <summary>What is the difference between the Anon key and Service key?</summary>
+                            <div class="faq-a">
+                              <p><strong>Anon key:</strong> Safe for client apps (web, iOS, Android). All queries obey your table Row-Level Security (RLS) policies and authenticated user JWTs.</p>
+                              <p><strong>Service key:</strong> Full administrative privilege that bypasses RLS. Never expose it in frontend bundles or public repositories.</p>
+                            </div>
+                          </details>
+                          <details data-filter-item="share project team organization invite member viewer admin owner">
+                            <summary>How do I share projects with my team?</summary>
+                            <div class="faq-a">
+                              <p>Organization owners can add verified Forkbase accounts under <a href="/organizations{q}">Organization settings</a>. Choose <strong>Viewer</strong> (read-only status &amp; endpoints) or <strong>Database admin</strong> (full dashboard, credentials, restores, and org MCP access). Removing an admin immediately revokes their Cloud sessions and MCP grants.</p>
+                            </div>
+                          </details>
+                          <details data-filter-item="fork branch agent merge diff rollback chronos">
+                            <summary>How do Chronos database forks work for AI agents?</summary>
+                            <div class="faq-a">
+                              <p>Forkbase runs on the Chronos copy-on-write engine. When an AI agent connects via MCP, it creates an instant zero-copy fork of your database, applies schema or data changes there, and lets you inspect the exact diff in the Dashboard before merging to <code>main</code> or discarding.</p>
+                            </div>
+                          </details>
+                          <details data-filter-item="session expired 401 403 sign in cookie dashboard">
+                            <summary>Troubleshooting 401 / 403 or dashboard session errors</summary>
+                            <div class="faq-a">
+                              <p>Your Console and Project Dashboards share a single rolling 30-day session on <code>{console_url}</code>. If you see a <code>403</code>, sign out and back in, or check <a href="/account{q}">Account settings</a> to verify your active sessions. For API calls to <code>*.{base_domain}</code>, confirm both <code>apikey</code> and <code>Authorization</code> headers are sent.</p>
+                            </div>
+                          </details>
+                        </div>
+                      </section>
+                      <div style="display:flex;flex-direction:column;gap:var(--gap)">
+                        <section class="card ov-card">
+                          <div class="ov-card-h">
+                            <h2>Workspace Diagnostics</h2>
+                            <span class="sp"></span>
+                            <button type="button" class="btn btn-sm" hidden data-copy-value="{diag}">Copy info</button>
+                          </div>
+                          <div class="ov-card-b">
+                            <dl class="kv">
+                              <dt>Organization</dt><dd><strong>{org_name}</strong> <span class="pill">{org_role}</span></dd>
+                              <dt>Projects</dt><dd class="mono">{proj_n} total · {awake_n} awake</dd>
+                              <dt>Control Plane</dt><dd class="mono">{console_url}</dd>
+                              <dt>Idle Sleep</dt><dd class="mono">{sleep_s}</dd>
+                              <dt>Retention</dt><dd class="mono">{delete_s} after pause</dd>
+                            </dl>
+                          </div>
+                        </section>
+                        <section class="card ov-card">
+                          <div class="ov-card-h"><h2>Direct Support</h2></div>
+                          <div class="ov-card-b" style="display:flex;flex-direction:column;gap:12px">
+                            <p class="muted" style="margin:0;font-size:var(--text-sm)">Need help with a migration, custom quota, or production incident? Reach the engineering team directly.</p>
+                            <div class="adm-code-row">
+                              <code class="key">support@forkbase.tech</code>
+                              <button type="button" class="btn btn-sm" hidden data-copy-value="support@forkbase.tech">Copy</button>
+                            </div>
+                            <div style="display:flex;gap:8px;flex-wrap:wrap">
+                              <a class="btn btn-sm btn-primary" href="mailto:support@forkbase.tech?subject=Forkbase%20Cloud%20Support">Email Support</a>
+                              <a class="btn btn-sm" href="https://github.com/Abhishekxdg/forkbase/issues" rel="noreferrer" target="_blank">GitHub Issues ↗</a>
+                            </div>
+                          </div>
+                        </section>
+                        <section class="card ov-card">
+                          <div class="ov-card-h"><h2>Keyboard Shortcuts</h2></div>
+                          <div class="ov-card-b">
+                            <div class="help-kbd-list">
+                              <div class="help-kbd-row"><span>Global command search</span><kbd>⌘K</kbd></div>
+                              <div class="help-kbd-row"><span>Close modal or popover</span><kbd>ESC</kbd></div>
+                            </div>
+                          </div>
+                        </section>
+                      </div>
+                    </div>"##,
+                    plug = glyph("plug"),
+                    db = glyph("db"),
+                    branches = glyph("branches"),
+                    orgs = glyph("organizations"),
+                    sample_url = html(&sample_url),
+                    org_name = html(org_name),
+                    org_role = html(org_role),
+                    proj_n = projects.len(),
+                    console_url = html(console_url),
+                    base_domain = html(&cloud.config.base_domain),
+                    diag = html(&diag),
                 ),
             ));
         }
@@ -576,7 +854,7 @@ pub(super) fn route(
                 StatusCode::OK,
                 "New organization",
                 Some(w),
-                &format!("{msg}{}", org_form(w)),
+                &org_form(cloud, w, &msg),
             ));
         }
         (&Method::POST, ["organizations", "new"]) if w.account.verified_at.is_some() => {

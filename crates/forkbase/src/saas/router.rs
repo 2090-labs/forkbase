@@ -84,11 +84,12 @@ async fn handle(cloud: Arc<Cloud>, client: Upstream, mut req: Request<Incoming>)
         }
     });
     if bare.eq_ignore_ascii_case(&cloud.config.console_fqdn()) {
-        if req.uri().path() == "/mcp" {
+        let path = req.uri().path().to_string();
+        if path == "/mcp" {
             return Ok(super::mcp::handle(&cloud, req).await);
         }
         if matches!(
-            req.uri().path(),
+            path.as_str(),
             "/.well-known/oauth-protected-resource"
                 | "/.well-known/oauth-protected-resource/mcp"
                 | "/.well-known/oauth-authorization-server"
@@ -99,6 +100,65 @@ async fn handle(cloud: Arc<Cloud>, client: Upstream, mut req: Request<Incoming>)
             return Ok(super::oauth::handle_public(&cloud, req)
                 .await
                 .unwrap_or_else(|| full(StatusCode::NOT_FOUND, "text/plain", "Not found")));
+        }
+        if path == "/_cloud/switch.js" {
+            return Ok(full(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                include_str!("../../assets/saas/switch.js"),
+            ));
+        }
+        if path == "/_cloud/signin" {
+            let to = if cloud.clerk.is_some() { "/signout" } else { "/signin" };
+            let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
+            r.headers_mut().insert(header::LOCATION, HeaderValue::from_static(to));
+            r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(r);
+        }
+        if matches!(
+            path.trim_end_matches('/'),
+            "/_cloud/projects" | "/dashboard/settings/projects"
+        ) && matches!(*req.method(), hyper::Method::GET | hyper::Method::HEAD)
+        {
+            let dest = match crate::saas::console::project_cookie_value(&req) {
+                Some(r) => format!("/projects?from={r}"),
+                None => "/projects".to_string(),
+            };
+            let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
+            if let Ok(loc) = dest.parse() {
+                r.headers_mut().insert(header::LOCATION, loc);
+            }
+            return Ok(r);
+        }
+        if path == "/_cloud/logout" && req.method() == hyper::Method::POST {
+            if let Some(h) = crate::saas::console::session_token_hash(&req) {
+                let _ = cloud.store().delete_session(&h);
+            }
+            let mut r = full(StatusCode::NO_CONTENT, "text/plain", "");
+            if let Ok(c1) = crate::saas::console::clear_session_cookie(&cloud).parse() {
+                r.headers_mut().append(header::SET_COOKIE, c1);
+            }
+            if let Ok(c2) = crate::saas::console::clear_project_cookie(&cloud).parse() {
+                r.headers_mut().append(header::SET_COOKIE, c2);
+            }
+            return Ok(r);
+        }
+        if path == "/dashboard" && matches!(*req.method(), hyper::Method::GET | hyper::Method::HEAD) {
+            let to = match req.uri().query() {
+                Some(q) if !q.is_empty() => format!("/dashboard/?{q}"),
+                _ => "/dashboard/".to_string(),
+            };
+            let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
+            if let Ok(loc) = to.parse() {
+                r.headers_mut().insert(header::LOCATION, loc);
+            }
+            return Ok(r);
+        }
+        if path.starts_with("/dashboard/") {
+            return Ok(handle_unified_dashboard(&cloud, client, req).await);
+        }
+        if path.starts_with("/_p/") {
+            return Ok(handle_unified_api(&cloud, client, req).await);
         }
         return Ok(crate::saas::console::handle(&cloud, req).await);
     }
@@ -126,10 +186,39 @@ async fn handle(cloud: Arc<Cloud>, client: Upstream, mut req: Request<Incoming>)
     if req.uri().path().starts_with(super::mcp::TENANT_PATH) {
         return Ok(missing());
     }
-    if req.uri().path() == "/_cloud/signin" {
-        let url = format!("{}/signin", cloud.config.console_url.trim_end_matches('/'));
+    // Project subdomains (<ref>.<base_domain>) serve APIs, Auth, Storage, Realtime, Skills, and MCP only.
+    // All browser dashboard routes redirect into the unified UI on the console host (app.<base_domain>).
+    if (req.uri().path() == "/dashboard" || req.uri().path().starts_with("/dashboard/"))
+        && matches!(*req.method(), hyper::Method::GET | hyper::Method::HEAD)
+    {
+        let base = cloud.config.console_url.trim_end_matches('/');
+        let pq = req.uri().path_and_query().map_or("/dashboard/", |x| x.as_str());
+        let url = format!(
+            "{base}/projects/{reference}/enter?next={}",
+            crate::saas::util::encode(pq)
+        );
         let mut response = full(StatusCode::SEE_OTHER, "text/plain", "");
-        response.headers_mut().insert(header::LOCATION, url.parse().unwrap());
+        if let Ok(loc) = url.parse() {
+            response.headers_mut().insert(header::LOCATION, loc);
+        }
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return Ok(response);
+    }
+    if req.uri().path() == "/_cloud/signin" {
+        let query = crate::saas::util::form(req.uri().query().unwrap_or(""));
+        let base = cloud.config.console_url.trim_end_matches('/');
+        let url = match query.get("next").map(String::as_str) {
+            Some(n) if n.starts_with("/dashboard/") && !n.starts_with("//") => {
+                format!("{base}/projects/{reference}/enter?next={}", crate::saas::util::encode(n))
+            }
+            _ => format!("{base}/signin"),
+        };
+        let mut response = full(StatusCode::SEE_OTHER, "text/plain", "");
+        if let Ok(loc) = url.parse() {
+            response.headers_mut().insert(header::LOCATION, loc);
+        }
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return Ok(response);
     }
@@ -201,7 +290,7 @@ async fn handle(cloud: Arc<Cloud>, client: Upstream, mut req: Request<Incoming>)
     let track = counts && !req.uri().path().starts_with("/dashboard/");
     let response = match cloud.enter(&reference, counts).await {
         Entry::Go(port, guard) => {
-            let response = dispatch(cloud.routes(&reference), client, req, port, guard).await;
+            let response = dispatch(cloud.routes(&reference), client, req, port, guard, None).await;
             if html && response.status() == StatusCode::BAD_GATEWAY {
                 crate::saas::console::error_page(
                     &cloud,
@@ -297,14 +386,205 @@ fn strip_hop_by_hop(h: &mut HeaderMap, upgrade: Option<&HeaderValue>) {
     }
 }
 
+async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<Incoming>) -> Response<Out> {
+    let (auth, minted_cookie) = crate::saas::console::authenticate(cloud, &req).await;
+    let Some((account, _, _)) = auth else {
+        let pq = req.uri().path_and_query().map_or("/dashboard/", |x| x.as_str());
+        let to = format!("/signin?next={}", crate::saas::util::encode(pq));
+        let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
+        if let Ok(loc) = to.parse() {
+            r.headers_mut().insert(header::LOCATION, loc);
+        }
+        return r;
+    };
+    let query = crate::saas::util::form(req.uri().query().unwrap_or(""));
+    let from_query = query.get("project").cloned();
+    let from_cookie = crate::saas::console::project_cookie_value(&req);
+    let is_super = cloud.config.is_admin(&account.email);
+    let resolve_project = |r: &str| {
+        cloud
+            .store()
+            .accessible_project(account.id, r, true)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                if is_super {
+                    cloud.get(r).ok().flatten().filter(|p| p.state != crate::saas::store::State::Deleted)
+                } else {
+                    None
+                }
+            })
+    };
+    let project = if let Some(ref r) = from_query {
+        resolve_project(r)
+    } else if let Some(ref r) = from_cookie {
+        resolve_project(r)
+            .or_else(|| cloud.store().first_admin_project(account.id).ok().flatten())
+    } else {
+        cloud.store().first_admin_project(account.id).ok().flatten()
+    };
+    let Some(project) = project else {
+        let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
+        r.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/projects"));
+        if let Some(c) = minted_cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
+            r.headers_mut().append(header::SET_COOKIE, c);
+        }
+        return r;
+    };
+    let reference = project.reference.clone();
+    let script = format!(
+        r#"<script src="/_cloud/switch.js" data-ref="{}" data-name="{}" data-pub="{}"></script>"#,
+        crate::saas::util::html(&reference),
+        crate::saas::util::html(&project.name),
+        crate::saas::util::html(&cloud.config.project_url(&reference)),
+    );
+    let mut res = match cloud.enter(&reference, true).await {
+        Entry::Go(port, guard) => {
+            let r = dispatch(cloud.routes(&reference), client, req, port, guard, Some(&script)).await;
+            if r.status() == StatusCode::BAD_GATEWAY {
+                crate::saas::console::error_page(
+                    cloud,
+                    StatusCode::BAD_GATEWAY,
+                    "Project unreachable",
+                    "<p>Cloud couldn't reach the project. Try again in a moment.</p>",
+                )
+            } else {
+                r
+            }
+        }
+        Entry::Paused => {
+            let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
+            if let Ok(loc) = format!("/projects/{reference}").parse() {
+                r.headers_mut().insert(header::LOCATION, loc);
+            }
+            r
+        }
+        Entry::Unknown => {
+            let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
+            r.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/projects"));
+            r
+        }
+        Entry::Unavailable(_) => {
+            let mut r = crate::saas::console::error_page(
+                cloud,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Project starting",
+                "<p>This project is waking up. Refresh in a few seconds.</p>",
+            );
+            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("3"));
+            r
+        }
+    };
+    if let Some(c) = minted_cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
+        res.headers_mut().append(header::SET_COOKIE, c);
+    }
+    if from_cookie.as_deref() != Some(reference.as_str())
+        && let Ok(pc) = crate::saas::console::set_project_cookie(cloud, &reference).parse()
+    {
+        res.headers_mut().append(header::SET_COOKIE, pc);
+    }
+    res
+}
+
+async fn handle_unified_api(cloud: &Cloud, client: Upstream, mut req: Request<Incoming>) -> Response<Out> {
+    let raw_path = req.uri().path().to_string();
+    let Some(after) = raw_path.strip_prefix("/_p/") else {
+        return message(StatusCode::NOT_FOUND, "not_found", "Not found.");
+    };
+    let (reference, rest) = match after.split_once('/') {
+        Some((r, tail)) => (r.to_string(), format!("/{tail}")),
+        None => (after.to_string(), "/".to_string()),
+    };
+    if rest.starts_with(super::mcp::TENANT_PATH) {
+        return message(StatusCode::NOT_FOUND, "not_found", "Not found.");
+    }
+    let (auth, minted_cookie) = crate::saas::console::authenticate(cloud, &req).await;
+    let Some((account, _, token_hash)) = auth else {
+        return message(
+            StatusCode::UNAUTHORIZED,
+            "session_expired",
+            "Sign in to Forkbase Cloud.",
+        );
+    };
+    let project = cloud
+        .store()
+        .accessible_project(account.id, &reference, true)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            if cloud.config.is_admin(&account.email) {
+                cloud.get(&reference).ok().flatten().filter(|p| p.state != crate::saas::store::State::Deleted)
+            } else {
+                None
+            }
+        });
+    let Some(project) = project else {
+        return message(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "You do not have administrator access to this project.",
+        );
+    };
+    if req.method() == hyper::Method::POST && (rest == "/_cloud/logout" || rest == "/platform/v1/logout") {
+        let _ = cloud.store().delete_session(&token_hash);
+        let mut r = full(StatusCode::NO_CONTENT, "text/plain", "");
+        if let Ok(c1) = crate::saas::console::clear_session_cookie(cloud).parse() {
+            r.headers_mut().append(header::SET_COOKIE, c1);
+        }
+        if let Ok(c2) = crate::saas::console::clear_project_cookie(cloud).parse() {
+            r.headers_mut().append(header::SET_COOKIE, c2);
+        }
+        return r;
+    }
+    let new_pq = match req.uri().query() {
+        Some(q) if !q.is_empty() => format!("{rest}?{q}"),
+        _ => rest.clone(),
+    };
+    let Ok(new_uri) = new_pq.parse() else {
+        return message(StatusCode::BAD_REQUEST, "bad_request", "Invalid request path.");
+    };
+    *req.uri_mut() = new_uri;
+    let mut res = match cloud.enter(&reference, rest != "/health").await {
+        Entry::Go(port, guard) => {
+            let Some(service_key) = crate::saas::console::project_service_key(cloud, &project) else {
+                return message(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "keys_unavailable",
+                    "Project credentials are still initializing.",
+                );
+            };
+            if let Ok(bv) = format!("Bearer {service_key}").parse() {
+                req.headers_mut().insert(header::AUTHORIZATION, bv);
+            }
+            if let Ok(kv) = service_key.parse() {
+                req.headers_mut().insert("apikey", kv);
+            }
+            dispatch(cloud.routes(&reference), client, req, port, guard, None).await
+        }
+        Entry::Paused => paused(cloud, false),
+        Entry::Unknown => message(StatusCode::NOT_FOUND, "project_not_found", "No project here."),
+        Entry::Unavailable(why) => message(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "project_unavailable",
+            &format!("Project unavailable ({why})."),
+        ),
+    };
+    if let Some(c) = minted_cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
+        res.headers_mut().append(header::SET_COOKIE, c);
+    }
+    res
+}
+
 async fn dispatch(
     routes: Option<axum::Router>,
     client: Upstream,
     mut req: Request<Incoming>,
     port: u16,
     guard: Guard,
+    inject_script: Option<&str>,
 ) -> Response<Out> {
-    let dashboard = req.method() == hyper::Method::GET
+    let dashboard = inject_script.is_some()
+        && req.method() == hyper::Method::GET
         && req.uri().path().starts_with("/dashboard/")
         && (req.uri().path().ends_with('/') || req.uri().path().ends_with(".html"));
     if dashboard {
@@ -320,7 +600,7 @@ async fn dispatch(
     {
         strip_hop_by_hop(req.headers_mut(), None);
         let response = routes.oneshot(req.map(Out::new)).await.unwrap();
-        return finish(response, guard, dashboard).await;
+        return finish(response, guard, dashboard.then_some(inject_script).flatten()).await;
     }
     let from_client = upgrade.is_some().then(|| hyper::upgrade::on(&mut req));
     let pq = req.uri().path_and_query().map_or("/", |x| x.as_str()).to_string();
@@ -351,13 +631,13 @@ async fn dispatch(
         let (parts, _) = resp.into_parts();
         return Response::from_parts(parts, empty());
     }
-    finish(resp.map(Out::new), guard, dashboard).await
+    finish(resp.map(Out::new), guard, dashboard.then_some(inject_script).flatten()).await
 }
 
-async fn finish(mut resp: Response<Out>, guard: Guard, dashboard: bool) -> Response<Out> {
+async fn finish(mut resp: Response<Out>, guard: Guard, inject_script: Option<&str>) -> Response<Out> {
     strip_hop_by_hop(resp.headers_mut(), None);
-    // Project images ship independent static dashboards. Add Cloud navigation to HTML only.
-    if dashboard
+    // Project images ship independent static dashboards. Add Cloud navigation + unified proxy to HTML only.
+    if let Some(script) = inject_script
         && resp.status() == StatusCode::OK
         && !resp.headers().contains_key(header::CONTENT_ENCODING)
         && resp
@@ -370,11 +650,12 @@ async fn finish(mut resp: Response<Out>, guard: Guard, dashboard: bool) -> Respo
             return message(StatusCode::BAD_GATEWAY, "dashboard_error", "Could not load dashboard.");
         };
         let bytes = body.to_bytes();
-        let html = String::from_utf8_lossy(&bytes).replacen(
-            "</head>",
-            r#"<script defer src="/_cloud/switch.js"></script></head>"#,
-            1,
-        );
+        let src = String::from_utf8_lossy(&bytes);
+        let html = if src.contains("<head>") {
+            src.replacen("<head>", &format!("<head>{script}"), 1)
+        } else {
+            src.replacen("</head>", &format!("{script}</head>"), 1)
+        };
         parts.headers.remove(header::CONTENT_LENGTH);
         parts.headers.remove(header::ETAG);
         parts

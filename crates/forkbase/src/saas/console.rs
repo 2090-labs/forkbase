@@ -10,6 +10,7 @@ use crate::saas::config::MailConfig;
 use crate::saas::router::{Out, full};
 use crate::saas::service::{Cloud, Invalid, span};
 use crate::saas::store::{Account, Org, Project, State};
+mod admin;
 mod workspace;
 use crate::saas::util::{self, html};
 use http_body_util::{BodyExt, Limited};
@@ -19,6 +20,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use std::collections::HashMap;
 
 const COOKIE: &str = "fbc_session";
+pub const PROJECT_COOKIE: &str = "fbc_project";
 const VERIFY_TTL: u64 = 24 * 3600;
 const RESET_TTL: u64 = 3600;
 
@@ -52,24 +54,16 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
         .to_string();
     let session_token = cookie(&req, COOKIE);
     let same_origin = same_origin(cloud, &req);
-    let mut who = match &session_token {
-        Some(t) => {
-            let h = util::sha256_hex(t);
-            match cloud.store().session(&h, cloud.now()) {
-                Ok(Some((account, csrf))) => Some(Who {
-                    account,
-                    csrf,
-                    token_hash: h,
-                    orgs: vec![],
-                    active: None,
-                    profile: String::new(),
-                    path: path.clone(),
-                }),
-                _ => None,
-            }
-        }
-        None => None,
-    };
+    let (resolved, minted_cookie) = authenticate(cloud, &req).await;
+    let mut who = resolved.map(|(account, csrf, token_hash)| Who {
+        account,
+        csrf,
+        token_hash,
+        orgs: vec![],
+        active: None,
+        profile: String::new(),
+        path: path.clone(),
+    });
     let form = if method == Method::POST {
         if !same_origin {
             return page(
@@ -128,7 +122,8 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             return not_found(cloud);
         }
     }
-    match (&method, parts.as_slice(), who) {
+    let is_signout = parts.as_slice() == ["signout"];
+    let mut res = match (&method, parts.as_slice(), who) {
         (&Method::GET, [], Some(_)) => redirect("/projects", None),
         (&Method::GET, [] | ["signin"], None) => {
             let mut response = signin_page(cloud, &query, "", "");
@@ -136,14 +131,32 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
                 response.headers_mut().insert(header::SET_COOKIE, clear_cookie(cloud).parse().unwrap());
             }
             response
-        },
+        }
+        (&Method::GET, ["signin", ..], None) if cloud.clerk.is_some() => signin_page(cloud, &query, "", ""),
         (&Method::GET, ["signup"], None) => signup_page(cloud, "", ""),
-        (&Method::GET, ["signin" | "signup"], Some(_)) => redirect("/projects", None),
+        (&Method::GET, ["signup", ..], None) if cloud.clerk.is_some() => signup_page(cloud, "", ""),
+        (&Method::GET, ["signin" | "signup", ..], Some(_)) => redirect("/projects", None),
         (&Method::POST, ["signin"], _) => signin(cloud, &ip, f("email"), f("password"), f("next")).await,
         (&Method::POST, ["signup"], _) => signup(cloud, &ip, f("email"), f("password")).await,
         (&Method::POST, ["signout"], Some(w)) => {
             let _ = cloud.store().delete_session(&w.token_hash);
-            redirect("/signin", Some(clear_cookie(cloud)))
+            let mut res = if cloud.clerk.is_some() {
+                clerk_signout_page(cloud)
+            } else {
+                redirect("/signin", None)
+            };
+            res.headers_mut().append(header::SET_COOKIE, clear_cookie(cloud).parse().unwrap());
+            res.headers_mut().append(header::SET_COOKIE, clear_project_cookie(cloud).parse().unwrap());
+            res
+        }
+        (&Method::GET, ["signout"], w) if cloud.clerk.is_some() => {
+            if let Some(w) = w {
+                let _ = cloud.store().delete_session(&w.token_hash);
+            }
+            let mut res = clerk_signout_page(cloud);
+            res.headers_mut().append(header::SET_COOKIE, clear_cookie(cloud).parse().unwrap());
+            res.headers_mut().append(header::SET_COOKIE, clear_project_cookie(cloud).parse().unwrap());
+            res
         }
         (&Method::GET, ["verify"], w) => verify(cloud, query.get("token").map(String::as_str).unwrap_or(""), w.is_some()),
         (&Method::POST, ["verify", "resend"], Some(w)) => {
@@ -176,7 +189,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             "Session expired",
             "<p>Sign in again to authorize this MCP client.</p><p><a href=\"/signin\">Sign in</a></p>",
         ),
-        (&Method::POST, ["projects" | "organizations" | "account" | "verify", ..], None) => error_page(
+        (&Method::POST, ["projects" | "organizations" | "account" | "verify" | "admin", ..], None) => error_page(
             cloud,
             StatusCode::UNAUTHORIZED,
             "Session expired",
@@ -185,11 +198,23 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
         (
             _,
             [
-                "projects" | "organizations" | "usage" | "billing" | "account" | "help" | "settings",
+                "projects" | "organizations" | "usage" | "billing" | "account" | "help" | "settings" | "admin",
                 ..,
             ],
             None,
-        ) => redirect("/signin", None),
+        ) => {
+            if cloud.clerk.is_some() {
+                let target = if raw_query.is_empty() {
+                    path.clone()
+                } else {
+                    format!("{path}?{raw_query}")
+                };
+                redirect(&format!("/signin?next={}", util::encode(&target)), None)
+            } else {
+                redirect("/signin", None)
+            }
+        }
+        (_, ["admin", ..], Some(w)) => admin::route(cloud, &w, &method, &parts, &form, &query).await,
         (_, ["organizations" | "usage" | "billing" | "account" | "help" | "settings", ..], Some(w)) => {
             workspace::route(cloud, &w, &method, &parts, &form, &query).unwrap_or_else(|e| failed(cloud, e))
         }
@@ -207,6 +232,10 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             "",
         ),
         (&Method::POST, ["projects"], Some(w)) => create(cloud, &w, f("name")).await,
+        (&Method::GET, ["projects", r, "enter"], Some(w)) => match owned(cloud, &w, r) {
+            Some(p) => launch_to(cloud, &w, &p, query.get("next").map(String::as_str).unwrap_or("")),
+            None => not_found(cloud),
+        },
         (&Method::POST, ["projects", r, "open"], Some(w)) => match owned(cloud, &w, r) {
             Some(p) => launch_to(cloud, &w, &p, f("next")),
             None => not_found(cloud),
@@ -263,10 +292,123 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             None => not_found(cloud),
         },
         _ => not_found(cloud),
+    };
+    if !is_signout
+        && let Some(c) = minted_cookie
+        && let Ok(v) = HeaderValue::from_str(&c)
+    {
+        res.headers_mut().append(header::SET_COOKIE, v);
     }
+    res
 }
 
 // ---------------------------------------------------------------- requests
+
+/// Resolves the signed-in account from our 30-day rolling `fbc_session` cookie, or upgrades a fresh Clerk `__session`
+/// JWT into a persistent `fbc_session` cookie so Clerk's 60-second JWT TTL never drops the user's session.
+pub async fn authenticate(cloud: &Cloud, req: &Request<Incoming>) -> (Option<(Account, String, String)>, Option<String>) {
+    let now = cloud.now();
+    if let Some(t) = cookie(req, COOKIE) {
+        let h = util::sha256_hex(&t);
+        let found = cloud.store().session(&h, now);
+        if let Ok(Some((account, csrf))) = found {
+            if cloud.store().is_account_suspended(account.id) {
+                return (None, Some(clear_cookie(cloud)));
+            }
+            let _ = cloud.store().touch_session(&h, now, cloud.config.session_ttl_s);
+            return (Some((account, csrf, h)), None);
+        }
+    }
+    let Some(clerk) = &cloud.clerk else {
+        return (None, None);
+    };
+    let mut verified = None;
+    for jwt in clerk_session_cookies(req) {
+        if let Some(claims) = clerk.verify_session(&jwt, now).await {
+            verified = Some(claims);
+            break;
+        }
+    }
+    let Some(claims) = verified else {
+        return (None, None);
+    };
+    let existing = cloud.store().account_by_clerk_id(&claims.sub);
+    let account = match existing {
+        Ok(Some(a)) => Some(a),
+        Ok(None) => match clerk.fetch_user(&claims.sub).await {
+            Ok(u) => match cloud
+                .store()
+                .upsert_clerk_account(&u.id, &u.email, &u.name, now)
+            {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "upsert clerk account");
+                    None
+                }
+            },
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "clerk user lookup");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "clerk account query");
+            None
+        }
+    };
+    let Some(account) = account else {
+        return (None, None);
+    };
+    if cloud.store().is_account_suspended(account.id) {
+        return (None, None);
+    }
+    let (token, csrf) = (util::token(), util::token());
+    let h = util::sha256_hex(&token);
+    if let Err(e) = cloud
+        .store()
+        .insert_session(&h, account.id, &csrf, now, cloud.config.session_ttl_s)
+    {
+        tracing::warn!(error = %format!("{e:#}"), "mint persistent clerk session");
+        return (None, None);
+    }
+    (Some((account, csrf, h)), Some(session_cookie(cloud, &token)))
+}
+
+pub fn session_token_hash(req: &Request<Incoming>) -> Option<String> {
+    cookie(req, COOKIE).map(|t| util::sha256_hex(&t))
+}
+
+pub fn project_cookie_value(req: &Request<Incoming>) -> Option<String> {
+    req.headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == PROJECT_COOKIE)
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+}
+
+pub fn set_project_cookie(cloud: &Cloud, reference: &str) -> String {
+    format!(
+        "{PROJECT_COOKIE}={reference}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        cloud.config.session_ttl_s,
+        secure(cloud)
+    )
+}
+
+pub fn clear_project_cookie(cloud: &Cloud) -> String {
+    format!("{PROJECT_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}", secure(cloud))
+}
+
+pub fn clear_session_cookie(cloud: &Cloud) -> String {
+    clear_cookie(cloud)
+}
+
+pub fn project_service_key(cloud: &Cloud, p: &Project) -> Option<String> {
+    keys(cloud, p).map(|(_, key)| key)
+}
 
 fn cookie(req: &Request<Incoming>, name: &str) -> Option<String> {
     req.headers()
@@ -278,6 +420,19 @@ fn cookie(req: &Request<Incoming>, name: &str) -> Option<String> {
         .find(|(k, _)| *k == name)
         .map(|(_, v)| v.to_string())
         .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn clerk_session_cookies(req: &Request<Incoming>) -> Vec<String> {
+    req.headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .filter(|(k, _)| *k == "__session" || k.starts_with("__session_"))
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty() && v.contains('.'))
+        .collect()
 }
 
 /// The console's origin (`scheme://host[:port]`), from `console_url`.
@@ -354,6 +509,14 @@ async fn new_session(cloud: &Cloud, account: i64) -> anyhow::Result<String> {
 
 fn safe_oauth_next(next: &str) -> Option<&str> {
     if next.starts_with("/oauth/authorize") && !next.contains('\r') && !next.contains('\n') {
+        Some(next)
+    } else {
+        None
+    }
+}
+
+fn safe_next(next: &str) -> Option<&str> {
+    if next.starts_with('/') && !next.starts_with("//") && !next.contains('\r') && !next.contains('\n') {
         Some(next)
     } else {
         None
@@ -548,42 +711,35 @@ fn launch(cloud: &Cloud, w: &Who, p: &Project) -> Response<Out> {
     launch_to(cloud, w, p, "")
 }
 
-// Keep user input out of the inline redirect script.
-fn destination(next: &str) -> &'static str {
+// Keep user input out of the inline redirect script: allow known section aliases or validated `/dashboard/...` paths.
+fn destination(next: &str) -> String {
     match next {
-        "branches" => "/dashboard/settings/branches/",
-        "functions" => "/dashboard/jobs/functions/",
-        "jobs" => "/dashboard/jobs/",
-        "tables" => "/dashboard/tables/",
-        "sql" => "/dashboard/sql/",
-        "storage" => "/dashboard/storage/",
-        "logs" => "/dashboard/logs/",
-        _ => "/dashboard/",
+        "branches" => "/dashboard/settings/branches/".into(),
+        "functions" => "/dashboard/jobs/functions/".into(),
+        "jobs" => "/dashboard/jobs/".into(),
+        "tables" => "/dashboard/tables/".into(),
+        "sql" => "/dashboard/sql/".into(),
+        "storage" => "/dashboard/storage/".into(),
+        "logs" => "/dashboard/logs/".into(),
+        p if p.starts_with("/dashboard/")
+            && !p.starts_with("//")
+            && p.len() <= 1024
+            && p.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.' | b'?' | b'=' | b'&' | b'%')
+            }) =>
+        {
+            p.to_string()
+        }
+        _ => "/dashboard/".into(),
     }
 }
 
-fn launch_to(cloud: &Cloud, w: &Who, p: &Project, next: &str) -> Response<Out> {
-    let next = html(next);
+fn launch_to(cloud: &Cloud, _w: &Who, p: &Project, next: &str) -> Response<Out> {
     if !matches!(p.state, State::Awake | State::Asleep) {
         return redirect(&format!("/projects/{}", p.reference), None);
     }
-    let code = util::token();
-    if cloud
-        .store()
-        .launch(&util::sha256_hex(&code), &w.token_hash, &p.reference, cloud.now())
-        .is_err()
-    {
-        return project_page(cloud, w, p, None, "Couldn't open the dashboard. Try again.");
-    }
-    let url = cloud.config.project_url(&p.reference);
-    bridge(
-        cloud,
-        &url,
-        &format!(
-            r#"<form method="post" action="{url}/_cloud/open"><input type=hidden name=code value="{code}"><input type=hidden name=next value="{next}"><noscript><button>Open dashboard</button></noscript></form>"#
-        ),
-        "const f=document.forms[0],t=document.createElement('input');t.type='hidden';t.name='theme';t.value=document.documentElement.dataset.theme||'dark';f.append(t);f.submit()",
-    )
+    let dest = destination(next);
+    redirect(&dest, Some(set_project_cookie(cloud, &p.reference)))
 }
 
 fn bridge(cloud: &Cloud, target: &str, body: &str, script: &str) -> Response<Out> {
@@ -634,7 +790,7 @@ pub async fn exchange(cloud: &Cloud, r: &str, req: Request<Incoming>) -> Respons
     if req.method() != Method::POST || !same_origin(cloud, &req) {
         return denied();
     }
-    let Ok(body) = Limited::new(req.into_body(), 1024).collect().await else {
+    let Ok(body) = Limited::new(req.into_body(), 4096).collect().await else {
         return denied();
     };
     let fields = util::form(&String::from_utf8_lossy(&body.to_bytes()));
@@ -795,7 +951,8 @@ const STYLE: &str = concat!(
     include_str!("../../assets/saas/console.css"),
     include_str!("../../../../dashboard/app/components.css"),
     include_str!("../../assets/saas/workspace.css"),
-    include_str!("../../assets/saas/feedback.css")
+    include_str!("../../assets/saas/feedback.css"),
+    include_str!("../../assets/saas/clerk.css")
 );
 const SCRIPT: &str = concat!(
     include_str!("../../assets/saas/console.js"),
@@ -819,12 +976,15 @@ fn page(_cloud: &Cloud, status: StatusCode, title: &str, who: Option<&Who>, body
         <svg viewBox="0 0 24 24" aria-hidden="true"><g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
         <path class="moon" d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg></button>"#;
     let content = match who {
+        Some(w) if admin::is_admin_path(&w.path) && _cloud.config.is_admin(&w.account.email) => {
+            admin::shell(_cloud, w, &logo, theme, body)
+        }
         Some(w) => workspace::shell(_cloud, w, &logo, theme, body),
         None => format!(
             r#"<main class="split"><section class="auth">
                 <div class="brand">{logo}{theme}</div>
                 {body}
-                <footer>Built on the Chronos engine</footer>
+                <footer>Built on Chronos<a href="https://forkbase.tech/docs" target="_blank" rel="noopener noreferrer">Docs{ARROW}</a></footer>
             </section>
             <aside class="ember">
                 <h2>Every <em>agent run</em> gets a fork of your data.</h2>
@@ -834,15 +994,136 @@ fn page(_cloud: &Cloud, status: StatusCode, title: &str, who: Option<&Who>, body
         ),
     };
     let nonce = util::token();
+    let clerk_head = match (&_cloud.clerk, who.is_none()) {
+        (Some(clerk), true) => format!(
+            r##"<script async crossorigin="anonymous" data-clerk-publishable-key="{}" src="{}"></script>
+            <script async crossorigin="anonymous" src="{}"></script>
+            <script nonce="{nonce}">
+            window.addEventListener("load", async () => {{
+              const mount = document.getElementById("clerk-auth");
+              const unavailable = () => {{
+                if (!mount) return;
+                const alert = document.createElement("p");
+                alert.className = "note err";
+                alert.role = "alert";
+                alert.textContent = "Couldn’t load authentication. Check your connection and try again.";
+                const retry = document.createElement("button");
+                retry.className = "btn";
+                retry.textContent = "Try again";
+                retry.onclick = () => window.location.reload();
+                mount.replaceChildren(alert, retry);
+              }};
+              if (!window.Clerk) return unavailable();
+              const styles = getComputedStyle(document.documentElement);
+              const token = name => styles.getPropertyValue("--" + name).trim();
+              const appearance = {{
+                variables: {{
+                  colorPrimary: token("brand-fill"),
+                  colorPrimaryForeground: token("brand-ink"),
+                  colorBackground: token("bg"),
+                  colorForeground: token("fg"),
+                  colorMutedForeground: token("fg-lighter"),
+                  colorInput: token("bg-field"),
+                  colorInputForeground: token("fg"),
+                  colorBorder: token("border-control"),
+                  colorRing: token("brand-soft"),
+                  colorNeutral: token("fg"),
+                  colorDanger: token("destructive"),
+                  borderRadius: token("radius-md"),
+                  fontFamily: token("font-sans"),
+                  fontSize: token("text-base")
+                }},
+                options: {{
+                  socialButtonsPlacement: "top",
+                  socialButtonsVariant: "blockButton",
+                  showOptionalFields: false,
+                  shimmer: false
+                }},
+              }};
+              const ui = window.__internal_ClerkUICtor ? {{ ClerkUI: window.__internal_ClerkUICtor }} : undefined;
+              try {{
+                await window.Clerk.load({{ signInUrl: "/signin", signUpUrl: "/signup", appearance, ui }});
+              }} catch {{
+                return unavailable();
+              }}
+              const syncCookie = async () => {{
+                if (!window.Clerk.session) return false;
+                try {{
+                  const tok = await window.Clerk.session.getToken();
+                  if (!tok) return false;
+                  const sec = window.location.protocol === "https:" ? "; Secure" : "";
+                  document.cookie = "__session=" + tok + "; Path=/; SameSite=Lax" + sec;
+                  return true;
+                }} catch {{
+                  return false;
+                }}
+              }};
+              if (!mount) {{
+                await syncCookie();
+                setInterval(syncCookie, 45000);
+                return;
+              }}
+              const mode = mount.dataset.mode || "signin";
+              const next = mount.dataset.next || "/projects";
+              if (mode === "signout") {{
+                document.cookie = "__session=; Path=/; Max-Age=0; SameSite=Lax";
+                await window.Clerk.signOut({{ redirectUrl: "/signin" }});
+                window.location.replace("/signin");
+                return;
+              }}
+              if (window.Clerk.user) {{
+                const now = Date.now();
+                const last = Number(sessionStorage.getItem("fb_clerk_redir") || "0");
+                if (now - last < 4000) {{
+                  mount.innerHTML = '<div style="padding:16px 0;color:#ececea"><p style="margin:0 0 12px;color:#9a9a98">Could not complete sign-in session sync.</p><button type="button" id="fb-retry-signout" class="pri full">Sign out and try again</button></div>';
+                  document.getElementById("fb-retry-signout")?.addEventListener("click", async () => {{
+                    sessionStorage.removeItem("fb_clerk_redir");
+                    document.cookie = "__session=; Path=/; Max-Age=0; SameSite=Lax";
+                    await window.Clerk.signOut({{ redirectUrl: "/signin" }});
+                    window.location.replace("/signin");
+                  }});
+                  return;
+                }}
+                await syncCookie();
+                sessionStorage.setItem("fb_clerk_redir", String(now));
+                window.location.replace(next);
+                return;
+              }}
+              sessionStorage.removeItem("fb_clerk_redir");
+              if (mode === "signup") {{
+                window.Clerk.mountSignUp(mount, {{ routing: "path", path: "/signup", signInUrl: "/signin", fallbackRedirectUrl: next, forceRedirectUrl: next }});
+              }} else {{
+                window.Clerk.mountSignIn(mount, {{ routing: "path", path: "/signin", signUpUrl: "/signup", fallbackRedirectUrl: next, forceRedirectUrl: next }});
+              }}
+            }});
+            </script>"##,
+            html(clerk.publishable_key()),
+            html(&clerk.script_url()),
+            html(&clerk.ui_script_url()),
+        ),
+        (None, _) | (_, false) => String::new(),
+    };
     let doc = format!(
         r#"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
         <title>{} · Forkbase Cloud</title><link rel=icon href=/_/favicon.svg type="image/svg+xml">
-        <style>{STYLE}</style><script nonce="{nonce}">{SCRIPT}</script></head><body>{content}</body></html>"#,
+        <style>{STYLE}</style><script nonce="{nonce}">{SCRIPT}</script>{clerk_head}</head><body>{content}</body></html>"#,
         html(title)
     );
     let mut res = with_headers(full(status, "text/html; charset=utf-8", doc));
-    let policy = res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
-    let policy = format!("{policy}; script-src 'nonce-{nonce}'; connect-src 'self'");
+    let policy = if let (Some(clerk), true) = (&_cloud.clerk, who.is_none()) {
+        let fapi = format!("https://{}", clerk.frontend_api());
+        format!(
+            "default-src 'self'; script-src 'self' 'nonce-{nonce}' {fapi} https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com; \
+             connect-src 'self' {fapi} https://*.clerk.accounts.dev https://*.clerk.com https://clerk-telemetry.com; \
+             img-src 'self' data: https://img.clerk.com {fapi}; \
+             style-src 'self' 'unsafe-inline'; font-src 'self' data:; \
+             frame-src 'self' {fapi} https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com; \
+             worker-src 'self' blob:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        )
+    } else {
+        let base = res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        format!("{base}; script-src 'nonce-{nonce}'; connect-src 'self'")
+    };
     res.headers_mut()
         .insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
     res
@@ -868,13 +1149,31 @@ fn password_field(new: bool) -> String {
     };
     format!(
         r#"<label for=password>{label}</label>
-        <div class="secret"><input id=password name=password type=password {attrs} required>
+        <div class="auth-password"><input id=password name=password type=password {attrs} required>
         <button type=button hidden class="icon reveal" aria-label="Show password" aria-controls=password>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3l18 18"/></svg></button></div>{help}"#
     )
 }
 
+fn clerk_signout_page(cloud: &Cloud) -> Response<Out> {
+    let body = r#"<div class=narrow><h1>Signing out<span>…</span></h1>
+        <p>Closing your session on Forkbase Cloud.</p>
+        <div id="clerk-auth" data-mode="signout" data-next="/signin"></div></div>"#;
+    page(cloud, StatusCode::OK, "Sign out", None, body)
+}
+
 fn signin_page(cloud: &Cloud, query: &HashMap<String, String>, email: &str, error: &str) -> Response<Out> {
+    if cloud.clerk.is_some() {
+        let next = query
+            .get("next")
+            .and_then(|n| safe_next(n))
+            .unwrap_or("/projects");
+        let body = format!(
+            r#"<div class=narrow><div id="clerk-auth" data-mode="signin" data-next="{}"></div><noscript>Enable JavaScript to sign in.</noscript></div>"#,
+            html(next)
+        );
+        return page(cloud, StatusCode::OK, "Sign in", None, &body);
+    }
     let ok = match query.get("m").map(String::as_str) {
         Some("verified") => "Your email is confirmed. Sign in.",
         Some("reset") => "Your password is changed. Sign in with the new one.",
@@ -886,8 +1185,8 @@ fn signin_page(cloud: &Cloud, query: &HashMap<String, String>, email: &str, erro
         .map(|n| format!(r#"<input type=hidden name=next value="{}">"#, html(n)))
         .unwrap_or_default();
     let body = format!(
-        r#"<div class=narrow><h1>Sign in to <span>Forkbase.</span></h1>
-         <p>Use your Cloud account to access your projects.</p>
+        r#"<div class=narrow><h1>Sign in to Forkbase</h1>
+         <p>Access your projects and organization settings.</p>
          {}{}<form method=post action=/signin>{next_input}
          <label for=email>Email</label><input id=email name=email type=email autocomplete=username required placeholder="you@company.com" value="{}">
          {}
@@ -913,9 +1212,13 @@ fn signin_page(cloud: &Cloud, query: &HashMap<String, String>, email: &str, erro
 }
 
 fn signup_page(cloud: &Cloud, email: &str, error: &str) -> Response<Out> {
+    if cloud.clerk.is_some() {
+        let body = r#"<div class=narrow><div id="clerk-auth" data-mode="signup" data-next="/projects"></div><noscript>Enable JavaScript to create your account.</noscript></div>"#;
+        return page(cloud, StatusCode::OK, "Create an account", None, body);
+    }
     let c = &cloud.config;
     let body = format!(
-        r#"<div class=narrow><h1>Create your <span>account.</span></h1>{}<form method=post action=/signup>
+        r#"<div class=narrow><h1>Create your account</h1><p>Use your email to get started with Forkbase.</p>{}<form method=post action=/signup>
          <label for=email>Email</label><input id=email name=email type=email autocomplete=username required placeholder="you@company.com" value="{}">
          {}
          <button class="pri full">Create account{ARROW}</button>
@@ -956,7 +1259,7 @@ fn forgot_page(cloud: &Cloud, message: &str, who: Option<&Who>) -> Response<Out>
     let csrf = recovery_csrf(who);
     let kind = if message.starts_with("If an account") { "ok" } else { "err" };
     let body = format!(
-        r#"<div class=narrow><h1>Forgot your <span>password?</span></h1>
+        r#"<div class=narrow><h1>Forgot your password?</h1>
          <p>Enter your account email to request a reset link.</p>{}<form method=post action=/forgot>{csrf}
          <label for=email>Email</label><input id=email name=email type=email autocomplete=email placeholder="you@company.com" required>
          <button class="pri full">Send reset link{ARROW}</button></form><p class=links><a href=/signin>Back to sign in</a></p></div>"#,
@@ -1108,9 +1411,9 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
         Ok(n) => n,
         Err(e) => return failed(cloud, e),
     };
-    let available = live < c.max_projects_per_account;
+    let limit = cloud.store().account_project_limit(org.owner, c.max_projects_per_account);
+    let available = live < limit;
     let can_add = available && w.account.verified_at.is_some() && org.owner == w.account.id;
-    let limit = c.max_projects_per_account;
     let mut body = format!(r#"<div class="heading"><h1>{heading}</h1><div class="tools">"#);
     if !projects.is_empty() {
         body.push_str(r#"<div hidden class="views" role="group" aria-label="Project layout">

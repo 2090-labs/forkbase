@@ -182,6 +182,15 @@ create table if not exists tokens (
     kind text not null,
     expires_at integer not null
 );
+create table if not exists admin_audit (
+    id integer primary key autoincrement,
+    admin_email text not null,
+    action text not null,
+    target text not null,
+    detail text not null,
+    created_at integer not null
+);
+create index if not exists admin_audit_created on admin_audit(created_at desc);
 ";
 
 /// Columns added since the first release, each added to a registry that hasn't it.
@@ -244,6 +253,68 @@ pub struct Account {
     pub verified_at: Option<u64>,
 }
 
+#[derive(Clone, Debug)]
+pub struct AdminSummary {
+    pub total_accounts: u64,
+    pub verified_accounts: u64,
+    pub total_orgs: u64,
+    pub total_projects: u64,
+    pub awake: u64,
+    pub asleep: u64,
+    pub paused: u64,
+    pub failed: u64,
+    pub active_sessions: u64,
+    pub req_24h: u64,
+    pub err_24h: u64,
+    pub req_7d: u64,
+    pub err_7d: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdminAccount {
+    pub id: i64,
+    pub email: String,
+    pub name: String,
+    pub clerk_user_id: Option<String>,
+    pub created_at: u64,
+    pub verified_at: Option<u64>,
+    pub suspended_at: Option<u64>,
+    pub max_projects_override: Option<usize>,
+    pub org_count: u64,
+    pub project_count: u64,
+    pub active_sessions: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdminOrg {
+    pub id: i64,
+    pub name: String,
+    pub owner_email: String,
+    pub member_count: u64,
+    pub project_count: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdminAuditRow {
+    pub id: i64,
+    pub admin_email: String,
+    pub action: String,
+    pub target: String,
+    pub detail: String,
+    pub created_at: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AdminMcpGrant {
+    pub kind: &'static str,
+    pub id: i64,
+    pub client_name: String,
+    pub account_email: String,
+    pub org_name: String,
+    pub writable: bool,
+    pub expires_at: u64,
+}
+
 fn account_row(r: &Row) -> rusqlite::Result<Account> {
     Ok(Account {
         id: r.get(0)?,
@@ -274,6 +345,22 @@ impl Store {
                 db.execute_batch(&format!("alter table projects add column {col} {ty}"))?;
             }
         }
+        let acct_cols: Vec<String> = db
+            .prepare("select name from pragma_table_info('accounts')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !acct_cols.iter().any(|c| c == "clerk_user_id") {
+            db.execute_batch("alter table accounts add column clerk_user_id text")?;
+        }
+        if !acct_cols.iter().any(|c| c == "suspended_at") {
+            db.execute_batch("alter table accounts add column suspended_at integer")?;
+        }
+        if !acct_cols.iter().any(|c| c == "max_projects_override") {
+            db.execute_batch("alter table accounts add column max_projects_override integer")?;
+        }
+        db.execute_batch(
+            "create unique index if not exists accounts_clerk_user on accounts(clerk_user_id) where clerk_user_id is not null",
+        )?;
         // Older registries only gain owner_account in the migration above.
         db.execute_batch(
             "create index if not exists projects_by_account on projects(owner_account, id) where state <> 'deleted'",
@@ -480,6 +567,64 @@ impl Store {
             .optional()?)
     }
 
+    pub fn account_by_clerk_id(&self, clerk_user_id: &str) -> Result<Option<Account>> {
+        Ok(self
+            .db
+            .query_row(
+                &format!("select {ACCOUNT_COLS} from accounts where clerk_user_id = ?1"),
+                [clerk_user_id],
+                account_row,
+            )
+            .optional()?)
+    }
+
+    pub fn upsert_clerk_account(
+        &self,
+        clerk_user_id: &str,
+        email: &str,
+        name: &str,
+        now: u64,
+    ) -> Result<Account> {
+        if let Some(a) = self.account_by_clerk_id(clerk_user_id)? {
+            return Ok(a);
+        }
+        if let Some(mut existing) = self.account_by_email(email)? {
+            self.db.execute(
+                "update accounts set clerk_user_id = ?2, verified_at = coalesce(verified_at, ?3) where id = ?1",
+                params![existing.id, clerk_user_id, now as i64],
+            )?;
+            if existing.verified_at.is_none() {
+                existing.verified_at = Some(now);
+            }
+            if !name.trim().is_empty() {
+                let _ = self.db.execute(
+                    "insert or ignore into profiles(account, name) values (?1, ?2)",
+                    params![existing.id, name.trim()],
+                );
+            }
+            return Ok(existing);
+        }
+        self.db.execute(
+            "insert into accounts (email, password_hash, created_at, verified_at, clerk_user_id) \
+             values (?1, '', ?2, ?2, ?3)",
+            params![email, now as i64, clerk_user_id],
+        )?;
+        let id = self.db.last_insert_rowid();
+        if !name.trim().is_empty() {
+            let _ = self.db.execute(
+                "insert or ignore into profiles(account, name) values (?1, ?2)",
+                params![id, name.trim()],
+            );
+        }
+        Ok(Account {
+            id,
+            email: email.to_string(),
+            password_hash: String::new(),
+            created_at: now,
+            verified_at: Some(now),
+        })
+    }
+
     pub fn set_password(&self, account: i64, password_hash: &str) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         tx.execute("update accounts set password_hash = ?2 where id = ?1", params![account, password_hash])?;
@@ -504,6 +649,439 @@ impl Store {
             params![token_hash, account, csrf, now as i64, (now + ttl) as i64],
         )?;
         Ok(())
+    }
+
+    /// Keeps a matching `sessions` row for a Clerk session so project dashboard handoffs and revocations work identically.
+    pub fn upsert_clerk_session(&self, token_hash: &str, account: i64, csrf: &str, now: u64, ttl: u64) -> Result<()> {
+        self.db.execute(
+            "insert into sessions (token_hash, account_id, csrf, created_at, expires_at) values (?1, ?2, ?3, ?4, ?5) \
+             on conflict(token_hash) do update set expires_at = excluded.expires_at",
+            params![token_hash, account, csrf, now as i64, (now + ttl) as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Extends an active session's expiry (rolling window) so active users never hit sudden expiration.
+    pub fn touch_session(&self, token_hash: &str, now: u64, ttl: u64) -> Result<()> {
+        self.db.execute(
+            "update sessions set expires_at = ?2 where token_hash = ?1 and expires_at > ?3",
+            params![token_hash, (now + ttl) as i64, now as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Most recent non-deleted project where `account` is owner or org admin.
+    pub fn first_admin_project(&self, account: i64) -> Result<Option<Project>> {
+        let project = self
+            .db
+            .query_row(
+                &format!(
+                    "select {COLS} from projects where state <> 'deleted' and (
+                        owner_account = ?1 or org_id in (
+                            select id from organizations where owner = ?1
+                            union all
+                            select org from org_members where account = ?1 and role = 'admin'
+                        )
+                    ) order by id desc limit 1"
+                ),
+                [account],
+                row,
+            )
+            .optional()?;
+        project.map(finish).transpose()
+    }
+
+    pub fn revoke_account_sessions(&self, account: i64) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "delete from dashboard_access where session_hash in (select token_hash from sessions where account_id = ?1)",
+            [account],
+        )?;
+        tx.execute("delete from sessions where account_id = ?1", [account])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn is_account_suspended(&self, account: i64) -> bool {
+        self.db
+            .query_row(
+                "select suspended_at is not null from accounts where id = ?1",
+                [account],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    }
+
+    pub fn set_account_suspended(&self, account: i64, suspended: bool, now: u64) -> Result<()> {
+        self.db.execute(
+            "update accounts set suspended_at = ?2 where id = ?1",
+            params![account, suspended.then_some(now as i64)],
+        )?;
+        if suspended {
+            self.revoke_account_sessions(account)?;
+        }
+        Ok(())
+    }
+
+    pub fn account_project_limit(&self, account: i64, default_limit: usize) -> usize {
+        self.db
+            .query_row(
+                "select max_projects_override from accounts where id = ?1",
+                [account],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+            .map(|v| v.max(0) as usize)
+            .unwrap_or(default_limit)
+    }
+
+    pub fn set_account_project_limit(&self, account: i64, limit: Option<usize>) -> Result<()> {
+        self.db.execute(
+            "update accounts set max_projects_override = ?2 where id = ?1",
+            params![account, limit.map(|v| v as i64)],
+        )?;
+        Ok(())
+    }
+
+    pub fn log_admin_action(&self, admin_email: &str, action: &str, target: &str, detail: &str, now: u64) -> Result<()> {
+        self.db.execute(
+            "insert into admin_audit (admin_email, action, target, detail, created_at) values (?1, ?2, ?3, ?4, ?5)",
+            params![admin_email, action, target, detail, now as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn admin_audit_log(&self, limit: usize) -> Result<Vec<AdminAuditRow>> {
+        let mut st = self.db.prepare(
+            "select id, admin_email, action, target, detail, created_at from admin_audit order by id desc limit ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            Ok(AdminAuditRow {
+                id: r.get(0)?,
+                admin_email: r.get(1)?,
+                action: r.get(2)?,
+                target: r.get(3)?,
+                detail: r.get(4)?,
+                created_at: r.get::<_, i64>(5)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn admin_hourly_traffic(&self, now: u64, hours: u64) -> Result<Vec<(u64, u64, u64)>> {
+        let cur = now / 3600;
+        let start = cur.saturating_sub(hours.saturating_sub(1));
+        let mut st = self.db.prepare(
+            "select hour, coalesce(sum(requests),0), coalesce(sum(errors),0) from request_hours where hour >= ?1 group by hour order by hour asc",
+        )?;
+        let mut map = std::collections::HashMap::new();
+        for row in st.query_map([start as i64], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64))
+        })? {
+            let (h, reqs, errs) = row?;
+            map.insert(h, (reqs, errs));
+        }
+        Ok((start..=cur)
+            .map(|h| {
+                let (r, e) = map.get(&h).copied().unwrap_or((0, 0));
+                (h, r, e)
+            })
+            .collect())
+    }
+
+    pub fn admin_mcp_grants(&self, now: u64) -> Result<Vec<AdminMcpGrant>> {
+        let mut out = Vec::new();
+        let mut st1 = self.db.prepare(
+            "select t.id, t.client_name, coalesce(a.email,''), coalesce(o.name,''), t.writable, t.access_expires_at
+             from oauth_tokens t
+             left join accounts a on a.id = t.account
+             left join organizations o on o.id = t.org
+             where t.access_expires_at > ?1 or (t.refresh_expires_at is not null and t.refresh_expires_at > ?1)
+             order by t.id desc",
+        )?;
+        for r in st1.query_map([now as i64], |r| {
+            Ok(AdminMcpGrant {
+                kind: "oauth",
+                id: r.get(0)?,
+                client_name: r.get(1)?,
+                account_email: r.get(2)?,
+                org_name: r.get(3)?,
+                writable: r.get::<_, i64>(4)? != 0,
+                expires_at: r.get::<_, i64>(5)? as u64,
+            })
+        })? {
+            out.push(r?);
+        }
+        let mut st2 = self.db.prepare(
+            "select m.id, m.name, coalesce(a.email,''), coalesce(o.name,''), m.writable, m.expires_at
+             from mcp_access m
+             left join accounts a on a.id = m.account
+             left join organizations o on o.id = m.org
+             where m.expires_at > ?1
+             order by m.id desc",
+        )?;
+        for r in st2.query_map([now as i64], |r| {
+            Ok(AdminMcpGrant {
+                kind: "bearer",
+                id: r.get(0)?,
+                client_name: r.get(1)?,
+                account_email: r.get(2)?,
+                org_name: r.get(3)?,
+                writable: r.get::<_, i64>(4)? != 0,
+                expires_at: r.get::<_, i64>(5)? as u64,
+            })
+        })? {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn admin_revoke_mcp_grant(&self, kind: &str, id: i64) -> Result<()> {
+        match kind {
+            "oauth" => {
+                self.db.execute("delete from oauth_tokens where id = ?1", [id])?;
+            }
+            "bearer" => {
+                self.db.execute("delete from mcp_access where id = ?1", [id])?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn set_project_plan(&self, reference: &str, plan: &str) -> Result<bool> {
+        Ok(self.db.execute(
+            "update projects set plan = ?1 where ref = ?2 and state <> 'deleted'",
+            params![plan, reference],
+        )? == 1)
+    }
+
+    pub fn admin_account_detail(
+        &self,
+        id: i64,
+        now: u64,
+    ) -> Result<Option<(AdminAccount, Vec<(i64, String, String)>, Vec<Project>)>> {
+        let Some(account) = self.admin_accounts(now)?.into_iter().find(|a| a.id == id) else {
+            return Ok(None);
+        };
+        let mut orgs = Vec::new();
+        {
+            let mut st = self.db.prepare(
+                "select o.id, o.name, 'owner' from organizations o where o.owner = ?1
+                 union all
+                 select o.id, o.name, m.role from org_members m join organizations o on o.id = m.org where m.account = ?1
+                 order by 1 asc",
+            )?;
+            for r in st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+                orgs.push(r?);
+            }
+        }
+        let mut projects = Vec::new();
+        {
+            let mut st = self.db.prepare(&format!(
+                "select {COLS} from projects where owner_account = ?1 and state <> 'deleted' order by id desc"
+            ))?;
+            for r in st.query_map([id], row)? {
+                projects.push(finish(r?)?);
+            }
+        }
+        Ok(Some((account, orgs, projects)))
+    }
+
+    pub fn admin_audit_filtered(&self, prefix: &str, limit: usize) -> Result<Vec<AdminAuditRow>> {
+        let pat = format!("{prefix}%");
+        let mut st = self.db.prepare(
+            "select id, admin_email, action, target, detail, created_at from admin_audit
+             where (?1 = '' or action like ?2)
+             order by id desc limit ?3",
+        )?;
+        let rows = st.query_map(params![prefix, pat, limit as i64], |r| {
+            Ok(AdminAuditRow {
+                id: r.get(0)?,
+                admin_email: r.get(1)?,
+                action: r.get(2)?,
+                target: r.get(3)?,
+                detail: r.get(4)?,
+                created_at: r.get::<_, i64>(5)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Execute a strictly read-only SQLite query against the control-plane registry.
+    pub fn admin_readonly_sql(&self, sql: &str, max_rows: usize) -> Result<(Vec<String>, Vec<Vec<String>>, bool)> {
+        let trimmed = sql.trim().trim_end_matches(';').trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Enter a SQL query.");
+        }
+        if trimmed.contains(';') {
+            anyhow::bail!("Only a single read-only statement is allowed.");
+        }
+        let mut st = self.db.prepare(trimmed)?;
+        if !st.readonly() {
+            anyhow::bail!("Read-only queries only (SELECT / PRAGMA / EXPLAIN / WITH).");
+        }
+        let cols: Vec<String> = st.column_names().into_iter().map(String::from).collect();
+        let col_count = cols.len();
+        let mut out = Vec::new();
+        let mut truncated = false;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            if out.len() >= max_rows {
+                truncated = true;
+                break;
+            }
+            let mut vals = Vec::with_capacity(col_count);
+            for i in 0..col_count {
+                let s = match r.get_ref(i)? {
+                    rusqlite::types::ValueRef::Null => "NULL".to_string(),
+                    rusqlite::types::ValueRef::Integer(n) => n.to_string(),
+                    rusqlite::types::ValueRef::Real(f) => format!("{f:.4}"),
+                    rusqlite::types::ValueRef::Text(b) => String::from_utf8_lossy(b).into_owned(),
+                    rusqlite::types::ValueRef::Blob(b) => format!("<{} bytes>", b.len()),
+                };
+                vals.push(s);
+            }
+            out.push(vals);
+        }
+        Ok((cols, out, truncated))
+    }
+
+    pub fn admin_summary(&self, now: u64) -> Result<AdminSummary> {
+        let total_accounts: i64 = self.db.query_row("select count(*) from accounts", [], |r| r.get(0))?;
+        let verified_accounts: i64 = self.db.query_row(
+            "select count(*) from accounts where verified_at is not null",
+            [],
+            |r| r.get(0),
+        )?;
+        let total_orgs: i64 = self.db.query_row("select count(*) from organizations", [], |r| r.get(0))?;
+        let active_sessions: i64 = self.db.query_row(
+            "select count(*) from sessions where expires_at > ?1",
+            [now as i64],
+            |r| r.get(0),
+        )?;
+        let mut st = self
+            .db
+            .prepare("select state, count(*) from projects where state <> 'deleted' group by state")?;
+        let mut awake = 0u64;
+        let mut asleep = 0u64;
+        let mut paused = 0u64;
+        let mut failed = 0u64;
+        let mut total_projects = 0u64;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))? {
+            let (s, n) = row?;
+            total_projects += n;
+            match s.as_str() {
+                "awake" | "creating" => awake += n,
+                "asleep" => asleep += n,
+                "paused" => paused += n,
+                "failed" => failed += n,
+                _ => {}
+            }
+        }
+        let h24 = (now / 3600).saturating_sub(24) as i64;
+        let h7d = (now / 3600).saturating_sub(168) as i64;
+        let (req_24h, err_24h): (i64, i64) = self.db.query_row(
+            "select coalesce(sum(requests),0), coalesce(sum(errors),0) from request_hours where hour >= ?1",
+            [h24],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (req_7d, err_7d): (i64, i64) = self.db.query_row(
+            "select coalesce(sum(requests),0), coalesce(sum(errors),0) from request_hours where hour >= ?1",
+            [h7d],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(AdminSummary {
+            total_accounts: total_accounts as u64,
+            verified_accounts: verified_accounts as u64,
+            total_orgs: total_orgs as u64,
+            total_projects,
+            awake,
+            asleep,
+            paused,
+            failed,
+            active_sessions: active_sessions as u64,
+            req_24h: req_24h as u64,
+            err_24h: err_24h as u64,
+            req_7d: req_7d as u64,
+            err_7d: err_7d as u64,
+        })
+    }
+
+    pub fn admin_accounts(&self, now: u64) -> Result<Vec<AdminAccount>> {
+        let mut st = self.db.prepare(
+            "select a.id, a.email, coalesce(p.name, ''), a.clerk_user_id, a.created_at, a.verified_at,
+                a.suspended_at, a.max_projects_override,
+                (select count(*) from organizations o where o.owner = a.id)
+                  + (select count(*) from org_members m where m.account = a.id),
+                (select count(*) from projects pr where pr.owner_account = a.id and pr.state <> 'deleted'),
+                (select count(*) from sessions s where s.account_id = a.id and s.expires_at > ?1)
+             from accounts a
+             left join profiles p on p.account = a.id
+             order by a.id desc",
+        )?;
+        let rows = st.query_map([now as i64], |r| {
+            Ok(AdminAccount {
+                id: r.get(0)?,
+                email: r.get(1)?,
+                name: r.get(2)?,
+                clerk_user_id: r.get(3)?,
+                created_at: r.get::<_, i64>(4)? as u64,
+                verified_at: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+                suspended_at: r.get::<_, Option<i64>>(6)?.map(|v| v as u64),
+                max_projects_override: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as usize),
+                org_count: r.get::<_, i64>(8)? as u64,
+                project_count: r.get::<_, i64>(9)? as u64,
+                active_sessions: r.get::<_, i64>(10)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn admin_orgs(&self) -> Result<Vec<AdminOrg>> {
+        let mut st = self.db.prepare(
+            "select o.id, o.name, coalesce(a.email, ''),
+                1 + (select count(*) from org_members m where m.org = o.id),
+                (select count(*) from projects pr where pr.org_id = o.id and pr.state <> 'deleted')
+             from organizations o
+             left join accounts a on a.id = o.owner
+             order by o.id desc",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(AdminOrg {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                owner_email: r.get(2)?,
+                member_count: r.get::<_, i64>(3)? as u64,
+                project_count: r.get::<_, i64>(4)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn admin_projects(&self, now: u64) -> Result<Vec<(Project, String, u64, u64)>> {
+        let h24 = (now / 3600).saturating_sub(24) as i64;
+        let mut st = self.db.prepare(&format!(
+            "select {COLS},
+                coalesce((select name from organizations where id = projects.org_id), ''),
+                coalesce((select sum(requests) from request_hours where project = projects.ref and hour >= ?1), 0),
+                coalesce((select sum(errors) from request_hours where project = projects.ref and hour >= ?1), 0)
+             from projects where state <> 'deleted' order by id desc"
+        ))?;
+        let rows = st.query_map([h24], |r| {
+            let p = row(r)?;
+            let org_name: String = r.get(17)?;
+            let reqs: i64 = r.get(18)?;
+            let errs: i64 = r.get(19)?;
+            Ok((p, org_name, reqs as u64, errs as u64))
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (p, org_name, reqs, errs) = item?;
+            out.push((finish(p)?, org_name, reqs, errs));
+        }
+        Ok(out)
     }
 
     /// The account and CSRF token of an unexpired session.

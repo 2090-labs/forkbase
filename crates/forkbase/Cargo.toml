@@ -19,6 +19,7 @@ path = "src/lib.rs"
 
 [dependencies]
 argon2 = "0.5"
+ring.workspace = true
 hmac.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["full"] }

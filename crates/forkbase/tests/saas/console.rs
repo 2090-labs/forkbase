@@ -15,6 +15,7 @@ const SMTP: &str = "[mail]\nkind = \"smtp\"\nurl = \"smtp://unused\"\nuser = \"u
 struct Browser {
     router: u16,
     cookie: Option<String>,
+    project: Option<String>,
 }
 
 struct Page {
@@ -25,17 +26,16 @@ struct Page {
 
 impl Page {
     fn launch(&self) -> (String, String) {
-        assert_eq!(self.status, StatusCode::OK);
-        let r = self.body.split("action=\"http://").nth(1).unwrap().split('.').next().unwrap();
-        let code = self
-            .body
-            .split("name=code value=\"")
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .next()
-            .unwrap();
-        (r.into(), code.into())
+        assert_eq!(self.status, StatusCode::SEE_OTHER, "expected 303 dashboard redirect, got {}: {}", self.status, self.body);
+        let r = self
+            .headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|c| c.strip_prefix("fbc_project="))
+            .and_then(|c| c.split(';').next())
+            .expect("fbc_project cookie on launch");
+        (r.into(), self.location().into())
     }
 
     fn location(&self) -> &str {
@@ -48,32 +48,13 @@ impl Page {
     }
 }
 
-async fn project(router: u16, r: &str, path: &str, code: &str, key: &str) -> Page {
-    let client = hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build_http();
-    let req = Request::builder()
-        .uri(format!("http://127.0.0.1:{router}{path}"))
-        .method(if path.ends_with("/me") || path.starts_with("/dashboard/") {
-            "GET"
-        } else {
-            "POST"
-        })
-        .header("host", format!("{r}.test.local"))
-        .header("origin", "http://app.test.local")
-        .header("apikey", key)
-        .header("authorization", format!("Bearer {key}"))
-        .body(Full::new(Bytes::from(format!("code={code}"))))
-        .unwrap();
-    let (parts, body) = client.request(req).await.unwrap().into_parts();
-    Page {
-        status: parts.status,
-        headers: parts.headers,
-        body: String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap(),
-    }
-}
-
 impl Browser {
     fn new(router: u16) -> Browser {
-        Browser { router, cookie: None }
+        Browser {
+            router,
+            cookie: None,
+            project: None,
+        }
     }
 
     async fn go(&mut self, method: Method, path: &str, form: Option<&str>, origin: Option<&str>) -> Page {
@@ -84,8 +65,15 @@ impl Browser {
             .uri(format!("http://127.0.0.1:{}{path}", self.router))
             .header("host", CONSOLE)
             .header("x-real-ip", "203.0.113.7");
+        let mut cookies = Vec::new();
         if let Some(c) = &self.cookie {
-            req = req.header("cookie", format!("fbc_session={c}"));
+            cookies.push(format!("fbc_session={c}"));
+        }
+        if let Some(p) = &self.project {
+            cookies.push(format!("fbc_project={p}"));
+        }
+        if !cookies.is_empty() {
+            req = req.header("cookie", cookies.join("; "));
         }
         if let Some(o) = origin {
             req = req.header("origin", o);
@@ -98,9 +86,14 @@ impl Browser {
             .await
             .unwrap();
         let (status, headers) = (resp.status(), resp.headers().clone());
-        if let Some(c) = headers.get("set-cookie").and_then(|v| v.to_str().ok()) {
-            let v = c.strip_prefix("fbc_session=").unwrap().split(';').next().unwrap();
-            self.cookie = (!v.is_empty()).then(|| v.to_string());
+        for raw in headers.get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()) {
+            if let Some(rest) = raw.strip_prefix("fbc_session=") {
+                let v = rest.split(';').next().unwrap();
+                self.cookie = (!v.is_empty()).then(|| v.to_string());
+            } else if let Some(rest) = raw.strip_prefix("fbc_project=") {
+                let v = rest.split(';').next().unwrap();
+                self.project = (!v.is_empty()).then(|| v.to_string());
+            }
         }
         let body = String::from_utf8_lossy(&resp.into_body().collect().await.unwrap().to_bytes()).into_owned();
         Page { status, headers, body }
@@ -122,29 +115,31 @@ async fn dashboard_signout_ends_the_launch_session_and_its_sibling_grants() {
     a.post("/signup", "email=demo%40example.test&password=password123").await;
     let csrf = a.get("/projects").await.csrf();
     a.post("/organizations/new", &format!("csrf={csrf}&name=Studio")).await;
-    let mut keys = vec![];
-    for name in ["Atlas","Studio"] {
-        let (r, code) = a.post("/projects", &format!("csrf={csrf}&org=1&name={name}")).await.launch();
-        let opened = project(w.router, &r, "/_cloud/open", &code, "").await;
-        let key = opened.body.split("setItem('fb.key','").nth(1).unwrap().split('\'').next().unwrap();
-        keys.push((r,key.to_owned()));
+    let mut refs = vec![];
+    for name in ["Atlas", "Studio"] {
+        let (r, loc) = a.post("/projects", &format!("csrf={csrf}&org=1&name={name}")).await.launch();
+        assert_eq!(loc, "/dashboard/");
+        assert_eq!(a.get(&format!("/_p/{r}/platform/v1/me")).await.status, StatusCode::OK);
+        refs.push(r);
     }
     let mut other = Browser::new(w.router);
-    other.post("/signin","email=demo%40example.test&password=password123").await;
-    let (r,key) = &keys[0];
-    assert_eq!(project(w.router, &keys[1].0, "/_cloud/logout", "", key).await.status, StatusCode::NO_CONTENT);
-    assert_eq!(a.get("/projects").await.status, StatusCode::OK);
-    assert_eq!(project(w.router, r, "/_cloud/logout", "", key).await.status, StatusCode::NO_CONTENT);
-    for (host, token) in &keys {
-        assert_eq!(project(w.router, host, "/platform/v1/me", "", token).await.status, StatusCode::UNAUTHORIZED);
+    other.post("/signin", "email=demo%40example.test&password=password123").await;
+    let r = &refs[0];
+    // Signing out from inside the unified dashboard ends `a`'s session for both console and all project APIs,
+    // while keeping `other`'s independent browser session intact.
+    assert_eq!(a.post("/_cloud/logout", "").await.status, StatusCode::NO_CONTENT);
+    for pr in &refs {
+        assert_eq!(a.get(&format!("/_p/{pr}/platform/v1/me")).await.status, StatusCode::UNAUTHORIZED);
     }
-    assert_eq!(project(w.router,r,"/_cloud/signin","","").await.location(),"http://app.test.local/signin");
-    assert_eq!(a.get("/projects").await.location(),"/signin");
+    assert_eq!(a.get("/_cloud/signin").await.location(), "/signin");
+    assert_eq!(a.get("/projects").await.location(), "/signin");
     assert_eq!(a.get("/signin").await.status, StatusCode::OK);
     assert!(a.cookie.is_none());
+    assert!(a.project.is_none());
     assert_eq!(other.get("/projects").await.status, StatusCode::OK);
-    w.cloud.delete(r).await.unwrap();
-    w.cloud.delete(&keys[1].0).await.unwrap();
+    assert_eq!(other.get(&format!("/_p/{r}/platform/v1/me")).await.status, StatusCode::OK);
+    w.cloud.delete(&refs[0]).await.unwrap();
+    w.cloud.delete(&refs[1]).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -195,18 +190,11 @@ async fn organization_roles_and_revocation() {
         .header("host",CONSOLE).bearer_auth(credential)
         .json(&serde_json::json!({"jsonrpc":"2.0","method":"tools/list","id":1})).send();
     assert_eq!(check_mcp().await.unwrap().status(), StatusCode::OK);
-    let (_, code) = b.post(&format!("{path}/open"), &form).await.launch();
-    let opened = project(w.router, &r, "/_cloud/open", &code, "").await;
-    let token = opened
-        .body
-        .split("setItem('fb.key','")
-        .nth(1)
-        .unwrap()
-        .split('\'')
-        .next()
-        .unwrap();
+    let (opened_ref, loc) = b.post(&format!("{path}/open"), &form).await.launch();
+    assert_eq!(opened_ref, r);
+    assert_eq!(loc, "/dashboard/");
     assert_eq!(
-        project(w.router, &r, "/platform/v1/me", "", token).await.status,
+        b.get(&format!("/_p/{r}/platform/v1/me")).await.status,
         StatusCode::OK
     );
     a.post("/organizations/new", &format!("csrf={owner}&name=Private")).await;
@@ -223,14 +211,14 @@ async fn organization_roles_and_revocation() {
     );
     a.post("/organizations/remove", &remove).await;
     assert_eq!(
-        project(w.router, &r, "/platform/v1/me", "", token).await.status,
-        StatusCode::UNAUTHORIZED
+        b.get(&format!("/_p/{r}/platform/v1/me")).await.status,
+        StatusCode::FORBIDDEN
     );
     a.post("/organizations/members", &format!("{add}admin")).await;
     assert_eq!(check_mcp().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
-        project(w.router, &r, "/platform/v1/me", "", token).await.status,
-        StatusCode::UNAUTHORIZED
+        b.get(&format!("/_p/{r}/platform/v1/me")).await.status,
+        StatusCode::OK
     );
     assert_eq!(
         a.post(&format!("{path}/rename"), &format!("csrf={owner}&org=1&name=Garden"))
@@ -363,6 +351,7 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
         "{}",
         p.body
     );
+    assert!(p.body.contains(r#"<li aria-current="step"><span class="onb-mark">2</span>Email"#));
     let csrf = p.csrf();
     let made = a
         .post("/projects", &format!("csrf={csrf}&name=Shop&password=dashpass123"))
@@ -381,41 +370,29 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     let verify = link_in_mail(&w, "a@x.io", "Confirm your email");
     assert_eq!(a.get(&verify).await.location(), "/projects?m=verified");
     assert!(a.get(&verify).await.body.contains("expired"), "a link works once");
-    assert!(a.get("/projects").await.body.contains("Create an organization"));
+    let setup = a.get("/projects").await;
+    assert!(setup.body.contains("<h1>Create an organization</h1>"));
+    assert!(setup.body.contains(r#"<li aria-current="step"><span class="onb-mark">3</span>Organization"#));
+    assert!(setup.body.contains(r#"<label for=orgname>Organization name</label>"#));
     assert_eq!(
         a.post("/organizations/new", &format!("csrf={csrf}&name=Studio"))
             .await
             .location(),
         "/projects?org=1"
     );
+    let additional = a.get("/organizations/new?org=1").await;
+    assert!(additional.body.contains(r#"href="/organizations?org=1">Cancel</a>"#));
+    assert!(!additional.body.contains(r#"aria-label="Setup progress""#));
     let onboarding = a.get("/projects").await;
     assert!(onboarding.body.contains("Create your first project") && !onboarding.body.contains("name=password"));
-    let (r, code) = a.post("/projects", &format!("csrf={csrf}&name=Shop")).await.launch();
-    let exchange = |r, code| project(w.router, r, "/_cloud/open", code, "");
-    let opened = exchange(&r, &code).await;
-    assert_eq!(opened.status, StatusCode::OK);
-    assert!(opened.body.contains("location.replace('/dashboard/')"));
-    assert!(opened.body.contains("class=\"fb-window\"") && opened.body.contains("Back to projects"));
-    assert!(
-        opened.headers["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .contains("style-src 'nonce-")
-    );
-    let key = opened
-        .body
-        .split("setItem('fb.key','")
-        .nth(1)
-        .unwrap()
-        .split('\'')
-        .next()
-        .unwrap();
-    assert_eq!(exchange(&r, &code).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(project(w.router, &r, "/platform/v1/me", "", key).await.status, StatusCode::OK);
+    let (r, loc) = a.post("/projects", &format!("csrf={csrf}&name=Shop")).await.launch();
+    assert_eq!(loc, "/dashboard/");
+    let dash = a.get("/dashboard/").await;
+    assert_eq!(dash.status, StatusCode::OK);
+    assert!(dash.body.contains(&format!(r#"src="/_cloud/switch.js" data-ref="{r}""#)));
+    assert_eq!(a.get(&format!("/_p/{r}/platform/v1/me")).await.status, StatusCode::OK);
     let open = format!("/projects/{r}/open");
-    let (_, stale) = a.post(&open, &format!("csrf={csrf}")).await.launch();
-    w.clock.advance(61);
-    assert_eq!(exchange(&r, &stale).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(a.post(&open, &format!("csrf={csrf}")).await.launch(), (r.clone(), "/dashboard/".into()));
     let page = a.get(&format!("/projects/{r}?m=made")).await;
     assert!(page.body.contains("Your project is ready") && page.body.contains(&format!("http://{r}.test.local")));
     assert!(!page.body.contains(&format!("anon-{r}")) && !page.body.contains("svc"));
@@ -464,29 +441,23 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     assert_eq!(w.state(&r), "awake");
 
     // two projects at most
-    let (r2, code2) = a.post("/projects", &format!("csrf={csrf}&name=Blog")).await.launch();
+    let (r2, loc2) = a.post("/projects", &format!("csrf={csrf}&name=Blog")).await.launch();
+    assert_eq!(loc2, "/dashboard/");
     let host = format!("{r}.test.local");
-    assert!(w.get(&host, "/dashboard/", "text/html").await.1.contains("/_cloud/switch.js"));
-    assert!(w.get(&host, "/_cloud/switch.js", "*/*").await.1.contains("Switch project"));
+    // Tenant host (<ref>.test.local) redirects all /dashboard/* requests into unified console UI
+    assert_eq!(w.get(&host, "/dashboard/", "text/html").await.0, StatusCode::SEE_OTHER);
+    assert!(a.get("/_cloud/switch.js").await.body.contains("Switch project"));
     assert_eq!(w.get(&host, "/_cloud/projects", "text/html").await.0, StatusCode::SEE_OTHER);
     for path in ["/dashboard/settings/projects", "/dashboard/settings/projects/"] {
-        let response = project(w.router, &r, path, "", "").await;
+        let response = a.get(path).await;
         assert_eq!(response.status, StatusCode::SEE_OTHER);
-        assert_eq!(response.location(), format!("http://app.test.local/projects?from={r}"));
+        assert_eq!(response.location(), format!("/projects?from={r2}"));
     }
     let chooser = a.get(&format!("/projects?from={r}")).await.body;
     assert!(chooser.contains("Shop</h2><span class=current>Current") && chooser.contains(&format!("/projects/{r2}/open")));
     assert!(!b.get(&format!("/projects?from={r}")).await.body.contains("Shop"));
-    assert_eq!(exchange(&r, &code2).await.status, StatusCode::FORBIDDEN);
-    let second = exchange(&r2, &code2).await;
-    let key2 = second
-        .body
-        .split("setItem('fb.key','")
-        .nth(1)
-        .unwrap()
-        .split('\'')
-        .next()
-        .unwrap();
+    assert_eq!(b.get(&format!("/_p/{r2}/platform/v1/me")).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(a.get(&format!("/_p/{r2}/platform/v1/me")).await.status, StatusCode::OK);
     assert!(a.get("/projects").await.body.contains("Free plan limit reached"));
     let third = a
         .post("/projects", &format!("csrf={csrf}&name=Third&password=dashpass123"))
@@ -511,8 +482,8 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     );
     let (rb, _) = b.post("/projects", &format!("csrf={bcsrf}&name=Shop")).await.launch();
     assert_eq!(
-        project(w.router, &rb, "/platform/v1/me", "", key2).await.status,
-        StatusCode::UNAUTHORIZED
+        a.get(&format!("/_p/{rb}/platform/v1/me")).await.status,
+        StatusCode::FORBIDDEN
     );
     assert_ne!(r, rb);
     assert!(b.get(&format!("/projects/{rb}")).await.body.contains("API credentials"));
@@ -530,14 +501,11 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     assert_eq!(restored.launch().0, r);
     assert_eq!(w.state(&r), "awake");
 
-    assert_eq!(
-        project(w.router, &r, "/platform/v1/logout", "", key).await.status,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        project(w.router, &r, "/platform/v1/me", "", key).await.status,
-        StatusCode::UNAUTHORIZED
-    );
+    // Another session can end independently without affecting `a`'s active session.
+    let mut a2 = Browser::new(w.router);
+    a2.post("/signin", "email=a%40x.io&password=password123").await;
+    assert_eq!(a2.post(&format!("/_p/{r}/platform/v1/logout"), "").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(a2.get(&format!("/_p/{r}/platform/v1/me")).await.status, StatusCode::UNAUTHORIZED);
     // deleted only with its name typed
     let wrong = a
         .post(&format!("/projects/{r}/delete"), &format!("csrf={csrf}&confirm=shop"))
@@ -555,7 +523,7 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     assert_eq!(a.post("/signout", &format!("csrf={csrf}")).await.location(), "/signin");
     assert!(a.cookie.is_none());
     assert_eq!(
-        project(w.router, &r2, "/platform/v1/me", "", key2).await.status,
+        a.get(&format!("/_p/{r2}/platform/v1/me")).await.status,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(a.get("/projects").await.location(), "/signin");

@@ -7,6 +7,7 @@
 //! project with one never sleeps.
 
 use crate::saas::archive::{self, Archive};
+use crate::saas::clerk::ClerkAuth;
 use crate::saas::config::Config;
 use crate::saas::mail::Mailer;
 use crate::saas::runtime::{self, DATA_UID, RunSpec, Runtime};
@@ -131,6 +132,7 @@ type HourCounts = HashMap<(String, u64), (u64, u64)>;
 pub struct Cloud {
     traffic: Mutex<HourCounts>,
     pub config: Config,
+    pub clerk: Option<Arc<ClerkAuth>>,
     store: Mutex<Store>,
     runtime: Arc<dyn Runtime>,
     archive: Arc<dyn Archive>,
@@ -156,8 +158,18 @@ impl Cloud {
         mailer: Arc<dyn Mailer>,
         clock: Arc<dyn Clock>,
     ) -> Arc<Cloud> {
+        let clerk = config
+            .clerk
+            .as_ref()
+            .map(|c| {
+                Arc::new(
+                    ClerkAuth::from_config(c)
+                        .expect("invalid [clerk] configuration in saas.toml"),
+                )
+            });
         Arc::new(Cloud {
             config,
+            clerk,
             store: Mutex::new(store),
             traffic: Default::default(),
             runtime,
@@ -643,10 +655,10 @@ impl Cloud {
                     return Err(Invalid("Only the organization owner can create projects.".into()).into());
                 }
                 let have = s.quota_used(a)?;
-                if have >= self.config.max_projects_per_account {
+                let limit = s.account_project_limit(a, self.config.max_projects_per_account);
+                if have >= limit {
                     return Err(Invalid(format!(
-                        "an account has at most {} projects: delete one to make another",
-                        self.config.max_projects_per_account
+                        "an account has at most {limit} projects: delete one to make another",
                     ))
                     .into());
                 }

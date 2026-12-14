@@ -1,0 +1,64 @@
+/* Only style Clerk's public element classes, never its hidden verification input.
+   The card normally bleeds a pixel past its parent to overlap its own frame. */
+#clerk-auth{width:100%;min-width:0;min-height:260px}
+#clerk-auth:not([data-mode=signout]):empty::before{
+  content:"";display:block;height:228px;
+  background:linear-gradient(var(--bg-surface-200) 0 0) left top/68% 30px no-repeat,
+    linear-gradient(var(--bg-surface-100) 0 0) left 46px/84% 14px no-repeat,
+    linear-gradient(var(--bg-surface-100) 0 0) left 110px/100% var(--control-lg) no-repeat,
+    linear-gradient(var(--bg-surface-200) 0 0) left 176px/100% var(--control-lg) no-repeat;
+}
+#clerk-auth :is(.cl-rootBox,.cl-cardBox,.cl-card,.cl-footer){
+  width:100%;max-width:100%;min-width:0;margin:0;padding:0;
+  background:transparent;border:0;box-shadow:none;overflow:visible;
+}
+#clerk-auth .cl-card{gap:var(--space-8)}
+#clerk-auth .cl-header{align-items:flex-start;text-align:left;gap:0;width:100%}
+#clerk-auth .cl-header>div{gap:0;align-items:flex-start;width:100%}
+#clerk-auth :is(.cl-main,.cl-form){gap:var(--space-6)}
+#clerk-auth .cl-formFieldLabel{font-size:var(--text-sm);font-weight:500;color:var(--fg-light)}
+#clerk-auth :is(.cl-formFieldInput,.cl-identityPreview,.cl-otpCodeFieldInput){
+  box-sizing:border-box;border:1px solid var(--border-control);border-radius:var(--radius-md);
+  background:var(--bg-field);color:var(--fg);box-shadow:none;min-width:0;
+}
+#clerk-auth :is(.cl-formFieldInput,.cl-identityPreview){
+  width:100%;height:var(--control-lg);max-height:none;padding-inline:var(--space-3);font-size:var(--text-base);
+}
+#clerk-auth .cl-formFieldInputGroup .cl-formFieldInput{padding-right:var(--control-lg)}
+#clerk-auth .cl-formFieldInputShowPasswordButton{color:var(--fg-lighter);height:var(--control);width:var(--control)}
+#clerk-auth .cl-formFieldInput::placeholder{color:var(--fg-lighter)}
+#clerk-auth .cl-formFieldInput:hover{border-color:var(--border-strong)}
+#clerk-auth .cl-formFieldInput:focus,#clerk-auth .cl-otpCodeFieldInput[data-active=true]{
+  outline:0;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft);
+}
+#clerk-auth .cl-formFieldInput[aria-invalid=true],#clerk-auth .cl-otpCodeFieldInput.cl-invalid{
+  border-color:var(--destructive);box-shadow:0 0 0 2px var(--destructive-soft);
+}
+#clerk-auth .cl-identityPreview{margin-top:var(--space-4);justify-content:space-between;gap:var(--space-2);max-width:100%}
+#clerk-auth .cl-identityPreviewText{min-width:0;color:var(--fg-light);text-align:left}
+#clerk-auth .cl-identityPreviewEditButton{flex:none;color:var(--brand)}
+#clerk-auth :is(.cl-otpCodeField,.cl-otpCodeFieldInputContainer,.cl-otpCodeFieldInputContainer>div,.cl-otpCodeFieldInputs){width:100%;min-width:0}
+#clerk-auth .cl-otpCodeFieldInputs{display:flex;gap:var(--space-2);justify-content:space-between}
+#clerk-auth .cl-otpCodeFieldInput{
+  flex:1 1 0;width:var(--control-lg);min-width:var(--space-8);max-height:none;
+  height:clamp(var(--control-lg),6vw,54px);padding:0;
+  display:grid;place-items:center;font:500 var(--text-2xl)/1 var(--font-mono);font-variant-numeric:tabular-nums;
+}
+#clerk-auth .cl-otpCodeFieldInputContainer:focus-within .cl-otpCodeFieldInputs{
+  border-radius:var(--radius-md);outline:2px solid var(--brand-border);outline-offset:3px;
+}
+#clerk-auth .cl-formButtonPrimary{
+  min-height:var(--control-lg);border-radius:var(--radius-md);border:0;box-shadow:var(--btn-edge);
+  font-size:var(--text-base);font-weight:600;background:var(--brand-fill);color:var(--brand-ink);
+}
+#clerk-auth .cl-formButtonPrimary:not(:disabled):hover{background:var(--brand-fill-hover)}
+#clerk-auth .cl-footer{margin-top:var(--space-6);gap:var(--space-5)}
+#clerk-auth .cl-footerAction{padding:0;flex-wrap:wrap;justify-content:center}
+#clerk-auth :is(.cl-footerActionText,.cl-footerItem,.cl-formFieldHintText){color:var(--fg-lighter);font-size:var(--text-sm)}
+#clerk-auth :is(.cl-footerActionLink,.cl-formResendCodeLink,.cl-formFieldAction){color:var(--brand);font-size:var(--text-sm);font-weight:500}
+#clerk-auth .cl-formResendCodeLink:disabled{color:var(--fg-lighter);opacity:1}
+#clerk-auth .cl-footerItem{border-top:1px solid var(--border);background:transparent;padding:var(--space-4) 0 0}
+@media(max-width:720px){
+  #clerk-auth .cl-formFieldInput{font-size:var(--text-lg)}
+  #clerk-auth .cl-otpCodeFieldInputs{gap:var(--space-1)}
+}

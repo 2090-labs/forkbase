@@ -109,6 +109,11 @@ pub struct Config {
     pub archive: ArchiveConfig,
     #[serde(default)]
     pub mail: MailConfig,
+    #[serde(default)]
+    pub clerk: Option<ClerkConfig>,
+    /// Email addresses allowed to access the `/admin` operator panel on the console host.
+    #[serde(default)]
+    pub admin_emails: Vec<String>,
     #[serde(default = "d_plans")]
     pub plans: BTreeMap<String, Plan>,
 }
@@ -143,6 +148,16 @@ pub enum MailConfig {
         /// `Forkbase <noreply@forkbase.tech>`
         from: String,
     },
+}
+
+/// Clerk authentication settings for the SaaS console.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClerkConfig {
+    /// Clerk publishable key (`pk_test_...` or `pk_live_...`).
+    pub publishable_key: String,
+    /// Path to a file containing the Clerk secret key (`sk_test_...` or `sk_live_...`).
+    pub secret_key_file: PathBuf,
 }
 
 /// What a project on a plan gets.
@@ -291,6 +306,11 @@ impl Config {
 
     pub fn resident(&self, plan: &str) -> bool {
         self.local_development || self.plans.get(plan).or_else(|| self.plans.get("free")).is_some_and(|p| !p.sleeps)
+    }
+
+    pub fn is_admin(&self, email: &str) -> bool {
+        let e = email.trim();
+        !e.is_empty() && self.admin_emails.iter().any(|a| a.trim().eq_ignore_ascii_case(e))
     }
 
     pub fn check(&self) -> Result<()> {

@@ -2,6 +2,7 @@
 pub mod accounts;
 pub mod api;
 pub mod archive;
+pub mod clerk;
 pub mod config;
 pub mod console;
 pub mod hooks;
