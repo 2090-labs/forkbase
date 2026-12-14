@@ -687,10 +687,10 @@ pub(super) fn route(
                     ));
                 }
                 let token_table = if token_rows.is_empty() {
-                    r#"<p class="muted">No manual bearer tokens created for this organization.</p>"#.to_owned()
+                    r#"<p class="muted" style="margin:0">No manual bearer tokens created for this organization.</p>"#.to_owned()
                 } else {
                     format!(
-                        r#"<div class="card"><div class="scroll"><table class="ov-table"><thead><tr><th>Token name</th><th>Access</th><th class="right">Expires</th><th></th></tr></thead><tbody>{token_rows}</tbody></table></div></div>"#
+                        r#"<div class="mcp-table-wrap"><div class="scroll"><table class="ov-table"><thead><tr><th>Token name</th><th>Access</th><th class="right">Expires</th><th></th></tr></thead><tbody>{token_rows}</tbody></table></div></div>"#
                     )
                 };
                 let claude_cmd = format!("claude mcp add --transport http forkbase-cloud {mcp_url}");
@@ -713,22 +713,24 @@ pub(super) fn route(
                           <div class="fl"><span>MCP server URL</span><div class="secret"><code>{}</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
                           <div class="fl"><span>OAuth discovery metadata</span><div class="secret"><code>{}</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
                         </div>
-                        <div data-tabs>
-                          <div class="sh-tabs" role="tablist" aria-label="MCP client setup">
-                            <button type=button class="tab" role="tab" data-tab="claude" aria-selected="true">Claude Code (OAuth)</button>
-                            <button type=button class="tab" role="tab" data-tab="cursor" aria-selected="false">Cursor (OAuth)</button>
-                            <button type=button class="tab" role="tab" data-tab="codex" aria-selected="false">Codex (Bearer)</button>
+                        <div class="mcp-setup" data-tabs>
+                          <div class="mcp-setup-bar">
+                            <div class="sh-tabs" role="tablist" aria-label="MCP client setup">
+                              <button type=button class="tab" role="tab" data-tab="claude" aria-selected="true">Claude Code (OAuth)</button>
+                              <button type=button class="tab" role="tab" data-tab="cursor" aria-selected="false">Cursor (OAuth)</button>
+                              <button type=button class="tab" role="tab" data-tab="codex" aria-selected="false">Codex (Bearer)</button>
+                            </div>
                           </div>
-                          <div data-tab-panel="claude" style="margin-top:12px">
-                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span class="muted mono">Terminal · OAuth 2.1 auto-discovery</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
+                          <div data-tab-panel="claude">
+                            <div class="mcp-pane-head"><span class="muted mono">Terminal · OAuth 2.1 auto-discovery</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
                             <pre class="code">{}</pre>
                           </div>
-                          <div data-tab-panel="cursor" hidden style="margin-top:12px">
-                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span class="muted mono">.cursor/mcp.json · OAuth 2.1</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
+                          <div data-tab-panel="cursor" hidden>
+                            <div class="mcp-pane-head"><span class="muted mono">.cursor/mcp.json · OAuth 2.1</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
                             <pre class="code">{}</pre>
                           </div>
-                          <div data-tab-panel="codex" hidden style="margin-top:12px">
-                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span class="muted mono">~/.codex/config.toml · Bearer token</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
+                          <div data-tab-panel="codex" hidden>
+                            <div class="mcp-pane-head"><span class="muted mono">~/.codex/config.toml · Bearer token</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
                             <pre class="code">{}</pre>
                           </div>
                         </div>
@@ -738,7 +740,7 @@ pub(super) fn route(
                       <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Personal bearer tokens</h2><span class="sp"></span><span class="pill">{}</span></div>
                       <div class="ov-card-b">
                         <p class="muted" style="margin:0">For scripts or headless clients without a browser OAuth flow. Tokens expire in 30 days.</p>
-                        <form method=post action="/account/mcp" class="form-inline">{hidden}
+                        <form method=post action="/account/mcp" class="mcp-token-form">{hidden}
                           <div class="fl"><label for=client>Client name</label><input class="in" id=client name=name required maxlength=64 placeholder="CI runner or headless client"></div>
                           {access}
                           <button class="btn btn-primary">Create bearer token</button>
