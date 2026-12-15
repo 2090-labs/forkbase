@@ -996,106 +996,131 @@ fn page(_cloud: &Cloud, status: StatusCode, title: &str, who: Option<&Who>, body
     let nonce = util::token();
     let clerk_head = match (&_cloud.clerk, who.is_none()) {
         (Some(clerk), true) => format!(
-            r##"<script async crossorigin="anonymous" data-clerk-publishable-key="{}" src="{}"></script>
-            <script async crossorigin="anonymous" src="{}"></script>
+            r##"<script defer crossorigin="anonymous" data-clerk-publishable-key="{}" src="{}"></script>
+            <script defer crossorigin="anonymous" src="{}"></script>
             <script nonce="{nonce}">
-            window.addEventListener("load", async () => {{
-              const mount = document.getElementById("clerk-auth");
-              const unavailable = () => {{
-                if (!mount) return;
-                const alert = document.createElement("p");
-                alert.className = "note err";
-                alert.role = "alert";
-                alert.textContent = "Couldn’t load authentication. Check your connection and try again.";
-                const retry = document.createElement("button");
-                retry.className = "btn";
-                retry.textContent = "Try again";
-                retry.onclick = () => window.location.reload();
-                mount.replaceChildren(alert, retry);
-              }};
-              if (!window.Clerk) return unavailable();
-              const styles = getComputedStyle(document.documentElement);
-              const token = name => styles.getPropertyValue("--" + name).trim();
-              const appearance = {{
-                variables: {{
-                  colorPrimary: token("brand-fill"),
-                  colorPrimaryForeground: token("brand-ink"),
-                  colorBackground: token("bg"),
-                  colorForeground: token("fg"),
-                  colorMutedForeground: token("fg-lighter"),
-                  colorInput: token("bg-field"),
-                  colorInputForeground: token("fg"),
-                  colorBorder: token("border-control"),
-                  colorRing: token("brand-soft"),
-                  colorNeutral: token("fg"),
-                  colorDanger: token("destructive"),
-                  borderRadius: token("radius-md"),
-                  fontFamily: token("font-sans"),
-                  fontSize: token("text-base")
-                }},
-                options: {{
-                  socialButtonsPlacement: "top",
-                  socialButtonsVariant: "blockButton",
-                  showOptionalFields: false,
-                  shimmer: false
-                }},
-              }};
-              const ui = window.__internal_ClerkUICtor ? {{ ClerkUI: window.__internal_ClerkUICtor }} : undefined;
-              try {{
-                await window.Clerk.load({{ signInUrl: "/signin", signUpUrl: "/signup", appearance, ui }});
-              }} catch {{
-                return unavailable();
-              }}
-              const syncCookie = async () => {{
-                if (!window.Clerk.session) return false;
-                try {{
-                  const tok = await window.Clerk.session.getToken();
-                  if (!tok) return false;
-                  const sec = window.location.protocol === "https:" ? "; Secure" : "";
-                  document.cookie = "__session=" + tok + "; Path=/; SameSite=Lax" + sec;
-                  return true;
-                }} catch {{
-                  return false;
+            (() => {{
+              let booted = false;
+              const boot = async () => {{
+                if (booted) return;
+                booted = true;
+                const mount = document.getElementById("clerk-auth");
+                const unavailable = (msg) => {{
+                  if (!mount || mount.childElementCount > 0) return;
+                  const alert = document.createElement("p");
+                  alert.className = "note err";
+                  alert.role = "alert";
+                  alert.textContent = msg || "Couldn’t load authentication. If a browser shield or ad-blocker is active, allow Clerk for this site and try again.";
+                  const retry = document.createElement("button");
+                  retry.type = "button";
+                  retry.className = "btn";
+                  retry.textContent = "Try again";
+                  retry.onclick = () => window.location.reload();
+                  mount.replaceChildren(alert, retry);
+                }};
+                const watchdog = setTimeout(() => unavailable(), 12000);
+                if (!window.Clerk) {{
+                  clearTimeout(watchdog);
+                  return unavailable();
                 }}
-              }};
-              if (!mount) {{
-                await syncCookie();
-                setInterval(syncCookie, 45000);
-                return;
-              }}
-              const mode = mount.dataset.mode || "signin";
-              const next = mount.dataset.next || "/projects";
-              if (mode === "signout") {{
-                document.cookie = "__session=; Path=/; Max-Age=0; SameSite=Lax";
-                await window.Clerk.signOut({{ redirectUrl: "/signin" }});
-                window.location.replace("/signin");
-                return;
-              }}
-              if (window.Clerk.user) {{
-                const now = Date.now();
-                const last = Number(sessionStorage.getItem("fb_clerk_redir") || "0");
-                if (now - last < 4000) {{
-                  mount.innerHTML = '<div style="padding:16px 0;color:#ececea"><p style="margin:0 0 12px;color:#9a9a98">Could not complete sign-in session sync.</p><button type="button" id="fb-retry-signout" class="pri full">Sign out and try again</button></div>';
-                  document.getElementById("fb-retry-signout")?.addEventListener("click", async () => {{
-                    sessionStorage.removeItem("fb_clerk_redir");
-                    document.cookie = "__session=; Path=/; Max-Age=0; SameSite=Lax";
-                    await window.Clerk.signOut({{ redirectUrl: "/signin" }});
-                    window.location.replace("/signin");
-                  }});
+                const styles = getComputedStyle(document.documentElement);
+                const token = name => styles.getPropertyValue("--" + name).trim();
+                const appearance = {{
+                  variables: {{
+                    colorPrimary: token("brand-fill"),
+                    colorPrimaryForeground: token("brand-ink"),
+                    colorBackground: token("bg"),
+                    colorForeground: token("fg"),
+                    colorMutedForeground: token("fg-lighter"),
+                    colorInput: token("bg-field"),
+                    colorInputForeground: token("fg"),
+                    colorBorder: token("border-control"),
+                    colorRing: token("brand-soft"),
+                    colorNeutral: token("fg"),
+                    colorDanger: token("destructive"),
+                    borderRadius: token("radius-md"),
+                    fontFamily: token("font-sans"),
+                    fontSize: token("text-base")
+                  }},
+                  options: {{
+                    socialButtonsPlacement: "top",
+                    socialButtonsVariant: "blockButton",
+                    showOptionalFields: false,
+                    shimmer: false
+                  }},
+                }};
+                const ui = window.__internal_ClerkUICtor ? {{ ClerkUI: window.__internal_ClerkUICtor }} : undefined;
+                try {{
+                  await window.Clerk.load({{ signInUrl: "/signin", signUpUrl: "/signup", appearance, ui, telemetry: {{ disabled: true }} }});
+                }} catch {{
+                  clearTimeout(watchdog);
+                  return unavailable();
+                }}
+                const syncCookie = async () => {{
+                  if (!window.Clerk.session) return false;
+                  try {{
+                    const tok = await window.Clerk.session.getToken();
+                    if (!tok) return false;
+                    const sec = window.location.protocol === "https:" ? "; Secure" : "";
+                    document.cookie = "__session=" + tok + "; Path=/; SameSite=Lax" + sec;
+                    return true;
+                  }} catch {{
+                    return false;
+                  }}
+                }};
+                if (!mount) {{
+                  clearTimeout(watchdog);
+                  await syncCookie();
+                  setInterval(syncCookie, 45000);
                   return;
                 }}
-                await syncCookie();
-                sessionStorage.setItem("fb_clerk_redir", String(now));
-                window.location.replace(next);
-                return;
-              }}
-              sessionStorage.removeItem("fb_clerk_redir");
-              if (mode === "signup") {{
-                window.Clerk.mountSignUp(mount, {{ routing: "path", path: "/signup", signInUrl: "/signin", fallbackRedirectUrl: next, forceRedirectUrl: next }});
+                const mode = mount.dataset.mode || "signin";
+                const next = mount.dataset.next || "/projects";
+                if (mode === "signout") {{
+                  clearTimeout(watchdog);
+                  document.cookie = "__session=; Path=/; Max-Age=0; SameSite=Lax";
+                  try {{ await window.Clerk.signOut({{ redirectUrl: "/signin" }}); }} catch {{}}
+                  window.location.replace("/signin");
+                  return;
+                }}
+                if (window.Clerk.user) {{
+                  clearTimeout(watchdog);
+                  const now = Date.now();
+                  const last = Number(sessionStorage.getItem("fb_clerk_redir") || "0");
+                  if (now - last < 4000) {{
+                    mount.innerHTML = '<div style="padding:16px 0;color:#ececea"><p style="margin:0 0 12px;color:#9a9a98">Could not complete sign-in session sync.</p><button type="button" id="fb-retry-signout" class="pri full">Sign out and try again</button></div>';
+                    document.getElementById("fb-retry-signout")?.addEventListener("click", async () => {{
+                      sessionStorage.removeItem("fb_clerk_redir");
+                      document.cookie = "__session=; Path=/; Max-Age=0; SameSite=Lax";
+                      try {{ await window.Clerk.signOut({{ redirectUrl: "/signin" }}); }} catch {{}}
+                      window.location.replace("/signin");
+                    }});
+                    return;
+                  }}
+                  await syncCookie();
+                  sessionStorage.setItem("fb_clerk_redir", String(now));
+                  window.location.replace(next);
+                  return;
+                }}
+                sessionStorage.removeItem("fb_clerk_redir");
+                try {{
+                  if (mode === "signup") {{
+                    window.Clerk.mountSignUp(mount, {{ routing: "path", path: "/signup", signInUrl: "/signin", fallbackRedirectUrl: next, forceRedirectUrl: next }});
+                  }} else {{
+                    window.Clerk.mountSignIn(mount, {{ routing: "path", path: "/signin", signUpUrl: "/signup", fallbackRedirectUrl: next, forceRedirectUrl: next }});
+                  }}
+                  clearTimeout(watchdog);
+                }} catch {{
+                  clearTimeout(watchdog);
+                  unavailable();
+                }}
+              }};
+              if (document.readyState === "loading") {{
+                document.addEventListener("DOMContentLoaded", boot, {{ once: true }});
               }} else {{
-                window.Clerk.mountSignIn(mount, {{ routing: "path", path: "/signin", signUpUrl: "/signup", fallbackRedirectUrl: next, forceRedirectUrl: next }});
+                boot();
               }}
-            }});
+            }})();
             </script>"##,
             html(clerk.publishable_key()),
             html(&clerk.script_url()),
@@ -1114,7 +1139,7 @@ fn page(_cloud: &Cloud, status: StatusCode, title: &str, who: Option<&Who>, body
         let fapi = format!("https://{}", clerk.frontend_api());
         format!(
             "default-src 'self'; script-src 'self' 'nonce-{nonce}' {fapi} https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com; \
-             connect-src 'self' {fapi} https://*.clerk.accounts.dev https://*.clerk.com https://clerk-telemetry.com; \
+             connect-src 'self' {fapi} https://*.clerk.accounts.dev:* https://*.clerk.com:* https://clerk-telemetry.com; \
              img-src 'self' data: https://img.clerk.com {fapi}; \
              style-src 'self' 'unsafe-inline'; font-src 'self' data:; \
              frame-src 'self' {fapi} https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com; \
