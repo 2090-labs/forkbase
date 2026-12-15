@@ -191,92 +191,6 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener("pagehide", hide);
   }
 
-  // First-time guided walkthrough controller
-  const tour = document.getElementById("fb-tour");
-  if (tour) {
-    const steps = [...tour.querySelectorAll("[data-tour-step]")];
-    const segs = [...tour.querySelectorAll("[data-tour-jump]")];
-    const counter = document.getElementById("fb-tour-count");
-    let focusedEl = null;
-    const clearFocus = () => {
-      if (focusedEl) {
-        focusedEl.classList.remove("tour-focus");
-        focusedEl = null;
-      }
-    };
-    const showStep = idx => {
-      const i = Math.max(0, Math.min(steps.length - 1, idx));
-      clearFocus();
-      steps.forEach((el, k) => { el.hidden = k !== i; });
-      segs.forEach((el, k) => el.setAttribute("aria-current", String(k === i)));
-      if (counter) counter.textContent = `Step ${i + 1} / ${steps.length}`;
-      try { sessionStorage.setItem("fb.tour.step", String(i)); } catch {}
-      const active = steps[i];
-      const sel = active?.dataset.tourTarget || "";
-      if (sel) {
-        for (const s of sel.split(",")) {
-          const hit = document.querySelector(s.trim());
-          if (hit && hit.offsetParent !== null) {
-            focusedEl = hit;
-            hit.classList.add("tour-focus");
-            hit.scrollIntoView({ block: "nearest", behavior: "smooth" });
-            break;
-          }
-        }
-      }
-      const actionLink = active?.querySelector("[data-tour-action]");
-      if (actionLink && i === 1 && document.getElementById("name")) {
-        actionLink.onclick = e => {
-          e.preventDefault();
-          const inp = document.getElementById("name");
-          inp.focus();
-          inp.scrollIntoView({ block: "center", behavior: "smooth" });
-        };
-      } else if (actionLink && i === 3 && document.querySelector(".search-btn")) {
-        actionLink.onclick = e => {
-          e.preventDefault();
-          document.querySelector(".search-btn")?.click();
-        };
-      } else if (actionLink) {
-        actionLink.onclick = null;
-      }
-    };
-    let initial = Number(tour.dataset.tourDefault || "0");
-    try {
-      const saved = sessionStorage.getItem("fb.tour.step");
-      if (saved !== null) {
-        const n = Number(saved);
-        if (!Number.isNaN(n) && n >= 0 && n < steps.length) initial = n;
-      }
-    } catch {}
-    showStep(initial);
-    segs.forEach(b => { b.onclick = () => showStep(Number(b.dataset.tourJump)); });
-    tour.querySelectorAll("[data-tour-next]").forEach(b => {
-      b.onclick = () => {
-        const cur = steps.findIndex(s => !s.hidden);
-        showStep(cur + 1);
-      };
-    });
-    tour.querySelectorAll("[data-tour-prev]").forEach(b => {
-      b.onclick = () => {
-        const cur = steps.findIndex(s => !s.hidden);
-        showStep(cur - 1);
-      };
-    });
-    const doneForm = tour.querySelector("[data-tour-dismiss]");
-    if (doneForm) {
-      doneForm.addEventListener("submit", async event => {
-        event.preventDefault();
-        clearFocus();
-        tour.hidden = true;
-        try { sessionStorage.removeItem("fb.tour.step"); } catch {}
-        const body = new URLSearchParams(new FormData(doneForm));
-        body.set("async", "1");
-        try { await fetch("/tour/complete", { method: "POST", body }); } catch {}
-      });
-    }
-  }
-
   // Transitions can finish while the dashboard is loading. Preserve open forms.
   shell.querySelectorAll("[data-watch]").forEach(node => {
     let attempts = 0;
@@ -339,3 +253,90 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("pagehide", clear);
   document.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
 })();
+
+// Guided walkthrough runs on every authenticated view, including .setup (first login) and .console/.admin-mode.
+document.addEventListener("DOMContentLoaded", () => {
+  const tour = document.getElementById("fb-tour");
+  if (!tour) return;
+  const steps = [...tour.querySelectorAll("[data-tour-step]")];
+  const segs = [...tour.querySelectorAll("[data-tour-jump]")];
+  const counter = document.getElementById("fb-tour-count");
+  let focusedEl = null;
+  const clearFocus = () => {
+    if (focusedEl) {
+      focusedEl.classList.remove("tour-focus");
+      focusedEl = null;
+    }
+  };
+  const showStep = idx => {
+    const i = Math.max(0, Math.min(steps.length - 1, idx));
+    clearFocus();
+    steps.forEach((el, k) => { el.hidden = k !== i; });
+    segs.forEach((el, k) => el.setAttribute("aria-current", String(k === i)));
+    if (counter) counter.textContent = `Step ${i + 1} / ${steps.length}`;
+    try { sessionStorage.setItem("fb.tour.step", String(i)); } catch {}
+    const active = steps[i];
+    const sel = active?.dataset.tourTarget || "";
+    if (sel) {
+      for (const s of sel.split(",")) {
+        const hit = document.querySelector(s.trim());
+        if (hit && hit.offsetParent !== null) {
+          focusedEl = hit;
+          hit.classList.add("tour-focus");
+          hit.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          break;
+        }
+      }
+    }
+    const actionLink = active?.querySelector("[data-tour-action]");
+    if (actionLink && i === 1 && document.getElementById("name")) {
+      actionLink.onclick = e => {
+        e.preventDefault();
+        const inp = document.getElementById("name");
+        inp.focus();
+        inp.scrollIntoView({ block: "center", behavior: "smooth" });
+      };
+    } else if (actionLink && i === 3 && document.querySelector(".search-btn")) {
+      actionLink.onclick = e => {
+        e.preventDefault();
+        document.querySelector(".search-btn")?.click();
+      };
+    } else if (actionLink) {
+      actionLink.onclick = null;
+    }
+  };
+  let initial = Number(tour.dataset.tourDefault || "0");
+  try {
+    const saved = sessionStorage.getItem("fb.tour.step");
+    if (saved !== null) {
+      const n = Number(saved);
+      if (!Number.isNaN(n) && n >= 0 && n < steps.length) initial = n;
+    }
+  } catch {}
+  showStep(initial);
+  segs.forEach(b => { b.onclick = () => showStep(Number(b.dataset.tourJump)); });
+  tour.querySelectorAll("[data-tour-next]").forEach(b => {
+    b.onclick = () => {
+      const cur = steps.findIndex(s => !s.hidden);
+      showStep(cur + 1);
+    };
+  });
+  tour.querySelectorAll("[data-tour-prev]").forEach(b => {
+    b.onclick = () => {
+      const cur = steps.findIndex(s => !s.hidden);
+      showStep(cur - 1);
+    };
+  });
+  const doneForm = tour.querySelector("[data-tour-dismiss]");
+  if (doneForm) {
+    doneForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      clearFocus();
+      tour.hidden = true;
+      try { sessionStorage.removeItem("fb.tour.step"); } catch {}
+      const body = new URLSearchParams(new FormData(doneForm));
+      body.set("async", "1");
+      try { await fetch("/tour/complete", { method: "POST", body }); } catch {}
+    });
+  }
+});

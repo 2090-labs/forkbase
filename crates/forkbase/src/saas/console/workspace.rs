@@ -262,8 +262,8 @@ fn field(w: &Who) -> String {
     format!(r#"<input type=hidden name=csrf value="{}">{org}"#, html(&w.csrf))
 }
 
-fn walkthrough(cloud: &Cloud, w: &Who) -> String {
-    if admin::is_admin_path(&w.path) || cloud.store().is_tour_done(w.account.id) {
+pub(super) fn walkthrough(cloud: &Cloud, w: &Who) -> String {
+    if cloud.store().is_tour_done(w.account.id) {
         return String::new();
     }
     let has_org = !w.orgs.is_empty();
@@ -316,7 +316,7 @@ fn walkthrough(cloud: &Cloud, w: &Who) -> String {
         (
             "Launch Dashboard & search",
             "Open any project's unified Dashboard for Table Editor, SQL, Auth, and Approvals — or press Cmd/Ctrl+K anywhere to jump fast.",
-            ".search-btn, .project .primary, header .who",
+            ".search-btn, .project .primary, header .who, .adm-nav a",
             format!("/projects{q}"),
             "Open Command Search",
             false,

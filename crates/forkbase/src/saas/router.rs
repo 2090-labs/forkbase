@@ -388,7 +388,7 @@ fn strip_hop_by_hop(h: &mut HeaderMap, upgrade: Option<&HeaderValue>) {
 
 async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<Incoming>) -> Response<Out> {
     let (auth, minted_cookie) = crate::saas::console::authenticate(cloud, &req).await;
-    let Some((account, _, _)) = auth else {
+    let Some((account, csrf, _)) = auth else {
         let pq = req.uri().path_and_query().map_or("/dashboard/", |x| x.as_str());
         let to = format!("/signin?next={}", crate::saas::util::encode(pq));
         let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
@@ -432,8 +432,13 @@ async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<
         return r;
     };
     let reference = project.reference.clone();
+    let tour_attrs = if cloud.store().is_tour_done(account.id) {
+        String::new()
+    } else {
+        format!(r#" data-tour="1" data-csrf="{}""#, crate::saas::util::html(&csrf))
+    };
     let script = format!(
-        r#"<script src="/_cloud/switch.js" data-ref="{}" data-name="{}" data-pub="{}"></script>"#,
+        r#"<script src="/_cloud/switch.js" data-ref="{}" data-name="{}" data-pub="{}"{tour_attrs}></script>"#,
         crate::saas::util::html(&reference),
         crate::saas::util::html(&project.name),
         crate::saas::util::html(&cloud.config.project_url(&reference)),

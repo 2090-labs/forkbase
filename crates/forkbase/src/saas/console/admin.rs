@@ -154,6 +154,7 @@ pub fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str) -> Str
             <button type="button" class="btn btn-ghost btn-sm" aria-label="Close search"><kbd>ESC</kbd></button></div>
             <nav>{results}<p class="p-empty" hidden>No matches</p></nav>
           </dialog>
+          {tour}
         </div>"#,
         menu = icon("menu"),
         back = icon("back"),
@@ -162,6 +163,7 @@ pub fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str) -> Str
         shield = icon("shield"),
         sliders = icon("sliders"),
         logout = icon("logout"),
+        tour = super::workspace::walkthrough(cloud, w),
     )
 }
 
