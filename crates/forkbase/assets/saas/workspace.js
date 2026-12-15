@@ -66,6 +66,24 @@ document.addEventListener("DOMContentLoaded", () => {
       };
     });
   }
+  for (const nameInput of shell.querySelectorAll("[data-slug-source]")) {
+    const out = shell.querySelector(nameInput.dataset.slugSource);
+    const chips = [...shell.querySelectorAll("[data-fill-target]")];
+    const updatePreview = () => {
+      const clean = nameInput.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      if (out) out.textContent = clean || "my-app";
+      chips.forEach(c => c.setAttribute("aria-pressed", String(nameInput.value.trim() === c.dataset.fillValue)));
+    };
+    nameInput.addEventListener("input", updatePreview);
+    chips.forEach(chip => {
+      chip.onclick = () => {
+        nameInput.value = chip.dataset.fillValue || "";
+        updatePreview();
+        nameInput.focus();
+      };
+    });
+    updatePreview();
+  }
   const toggle = shell.querySelector(".nav-toggle");
   const nav = shell.querySelector("#side");
   const setMenu = open => {

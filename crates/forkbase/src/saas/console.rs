@@ -1372,8 +1372,9 @@ fn project_card(cloud: &Cloud, w: &Who, p: &Project, current: bool, detail: bool
     } else {
         format!(r#"<a href="/projects/{r}" aria-label="Settings for {name}">Settings {ARROW}</a>"#)
     };
+    let filter_key = html(&format!("{} {} {}", p.name, p.reference, state));
     format!(
-        r#"<li class="project" data-state="{state}">
+        r#"<li class="project" data-state="{state}" data-filter-item="{filter_key}">
         <div class="scape">
             <canvas aria-hidden="true" data-seed="{}"></canvas>
             <div class="title"><h2>{name}</h2>{badge}{}</div>
@@ -1414,7 +1415,10 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
     let limit = cloud.store().account_project_limit(org.owner, c.max_projects_per_account);
     let available = live < limit;
     let can_add = available && w.account.verified_at.is_some() && org.owner == w.account.id;
-    let mut body = format!(r#"<div class="heading"><h1>{heading}</h1><div class="tools">"#);
+    let org_name = html(&org.name);
+    let mut body = format!(
+        r#"<div class="heading"><div><h1>{heading}</h1><p class="heading-sub">{org_name} · {live} of {limit} hosted project slots used</p></div><div class="tools">"#
+    );
     if !projects.is_empty() {
         body.push_str(r#"<div hidden class="views" role="group" aria-label="Project layout">
             <button type="button" class="icon" aria-label="Card view" title="Card view" aria-pressed="true">
@@ -1440,24 +1444,108 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
         ));
     }
     if !projects.is_empty() {
-        body.push_str("<ul class=projects>");
+        let mut c_awake = 0usize;
+        let mut c_asleep = 0usize;
+        let mut c_paused = 0usize;
+        for p in &projects {
+            match state_of(cloud, p).as_str() {
+                "awake" | "busy" | "creating" => c_awake += 1,
+                "asleep" => c_asleep += 1,
+                "paused" => c_paused += 1,
+                _ => {}
+            }
+        }
+        body.push_str(&format!(
+            r##"<div class="fleet-bar">
+              <div class="chip-group" role="group" aria-label="Filter projects by state">
+                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="all" aria-pressed="true">All ({})</button>
+                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="awake" aria-pressed="false">Awake ({c_awake})</button>
+                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="asleep" aria-pressed="false">Asleep ({c_asleep})</button>
+                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="paused" aria-pressed="false">Paused ({c_paused})</button>
+              </div>
+              <label class="field" style="width:230px;height:var(--control-sm)">{}<input type="search" placeholder="Filter projects…" aria-label="Filter projects" data-filter="#fleet-projects"></label>
+            </div>
+            <ul class=projects id="fleet-projects">"##,
+            projects.len(),
+            workspace::glyph("search"),
+        ));
         for p in &projects {
             body.push_str(&project_card(cloud, w, p, Some(p.reference.as_str()) == from, false));
         }
         body.push_str("</ul>");
     }
     if can_add {
-        let title = if projects.is_empty() {
-            "Create your first project"
+        if projects.is_empty() {
+            let scheme = &c.url_scheme;
+            let domain = html(&c.base_domain);
+            let port_sfx = c.url_port.map(|p| format!(":{p}")).unwrap_or_default();
+            body.push_str(&format!(
+                r##"<section id="new-project" class="card ov-card first visible">
+                  <div class="ov-card-h">
+                    <h2 id="create-title">Create your first project</h2>
+                    <span class="sp"></span>
+                    <span class="pill brand">Chronos engine</span>
+                  </div>
+                  <form method=post action=/projects class="prov-body">
+                    <input type=hidden name=org value="{org_id}"><input type=hidden name=csrf value="{}">
+                    <div class="fl">
+                      <label for=name>Project name</label>
+                      <div class="prov-form-row">
+                        <input class="in" id=name name=name required maxlength=64 value="{draft}" placeholder="My agent app" autocomplete=off data-slug-source="#prov-slug">
+                        <button class="btn btn-primary">Create project{ARROW}</button>
+                      </div>
+                    </div>
+                    <div class="prov-presets">
+                      <span>Templates:</span>
+                      <button type=button class="prov-chip" data-fill-target data-fill-value="Agent Backend">Agent Backend</button>
+                      <button type=button class="prov-chip" data-fill-target data-fill-value="SaaS App">SaaS App</button>
+                      <button type=button class="prov-chip" data-fill-target data-fill-value="RAG Knowledge Base">RAG Knowledge Base</button>
+                      <button type=button class="prov-chip" data-fill-target data-fill-value="Customer Support Bot">Customer Support Bot</button>
+                    </div>
+                    <div class="prov-url-bar">
+                      <div class="prov-url-host">
+                        <span class="muted">Endpoint:</span>
+                        <code>{scheme}://<strong id="prov-slug">my-agent-app</strong>.{domain}{port_sfx}</code>
+                      </div>
+                      <div class="prov-routes">
+                        <code>/rest/v1</code>
+                        <code>/auth/v1</code>
+                        <code>/agents/v1</code>
+                        <code>/mcp</code>
+                      </div>
+                    </div>
+                  </form>
+                  <div class="prov-stack">
+                    <div class="prov-cap">
+                      <div class="prov-cap-h">{}<span>REST, Auth &amp; Storage</span></div>
+                      <p>Drop-in Postgres API compatible with <code>supabase-js</code> and <code>supabase-py</code>, with RLS out of the box.</p>
+                    </div>
+                    <div class="prov-cap">
+                      <div class="prov-cap-h">{}<span>Copy-on-Write Branches</span></div>
+                      <p>Every AI agent task gets an isolated branch. Merge policies auto-merge safe writes and hold risky diffs.</p>
+                    </div>
+                    <div class="prov-cap">
+                      <div class="prov-cap-h">{}<span>OAuth 2.1 MCP &amp; Jobs</span></div>
+                      <p>Connect Claude Code, Cursor, or Codex directly to <code>/mcp</code> and run scheduled workers in container.</p>
+                    </div>
+                  </div>
+                </section>"##,
+                html(&w.csrf),
+                workspace::glyph("db"),
+                workspace::glyph("branches"),
+                workspace::glyph("plug"),
+            ));
         } else {
-            "New project"
-        };
-        let blocked = if error.is_empty() { "" } else { " visible" };
-        body.push_str(&format!(r#"<section id="new-project" class="card first{blocked}">
-            <h2 id="create-title">{title}</h2><p class=muted>Choose a name. Your dashboard opens automatically.</p>
-            <form method=post action=/projects><input type=hidden name=org value="{org_id}"><input type=hidden name=csrf value="{}">
-            <div class=row><div><label for=name>Project name</label><input id=name name=name required maxlength=64 value="{draft}" placeholder="My app" autocomplete=off></div>
-            <div class=go><button class=pri>Create project{ARROW}</button></div></div></form></section>"#, html(&w.csrf)));
+            let blocked = if error.is_empty() { "" } else { " visible" };
+            body.push_str(&format!(
+                r#"<section id="new-project" class="card first{blocked}" style="padding:28px">
+                <h2 id="create-title">New project</h2><p class=muted>Choose a name. Your dashboard opens automatically.</p>
+                <form method=post action=/projects><input type=hidden name=org value="{org_id}"><input type=hidden name=csrf value="{}">
+                <div class=row><div><label for=name>Project name</label><input id=name name=name required maxlength=64 value="{draft}" placeholder="My app" autocomplete=off></div>
+                <div class=go><button class=pri>Create project{ARROW}</button></div></div></form></section>"#,
+                html(&w.csrf)
+            ));
+        }
     }
     if projects.is_empty() && !can_add {
         body.push_str(
@@ -1474,11 +1562,26 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
     } else {
         ("Projects in this organization", projects.len().to_string(), 0)
     };
+    let free_plan = c.plans.get("free");
+    let mem_spec = free_plan.map(|p| format!("{} MB", p.memory_mb)).unwrap_or_else(|| "Shared".into());
+    let cpu_spec = free_plan.map(|p| format!("{:.2} vCPU", p.cpus)).unwrap_or_else(|| "Shared".into());
+    let disk_spec = format!("{} MB", c.disk_quota_mb);
+    let mode_spec = if c.resident("free") {
+        "Always awake".to_string()
+    } else {
+        format!("Sleep {}", span(c.sleep_after_s))
+    };
     body.push_str(&format!(
         r#"</div><aside class="plan">
         <div class="plan-head"><h2>Account usage</h2><span>Free plan</span></div>
         <div class="quota">{scope} <b>{count}</b></div>
-        <div class="meter" aria-hidden="true" {hide_meter}><div style="width:{percent}%"></div></div>"#
+        <div class="meter" aria-hidden="true" {hide_meter}><div style="width:{percent}%"></div></div>
+        <div class="plan-specs">
+          <div class="plan-spec"><span>Memory</span><strong>{mem_spec}</strong></div>
+          <div class="plan-spec"><span>CPU</span><strong>{cpu_spec}</strong></div>
+          <div class="plan-spec"><span>Disk quota</span><strong>{disk_spec}</strong></div>
+          <div class="plan-spec"><span>Policy</span><strong>{mode_spec}</strong></div>
+        </div>"#
     ));
     if !available && org.owner == w.account.id {
         body.push_str("<p class=cap>Free plan limit reached.</p>");
@@ -1489,30 +1592,39 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
         } else {
             ("Project runtime", "Run functions and scheduled jobs in the project container.")
         };
-        body.push_str(&format!(r##"<section class="lifecycle local"><h2>{title}</h2>
-        <div>{}<p><b>Always awake</b>Idle projects stay online for scheduled jobs.</p></div>
-        <div>{}<p><b>Project branches</b>Test changes in a separate database.</p></div>
-        <div>{}<p><b>Function workers</b>{advice}</p></div>
-        </section>"##,workspace::glyph("jobs"),workspace::glyph("branches"),workspace::glyph("functions")));
-        if org.admin() {
-            body.push_str(&format!(r#"<a class="mcp-link" href="/account?org={}#mcp">{} MCP connections {ARROW}</a>"#,org.id,workspace::glyph("plug")));
-        }
-        body.push_str("</aside></div>");
+        body.push_str(&format!(
+            r##"<section class="lifecycle local"><h2>{title}</h2>
+            <div>{}<p><b>Always awake</b>Idle projects stay online for scheduled jobs.</p></div>
+            <div>{}<p><b>Project branches</b>Test changes in a separate database.</p></div>
+            <div>{}<p><b>Function workers</b>{advice}</p></div>
+            </section>"##,
+            workspace::glyph("jobs"),
+            workspace::glyph("branches"),
+            workspace::glyph("functions")
+        ));
     } else {
-    body.push_str(&format!(
-        r#"<section class="lifecycle"><h2>Project lifecycle</h2>
-        <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg>
-        <p><b>Sleep after {}</b>Idle projects wake on the next request.</p></div>
-        <div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></svg>
-        <p><b>Pause after {}</b>Restore a paused project to bring it back online.</p></div>
-        <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v5H3zm2 5v11h14V9m-9 4h4"/></svg>
-        <p><b>Data retention</b>Cloud keeps paused projects for {} before deletion.</p></div>
-        </section></aside></div>"#,
-        span(c.sleep_after_s),
-        span(c.pause_after_s),
-        span(c.delete_after_s)
-    ));
+        body.push_str(&format!(
+            r#"<section class="lifecycle"><h2>Project lifecycle</h2>
+            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg>
+            <p><b>Sleep after {}</b>Idle projects wake on the next request.</p></div>
+            <div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></svg>
+            <p><b>Pause after {}</b>Restore a paused project to bring it back online.</p></div>
+            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v5H3zm2 5v11h14V9m-9 4h4"/></svg>
+            <p><b>Data retention</b>Cloud keeps paused projects for {} before deletion.</p></div>
+            </section>"#,
+            span(c.sleep_after_s),
+            span(c.pause_after_s),
+            span(c.delete_after_s)
+        ));
     }
+    if org.admin() {
+        body.push_str(&format!(
+            r#"<a class="mcp-link" href="/account?org={}#mcp">{} MCP connections {ARROW}</a>"#,
+            org.id,
+            workspace::glyph("plug")
+        ));
+    }
+    body.push_str("</aside></div>");
     page(cloud, StatusCode::OK, "Your projects", Some(w), &body)
 }
 
