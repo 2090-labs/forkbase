@@ -358,6 +358,9 @@ impl Store {
         if !acct_cols.iter().any(|c| c == "max_projects_override") {
             db.execute_batch("alter table accounts add column max_projects_override integer")?;
         }
+        if !acct_cols.iter().any(|c| c == "tour_done_at") {
+            db.execute_batch("alter table accounts add column tour_done_at integer")?;
+        }
         db.execute_batch(
             "create unique index if not exists accounts_clerk_user on accounts(clerk_user_id) where clerk_user_id is not null",
         )?;
@@ -639,6 +642,24 @@ impl Store {
         self.db.execute(
             "update accounts set verified_at = coalesce(verified_at, ?2) where id = ?1",
             params![account, now as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_tour_done(&self, account: i64) -> bool {
+        self.db
+            .query_row(
+                "select tour_done_at is not null from accounts where id = ?1",
+                [account],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(true)
+    }
+
+    pub fn set_tour_done(&self, account: i64, done_at: Option<u64>) -> Result<()> {
+        self.db.execute(
+            "update accounts set tour_done_at = ?2 where id = ?1",
+            params![account, done_at.map(|v| v as i64)],
         )?;
         Ok(())
     }

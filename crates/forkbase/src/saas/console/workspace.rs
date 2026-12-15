@@ -64,12 +64,13 @@ pub(super) fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str)
     let csrf = html(&w.csrf);
     let q = suffix(w);
     if w.orgs.is_empty() && matches!(w.path.as_str(), "/projects" | "/organizations/new") {
+        let tour = walkthrough(cloud, w);
         return format!(
             r#"<div class="setup">
               <header>{logo}<div class="who">{theme}
                 <form method=post action=/signout><input type=hidden name=csrf value="{csrf}"><button class="btn btn-ghost">Sign out</button></form>
               </div></header>
-              <main>{body}</main>
+              <main>{body}</main>{tour}
             </div>"#
         );
     }
@@ -216,6 +217,7 @@ pub(super) fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str)
               <a href="/organizations{q}" class="pop-item">{org_ic}<span>Organization settings</span></a>
               <a href="/usage{q}" class="pop-item">{usage_ic}<span>Usage &amp; billing</span></a>
               <div class="pop-sep"></div>
+              <form method=post action=/tour/replay><input type=hidden name=csrf value="{csrf}"><button class="pop-item">{help_ic}<span>Guided walkthrough</span></button></form>
               <form method=post action=/signout><input type=hidden name=csrf value="{csrf}"><button class="pop-item danger">{logout_ic}<span>Sign out</span></button></form>
             </div>
           </details>
@@ -225,7 +227,7 @@ pub(super) fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str)
     </div>
     <dialog class="finder palette" aria-label="Search"><div class="p-in">{search}<input type="search" aria-label="Search" placeholder="Search projects and settings…" autocomplete="off">
       <button type="button" class="btn btn-ghost btn-sm" aria-label="Close search"><kbd>ESC</kbd></button></div>
-      <nav>{results}<p class="p-empty" hidden>No matches</p></nav></dialog></div>"#,
+      <nav>{results}<p class="p-empty" hidden>No matches</p></nav></dialog>{tour}</div>"#,
         runtime = if cloud.config.local_development { "Local dev" } else { "Cloud" },
         runtime_short = if cloud.config.local_development { "Local dev" } else { "Cloud" },
         policy = if cloud.config.resident("free") { "Auto sleep off" } else { "Idle sleep on" },
@@ -237,7 +239,9 @@ pub(super) fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str)
         account_ic = glyph("account"),
         org_ic = glyph("organizations"),
         usage_ic = glyph("usage"),
+        help_ic = glyph("help"),
         logout_ic = glyph("logout"),
+        tour = walkthrough(cloud, w),
         mcp_pop = if w.active.as_ref().is_some_and(|o| o.admin()) && w.account.verified_at.is_some() {
             format!(r#"<a href="/account{q}#mcp" class="pop-item">{}<span>MCP connections</span><span class="pop-hint"><span class="pill brand">OAuth</span></span></a>"#, glyph("plug"))
         } else {
@@ -256,6 +260,120 @@ fn field(w: &Who) -> String {
         .map(|o| format!("<input type=hidden name=org value={}>", o.id))
         .unwrap_or_default();
     format!(r#"<input type=hidden name=csrf value="{}">{org}"#, html(&w.csrf))
+}
+
+fn walkthrough(cloud: &Cloud, w: &Who) -> String {
+    if admin::is_admin_path(&w.path) || cloud.store().is_tour_done(w.account.id) {
+        return String::new();
+    }
+    let has_org = !w.orgs.is_empty();
+    let has_project = w
+        .active
+        .as_ref()
+        .is_some_and(|o| cloud.store().org_projects(w.account.id, o.id).is_ok_and(|ps| !ps.is_empty()));
+    let now = cloud.now();
+    let has_mcp = w.active.as_ref().is_some_and(|o| {
+        cloud.store().oauth_grants(w.account.id, o.id, now).is_ok_and(|g| !g.is_empty())
+            || cloud.store().mcp_tokens(w.account.id, o.id, now).is_ok_and(|t| !t.is_empty())
+    });
+    let q = suffix(w);
+    let org_href = if has_org { format!("/organizations{q}") } else { "/projects".into() };
+    let mcp_href = if has_org { format!("/account{q}#mcp") } else { "/account".into() };
+    let default_step = if !has_org {
+        0
+    } else if !has_project {
+        1
+    } else if !has_mcp {
+        2
+    } else {
+        3
+    };
+    let steps = [
+        (
+            "Workspace & team",
+            "Create your organization or switch workspaces here. Invite teammates as Viewers or Database Admins with instant revocation.",
+            "#orgname, .top-ctx .org",
+            org_href,
+            if has_org { "Organizations" } else { "Name workspace" },
+            has_org,
+        ),
+        (
+            "Deploy an isolated database",
+            "Spin up a Chronos project to get Postgres REST, Auth, Storage, Realtime, and reversible AI agent branches on its own endpoint.",
+            "#name, #new-project, .projects .project",
+            format!("/projects{q}"),
+            if has_project { "View projects" } else { "Focus name" },
+            has_project,
+        ),
+        (
+            "Connect Claude Code or Cursor",
+            "Link your coding agent via OAuth 2.1 MCP so every agent write runs on an isolated branch before merging to main.",
+            "a[href*='#mcp'], #mcp, .mcp-link",
+            mcp_href,
+            "Open MCP setup",
+            has_mcp,
+        ),
+        (
+            "Launch Dashboard & search",
+            "Open any project's unified Dashboard for Table Editor, SQL, Auth, and Approvals — or press Cmd/Ctrl+K anywhere to jump fast.",
+            ".search-btn, .project .primary, header .who",
+            format!("/projects{q}"),
+            "Open Command Search",
+            false,
+        ),
+    ];
+    let mut panes = String::new();
+    let mut bars = String::new();
+    for (idx, (title, copy, target, href, action_lbl, done)) in steps.iter().enumerate() {
+        let active = if idx == default_step { "true" } else { "false" };
+        let hidden = if idx == default_step { "" } else { " hidden" };
+        let done_attr = if *done { r#" data-done="true""# } else { "" };
+        let done_badge = if *done { r#"<span class="pill ok-p">Done</span>"# } else { "" };
+        bars.push_str(&format!(
+            r#"<button type=button class="tour-seg" data-tour-jump="{idx}" aria-current="{active}"{done_attr} aria-label="Step {} of 4: {title}"></button>"#,
+            idx + 1
+        ));
+        panes.push_str(&format!(
+            r#"<div class="tour-step" data-tour-step="{idx}" data-tour-target="{}" data-tour-href="{}"{hidden}>
+              <div class="tour-step-h"><strong>{title}</strong>{done_badge}</div>
+              <p>{copy}</p>
+              <div class="tour-actions">
+                <a class="btn btn-sm" href="{href}" data-tour-action>{action_lbl}</a>
+                <span class="sp"></span>
+                {}
+                {}
+              </div>
+            </div>"#,
+            html(target),
+            html(href),
+            if idx > 0 { r#"<button type=button class="btn btn-ghost btn-sm" data-tour-prev>Back</button>"# } else { "" },
+            if idx + 1 < steps.len() {
+                r#"<button type=button class="btn btn-primary btn-sm" data-tour-next>Next →</button>"#
+            } else {
+                r#"<button type=submit form="tour-done-form" class="btn btn-primary btn-sm">Done ✓</button>"#
+            },
+        ));
+    }
+    let next_path = if w.path.is_empty() { "/projects" } else { &w.path };
+    format!(
+        r#"<aside class="tour-dock" id="fb-tour" data-tour-default="{default_step}" aria-label="Guided walkthrough">
+          <div class="tour-head">
+            <span class="tour-badge">Quickstart</span>
+            <span class="tour-count" id="fb-tour-count">Step {} / 4</span>
+            <span class="sp"></span>
+            <form id="tour-done-form" method=post action="/tour/complete" class="inline" data-tour-dismiss>
+              <input type=hidden name=csrf value="{}">
+              <input type=hidden name=next value="{}">
+              <button type=submit class="btn btn-ghost btn-sm" aria-label="Skip walkthrough">Skip</button>
+            </form>
+          </div>
+          <div class="tour-prog" role="tablist" aria-label="Walkthrough steps">{bars}</div>
+          {panes}
+        </aside>"#,
+        default_step + 1,
+        html(&w.csrf),
+        html(next_path),
+    )
 }
 
 fn stepper(current: usize) -> String {
@@ -438,6 +556,7 @@ pub(super) fn route(
                       </div>
                       <div class="head-act">
                         <input class="in" type="search" data-filter="#help-faq" placeholder="Filter topics…" aria-label="Filter help topics" style="width:220px;height:32px;font-size:var(--text-xs)">
+                        <form method=post action="/tour/replay" class=inline>{hidden}<button class="btn btn-sm">Start walkthrough</button></form>
                         <a class="btn btn-sm" href="/account{q}#mcp">MCP setup</a>
                         <a class="btn btn-sm btn-primary" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">Documentation ↗</a>
                       </div>

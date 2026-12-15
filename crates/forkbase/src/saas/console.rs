@@ -189,7 +189,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             "Session expired",
             "<p>Sign in again to authorize this MCP client.</p><p><a href=\"/signin\">Sign in</a></p>",
         ),
-        (&Method::POST, ["projects" | "organizations" | "account" | "verify" | "admin", ..], None) => error_page(
+        (&Method::POST, ["projects" | "organizations" | "account" | "verify" | "admin" | "tour", ..], None) => error_page(
             cloud,
             StatusCode::UNAUTHORIZED,
             "Session expired",
@@ -232,6 +232,19 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             "",
         ),
         (&Method::POST, ["projects"], Some(w)) => create(cloud, &w, f("name")).await,
+        (&Method::POST, ["tour", "complete"], Some(w)) => {
+            let _ = cloud.store().set_tour_done(w.account.id, Some(cloud.now()));
+            if f("async") == "1" {
+                with_headers(full(StatusCode::NO_CONTENT, "text/plain", ""))
+            } else {
+                let next = safe_next(f("next")).unwrap_or("/projects");
+                redirect(next, None)
+            }
+        }
+        (&Method::POST, ["tour", "replay"], Some(w)) => {
+            let _ = cloud.store().set_tour_done(w.account.id, None);
+            redirect("/projects", None)
+        }
         (&Method::GET, ["projects", r, "enter"], Some(w)) => match owned(cloud, &w, r) {
             Some(p) => launch_to(cloud, &w, &p, query.get("next").map(String::as_str).unwrap_or("")),
             None => not_found(cloud),
