@@ -431,22 +431,23 @@ pub(super) fn route(
             return Ok(show(
                 "Help",
                 format!(
-                    r##"<div class="set-page">
-                      <div class="head">
-                        <div>
-                          <h1>Help</h1>
-                          <p>Connection reference, lifecycle rules, and direct support.</p>
-                        </div>
-                        <div class="head-act">
-                          <a class="btn btn-sm" href="/account{q}#mcp">MCP setup</a>
-                          <a class="btn btn-sm btn-primary" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">Documentation ↗</a>
-                        </div>
+                    r##"<div class="head">
+                      <div>
+                        <h1>Help &amp; Reference</h1>
+                        <p>Live endpoints, connection guides, lifecycle rules, and direct engineering support.</p>
                       </div>
+                      <div class="head-act">
+                        <input class="in" type="search" data-filter="#help-faq" placeholder="Filter topics…" aria-label="Filter help topics" style="width:220px;height:32px;font-size:var(--text-xs)">
+                        <a class="btn btn-sm" href="/account{q}#mcp">MCP setup</a>
+                        <a class="btn btn-sm btn-primary" href="https://forkbase.tech/docs" rel="noreferrer" target="_blank">Documentation ↗</a>
+                      </div>
+                    </div>
+                    <div class="set-grid">
                       <section class="card ov-card">
                         <div class="ov-card-h">
-                          <h2>Common questions</h2>
+                          <h2>Guides &amp; Troubleshooting</h2>
                           <span class="sp"></span>
-                          <input class="in" type="search" data-filter="#help-faq" placeholder="Filter topics…" aria-label="Filter help topics" style="width:220px;height:30px;font-size:var(--text-xs)">
+                          <span class="pill">6 topics</span>
                         </div>
                         <div class="help-faq" id="help-faq">
                           <details open data-filter-item="connect app rest api url anon key service key curl sdk">
@@ -490,9 +491,32 @@ pub(super) fn route(
                           </details>
                         </div>
                       </section>
-                      <div class="cols2">
+                      <div class="set-col">
                         <section class="card ov-card">
-                          <div class="ov-card-h"><h2>Support</h2></div>
+                          <div class="ov-card-h"><h2>Live Endpoints</h2><span class="sp"></span><a class="btn btn-sm" href="/settings{q}">Keys</a></div>
+                          <div class="ov-card-b">
+                            <div class="fl"><span>REST API</span><div class="secret"><code>{sample_url}/rest/v1</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
+                            <div class="fl"><span>Project MCP</span><div class="secret"><code>{sample_url}/mcp</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
+                            <div class="fl"><span>Control Plane MCP</span><div class="secret"><code>{console_url}/mcp</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
+                          </div>
+                        </section>
+                        <section class="card ov-card">
+                          <div class="ov-card-h">
+                            <h2>Workspace Diagnostics</h2>
+                            <span class="sp"></span>
+                            <button type="button" class="btn btn-sm" hidden data-copy-value="{diag}">Copy</button>
+                          </div>
+                          <div class="ov-card-b">
+                            <dl class="kv">
+                              <dt>Organization</dt><dd>{org_name} <span class="muted">({org_role})</span></dd>
+                              <dt>Projects</dt><dd class="mono">{proj_n} total · {awake_n} awake</dd>
+                              <dt>Idle sleep</dt><dd class="mono">{sleep_s}</dd>
+                              <dt>Retention</dt><dd class="mono">{delete_s} after pause</dd>
+                            </dl>
+                          </div>
+                        </section>
+                        <section class="card ov-card">
+                          <div class="ov-card-h"><h2>Direct Support</h2></div>
                           <div class="ov-card-b">
                             <div class="adm-code-row">
                               <code class="key">support@forkbase.tech</code>
@@ -502,20 +526,6 @@ pub(super) fn route(
                               <a class="btn btn-sm btn-primary" href="mailto:support@forkbase.tech?subject=Forkbase%20Cloud%20Support">Email support</a>
                               <a class="btn btn-sm" href="https://github.com/Abhishekxdg/forkbase/issues" rel="noreferrer" target="_blank">GitHub Issues ↗</a>
                             </div>
-                          </div>
-                        </section>
-                        <section class="card ov-card">
-                          <div class="ov-card-h">
-                            <h2>Workspace details</h2>
-                            <span class="sp"></span>
-                            <button type="button" class="btn btn-sm" hidden data-copy-value="{diag}">Copy</button>
-                          </div>
-                          <div class="ov-card-b">
-                            <dl class="kv">
-                              <dt>Organization</dt><dd>{org_name} <span class="muted">({org_role})</span></dd>
-                              <dt>Projects</dt><dd class="mono">{proj_n} total · {awake_n} awake</dd>
-                              <dt>Lifecycle</dt><dd class="mono">{sleep_s} sleep · {delete_s} retention</dd>
-                            </dl>
                           </div>
                         </section>
                       </div>
@@ -632,10 +642,10 @@ pub(super) fn route(
                     ));
                 }
                 let token_table = if token_rows.is_empty() {
-                    r#"<p class="muted" style="margin:0">No manual bearer tokens created for this organization.</p>"#.to_owned()
+                    r#"<p class="set-empty">No personal bearer tokens created for this organization.</p>"#.to_owned()
                 } else {
                     format!(
-                        r#"<div class="mcp-table-wrap"><div class="scroll"><table class="ov-table"><thead><tr><th>Token name</th><th>Access</th><th class="right">Expires</th><th></th></tr></thead><tbody>{token_rows}</tbody></table></div></div>"#
+                        r#"<div class="scroll"><table class="ov-table"><thead><tr><th>Token name</th><th>Access</th><th class="right">Expires</th><th></th></tr></thead><tbody>{token_rows}</tbody></table></div>"#
                     )
                 };
                 let claude_cmd = format!("claude mcp add --transport http forkbase-cloud {mcp_url}");
@@ -653,44 +663,52 @@ pub(super) fn route(
                         <span class="pill brand">OAuth 2.1 + PKCE</span>
                       </div>
                       <div class="ov-card-b">
-                        <p class="muted" style="margin:0">Connect AI coding clients to current and future projects in <strong>{}</strong> via OAuth 2.1 or a 30-day bearer token.</p>
                         <div class="cols2">
-                          <div class="fl"><span>MCP server URL</span><div class="secret"><code>{}</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
+                          <div class="fl"><span>MCP server URL ({})</span><div class="secret"><code>{}</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
                           <div class="fl"><span>OAuth discovery metadata</span><div class="secret"><code>{}</code><button hidden type=button class="copy" data-copy-text>Copy</button></div></div>
                         </div>
-                        <div class="mcp-setup" data-tabs>
-                          <div class="mcp-setup-bar">
-                            <div class="sh-tabs" role="tablist" aria-label="MCP client setup">
-                              <button type=button class="tab" role="tab" data-tab="claude" aria-selected="true">Claude Code (OAuth)</button>
-                              <button type=button class="tab" role="tab" data-tab="cursor" aria-selected="false">Cursor (OAuth)</button>
-                              <button type=button class="tab" role="tab" data-tab="codex" aria-selected="false">Codex (Bearer)</button>
+                        <div class="mcp-split">
+                          <div class="mcp-setup" data-tabs>
+                            <div class="mcp-setup-bar">
+                              <div class="sh-tabs" role="tablist" aria-label="MCP client setup">
+                                <button type=button class="tab" role="tab" data-tab="claude" aria-selected="true">Claude Code (OAuth)</button>
+                                <button type=button class="tab" role="tab" data-tab="cursor" aria-selected="false">Cursor (OAuth)</button>
+                                <button type=button class="tab" role="tab" data-tab="codex" aria-selected="false">Codex (Bearer)</button>
+                              </div>
+                            </div>
+                            <div data-tab-panel="claude">
+                              <div class="mcp-pane-head"><span class="muted mono">Terminal · OAuth 2.1 auto-discovery</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
+                              <pre class="code">{}</pre>
+                            </div>
+                            <div data-tab-panel="cursor" hidden>
+                              <div class="mcp-pane-head"><span class="muted mono">.cursor/mcp.json · OAuth 2.1</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
+                              <pre class="code">{}</pre>
+                            </div>
+                            <div data-tab-panel="codex" hidden>
+                              <div class="mcp-pane-head"><span class="muted mono">~/.codex/config.toml · Bearer token</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
+                              <pre class="code">{}</pre>
                             </div>
                           </div>
-                          <div data-tab-panel="claude">
-                            <div class="mcp-pane-head"><span class="muted mono">Terminal · OAuth 2.1 auto-discovery</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
-                            <pre class="code">{}</pre>
-                          </div>
-                          <div data-tab-panel="cursor" hidden>
-                            <div class="mcp-pane-head"><span class="muted mono">.cursor/mcp.json · OAuth 2.1</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
-                            <pre class="code">{}</pre>
-                          </div>
-                          <div data-tab-panel="codex" hidden>
-                            <div class="mcp-pane-head"><span class="muted mono">~/.codex/config.toml · Bearer token</span><button type=button hidden class="copy" data-copy-value="{}">Copy</button></div>
-                            <pre class="code">{}</pre>
+                          <div class="mcp-token-box">
+                            <h3>Issue personal bearer token</h3>
+                            <p class="muted" style="margin:0;font-size:var(--text-xs)">For CI runners or headless clients without a browser OAuth flow. Expires in 30 days.</p>
+                            <form method=post action="/account/mcp" class="mcp-token-stack">{hidden}
+                              <div class="fl"><label for=client>Client name</label><input class="in" id=client name=name required maxlength=64 placeholder="CI runner or headless client"></div>
+                              {access}
+                              <button class="btn btn-primary">Create bearer token</button>
+                            </form>
                           </div>
                         </div>
                       </div>
-                      <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Connected OAuth apps</h2><span class="sp"></span><span class="pill">{}</span></div>
-                      <div>{oauth_table}</div>
-                      <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Personal bearer tokens</h2><span class="sp"></span><span class="pill">{}</span></div>
-                      <div class="ov-card-b">
-                        <p class="muted" style="margin:0">For scripts or headless clients without a browser OAuth flow. Tokens expire in 30 days.</p>
-                        <form method=post action="/account/mcp" class="mcp-token-form">{hidden}
-                          <div class="fl"><label for=client>Client name</label><input class="in" id=client name=name required maxlength=64 placeholder="CI runner or headless client"></div>
-                          {access}
-                          <button class="btn btn-primary">Create bearer token</button>
-                        </form>
-                        {token_table}
+                      <div class="cols2" style="border-top:1px solid var(--border);gap:0">
+                        <div style="border-right:1px solid var(--border)">
+                          <div class="ov-card-h"><h2>Connected OAuth apps</h2><span class="sp"></span><span class="pill">{}</span></div>
+                          {oauth_table}
+                        </div>
+                        <div>
+                          <div class="ov-card-h"><h2>Personal bearer tokens</h2><span class="sp"></span><span class="pill">{}</span></div>
+                          {token_table}
+                        </div>
                       </div>
                     </section>"#,
                     html(&org.name),
@@ -741,16 +759,16 @@ pub(super) fn route(
             return Ok(show(
                 "Account settings",
                 format!(
-                    r#"<div class="set-page">
-                      <div class="head">
-                        <div><h1>Account settings</h1><p>Profile, MCP connections, and active browser sessions.</p></div>
-                        <span class="sp"></span>
-                        <div class="head-act">{verified_pill}</div>
-                      </div>
+                    r#"<div class="head">
+                      <div><h1>Account settings</h1><p>Identity, browser sessions, and MCP OAuth connections.</p></div>
+                      <span class="sp"></span>
+                      <div class="head-act">{verified_pill}</div>
+                    </div>
+                    <div class="set-grid-eq">
                       <section class="card ov-card">
-                        <div class="ov-card-h"><h2>Profile</h2></div>
+                        <div class="ov-card-h"><h2>Profile</h2><span class="sp"></span><span class="pill">{auth_label}</span></div>
                         <div class="set-row">
-                          <div><b>Identity</b><p>Signed in via {auth_label}.</p></div>
+                          <div><b>Identity</b><p>Avatar and email used across workspaces.</p></div>
                           <div class="profile-row">
                             <span class="av-lg">{}</span>
                             <div class="profile-meta"><strong>{}</strong><span class="mono">{}</span></div>
@@ -764,19 +782,19 @@ pub(super) fn route(
                           </form>
                         </div>
                       </section>
-                      {mcp}
                       <section class="card ov-card">
                         <div class="ov-card-h">
-                          <h2>Sessions</h2>
+                          <h2>Active sessions</h2>
                           <span class="sp"></span>
                           <div class="head-act">
                             {pwd_btn}
-                            <form method=post action="/account/sessions" class="inline">{hidden}<button class="btn btn-sm">Sign out other sessions</button></form>
+                            <form method=post action="/account/sessions" class="inline">{hidden}<button class="btn btn-sm">Sign out others</button></form>
                           </div>
                         </div>
                         <div class="scroll"><table class="ov-table"><thead><tr><th>Started</th><th>Status</th><th class="right"></th></tr></thead><tbody>{session_rows}</tbody></table></div>
                       </section>
-                    </div>"#,
+                    </div>
+                    {mcp}"#,
                     initials(display_name),
                     html(display_name),
                     html(&w.account.email),
@@ -1205,12 +1223,14 @@ pub(super) fn route(
                 format!(
                     r#"<section class="card ov-card">
                       <div class="ov-card-h"><h2>General</h2><span class="sp"></span>{}</div>
-                      <div class="set-row">
-                        <div><b>Organization name</b><p>Shown in the workspace switcher and project headers.</p></div>
-                        <form method=post action="/organizations/rename" class="set-inline-form">{hidden}
-                          <input class="in" id=orgname name=name aria-label="Organization name" value="{org_name}" required maxlength=64 placeholder="Organization name">
-                          <button class="btn btn-primary">Save</button>
-                        </form>
+                      <div class="ov-card-b">
+                        <div class="fl">
+                          <label for=orgname>Organization name</label>
+                          <form method=post action="/organizations/rename" class="set-inline-form">{hidden}
+                            <input class="in" id=orgname name=name aria-label="Organization name" value="{org_name}" required maxlength=64 placeholder="Organization name">
+                            <button class="btn btn-primary">Save</button>
+                          </form>
+                        </div>
                       </div>
                     </section>"#,
                     role_pill(&org.role),
@@ -1272,22 +1292,67 @@ pub(super) fn route(
             } else {
                 String::new()
             };
+            let mut org_proj_rows = String::new();
+            for p in &projects {
+                let pr = html(&p.reference);
+                let state_cls = match p.state {
+                    State::Awake => "awake",
+                    State::Paused => "paused",
+                    State::Failed | State::Deleted => "failed",
+                    _ => "",
+                };
+                org_proj_rows.push_str(&format!(
+                    r#"<tr>
+                      <td><a href="/projects/{pr}" style="font-weight:600;text-decoration:none">{}</a><div class="muted mono" style="font-size:var(--text-xs)">{pr}</div></td>
+                      <td><span class="pill {state_cls}">{}</span></td>
+                      <td class="mono muted">{}</td>
+                      <td style="text-align:right;white-space:nowrap"><a class="btn btn-sm" href="/projects/{pr}">Settings</a></td>
+                    </tr>"#,
+                    html(&p.name),
+                    p.state.as_str(),
+                    html(&p.plan),
+                ));
+            }
+            if org_proj_rows.is_empty() {
+                org_proj_rows.push_str(r#"<tr><td colspan=4 class="set-empty" style="text-align:center">No projects in this organization yet.</td></tr>"#);
+            }
+            let mcp_gateway = format!("{}/mcp", cloud.config.console_url.trim_end_matches('/'));
             let body = format!(
-                r#"<div class="set-page">
-                  <div class="head">
-                    <div><h1>Organization settings</h1><p>{org_name} · {n} projects ({awake} awake)</p></div>
-                    <span class="sp"></span>
-                    <div class="head-act"><a class="btn btn-primary btn-sm" href="/organizations/new{q}">{}New organization</a></div>
+                r#"<div class="head">
+                  <div><h1>Organization settings</h1><p>{org_name} · {n} projects ({awake} awake) · {} members</p></div>
+                  <span class="sp"></span>
+                  <div class="head-act">
+                    <a class="btn btn-sm" href="/projects{q}">Projects</a>
+                    <a class="btn btn-primary btn-sm" href="/organizations/new{q}">{}New organization</a>
                   </div>
-                  {general_card}
-                  {members_card}
-                  <section class="card ov-card">
-                    <div class="ov-card-h"><h2>Organizations</h2><span class="sp"></span><span class="pill">{}</span></div>
-                    <div class="org-list">{org_switch_items}</div>
-                  </section>
+                </div>
+                <div class="set-grid">
+                  <div class="set-col">
+                    {members_card}
+                    <section class="card ov-card">
+                      <div class="ov-card-h"><h2>Organization projects</h2><span class="sp"></span><span class="pill">{n}</span></div>
+                      <div class="scroll"><table class="ov-table"><thead><tr><th>Project</th><th>State</th><th>Plan</th><th class="right"></th></tr></thead><tbody>{org_proj_rows}</tbody></table></div>
+                    </section>
+                  </div>
+                  <div class="set-col">
+                    {general_card}
+                    <section class="card ov-card">
+                      <div class="ov-card-h"><h2>Organizations</h2><span class="sp"></span><span class="pill">{}</span></div>
+                      <div class="org-list">{org_switch_items}</div>
+                    </section>
+                    <section class="card ov-card">
+                      <div class="ov-card-h"><h2>Organization MCP gateway</h2><span class="sp"></span><a class="btn btn-sm" href="/account{q}#mcp">Manage</a></div>
+                      <div class="ov-card-b">
+                        <div class="secret"><code>{}</code><button hidden type=button class="copy" data-copy-text>Copy</button></div>
+                        <p class="muted" style="margin:0;font-size:var(--text-xs)">Database admins and owners can authorize OAuth 2.1 MCP clients against all projects in {org_name}.</p>
+                      </div>
+                    </section>
+                  </div>
                 </div>"#,
+                member_list.len(),
                 glyph("plus"),
                 w.orgs.len(),
+                html(&mcp_gateway),
             );
             show("Organization settings", body)
         }
