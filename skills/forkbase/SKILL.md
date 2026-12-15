@@ -1,15 +1,17 @@
 ---
 name: forkbase
-description: Everything a coding agent needs to build on Forkbase, the self-hosted backend for apps where AI agents write data (Supabase-compatible tables over REST, auth, storage, realtime, jobs, plus a fork per agent run, merge policies, human review and undo). Use when writing or changing code, SQL, config or infrastructure for an app that uses Forkbase - a forkbase.toml, FORKBASE_* variables, the `forkbase` CLI or SDK, /rest/v1 /auth/v1 /storage/v1 /agents/v1 /jobs/v1 routes, policies/*.toml, fba_/fbr_/fbj_/fbm_ tokens - or when the user asks how Forkbase does something.
+description: Everything a coding agent needs to build on Forkbase — Cloud (https://app.forkbase.tech) or self-hosted — the backend for apps where AI agents write data (Supabase-compatible tables over REST, auth, storage, realtime, jobs, plus a fork per agent run, merge policies, human review and undo). Use when writing or changing code, SQL, config or infrastructure for an app that uses Forkbase — a forkbase.toml, FORKBASE_* variables, *.forkbase.tech URLs, the `forkbase` CLI or SDK, /rest/v1 /auth/v1 /storage/v1 /agents/v1 /jobs/v1 routes, policies/*.toml, fba_/fbr_/fbj_/fbm_ tokens — or when the user asks how Forkbase does something.
 ---
 
 # Forkbase
 
-Forkbase is one binary that gives an app what Supabase gives it (Postgres tables over a PostgREST-style API, sign-in,
-storage, realtime, functions) and adds what agents need: **every agent run works on its own fork of the data, a merge
-policy decides what reaches the real data, a person reviews the rest, and any merge can be undone.** It runs over a
-Postgres 16+ the user has (`postgres` mode) or on the bundled Chronos engine (`chronos` mode). Free to self-host
-under FSL-1.1-ALv2 (never call it open source).
+Forkbase gives an app what Supabase gives it (Postgres tables over a PostgREST-style API, sign-in, storage, realtime,
+functions) and adds what agents need: **every agent run works on its own fork of the data, a merge policy decides what
+reaches the real data, a person reviews the rest, and any merge can be undone.**
+
+Run it on **Forkbase Cloud** (`https://app.forkbase.tech`, hosted Chronos projects at `https://<ref>.forkbase.tech`,
+OAuth 2.1 MCP) or **self-hosted** (one binary over your Postgres 16+ in `postgres` mode or the bundled Chronos engine in
+`chronos` mode; free to self-host under FSL-1.1-ALv2 — never call it open source).
 
 The user's own code (servers, browsers) reads and writes the data directly, as with any Postgres. **Only agents go
 through runs.**
@@ -50,7 +52,8 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Installing these skills elsewhere, the skill routes | [references/skills.md](references/skills.md) |
 
 Other skills in this pack: **forkbase-agent** (doing data work *as* an agent: start a run, change, propose, stop when
-held) and **forkbase-setup** (installing Forkbase or connecting an app to it, one question at a time).
+held) and **forkbase-setup** (setting up Forkbase on Cloud or self-hosted and wiring an app to it, one question at a
+time).
 
 ## The ten things to get right
 
@@ -67,21 +70,27 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 6. **Propose has three outcomes, all normal.** `merged` (200), `held` (202, with `reasons`: a person decides; don't
    retry, split the change, or loosen the policy), `conflict` (409: start a new run on fresh data). Code must handle
    all three.
-7. **Policies are files.** `policies/<name>.toml` beside `forkbase.toml`, applied at every start; the file is the
-   whole policy. Agents without one get `forkbase_default` (`max_deletes = 0`). Restart Forkbase after editing.
+7. **Policies.** On self-hosted, policies live in `policies/<name>.toml` beside `forkbase.toml` and apply on start. On
+   Forkbase Cloud, manage policies in the project dashboard (**Agents → Policies**) or via `/platform/v1`. Agents
+   without a policy get `forkbase_default` (`max_deletes = 0`).
 8. **Only people approve.** No agent, run, job or MCP token can approve, reject or undo. Don't build a path around
    that.
 9. **Jobs run your files as given.** No `npm install` / `pip install` on the server: use the standard library and
    `fetch`, or bundle to one file with esbuild. `.ts` needs Node 22.6+. Not a sandbox: only trusted code.
-10. **Mode differences.** In chronos mode, merged agent rows don't fire table triggers or realtime: use a `run.merged`
-    event trigger or webhook. In postgres mode, agents see only `public` tables with a primary key.
+10. **Mode differences.** In chronos mode (including Forkbase Cloud), merged agent rows don't fire table triggers or
+    realtime: use a `run.merged` event trigger or webhook. In postgres mode, agents see only `public` tables with a
+    primary key.
 
 ## Fast facts
 
-- Server: `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
+- **Forkbase Cloud:** Console & unified project dashboards at `https://app.forkbase.tech`. Project API/REST/Auth/Storage/MCP
+  at `https://<project-ref>.forkbase.tech`. Control-plane MCP at `https://app.forkbase.tech/mcp` (OAuth 2.1). Keys in
+  `https://app.forkbase.tech/settings`. Free projects sleep after 6h idle and wake automatically on request.
+- **Self-hosted:** `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
   `service_role`). Dashboard: `/dashboard/` (sign in with the service key).
-- Database URL for apps: the user's Postgres URL (postgres mode) or `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (chronos mode;
-  the password is `engine_token` in the data folder's `secrets.json`).
+- Database URL for apps (self-hosted): your Postgres URL (`postgres` mode) or
+  `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (`chronos` mode; password is `engine_token` in
+  `secrets.json`).
 - Headers: `apikey: <key>` on `/rest`, `/auth`, `/storage`; `Authorization: Bearer <token or service key>` on
   `/agents`, `/jobs`, `/platform`, `/mcp`.
 - Token prefixes: `fba_` agent, `fbr_` run, `fbj_` job, `fbm_`/`fbmr_` MCP, `whsec_` webhook secret.
@@ -89,5 +98,5 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 - Job statuses: `queued`, `running`, `succeeded`, `failed`, `canceled`.
 - Webhook signature: `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` with the `whsec_` secret.
 - Names (agents, policies): letters, digits, `_`. Function names also allow `-`.
-- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python: `pip install
-  forkbase`. Inside jobs both are already there, no install.
+- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python: `pip install forkbase`. Inside jobs
+  both are already there, no install.

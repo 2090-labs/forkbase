@@ -1,12 +1,13 @@
 ---
 name: forkbase-agent
-description: How to work in a Forkbase database as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `forkbase` MCP server is connected, or a task reads or changes data on a Forkbase server (an agent's `fba_` token, a run's `database_url`, or the `forkbase` SDK).
+description: How to work in a Forkbase database (Cloud or self-hosted) as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `forkbase` MCP server is connected (https://<ref>.forkbase.tech/mcp or self-hosted), or a task reads or changes data on a Forkbase server (an agent's `fba_` token, a run's `database_url`, or the `forkbase` SDK).
 ---
 
 # Forkbase
 
-Forkbase is a self-hosted backend (Postgres tables, auth, storage, realtime, jobs) where agents never write to live
-data directly. You always work as one agent, and every change goes through a **run**:
+Forkbase is a backend for AI agents — running on **Forkbase Cloud** (`https://<project-ref>.forkbase.tech`) or
+**self-hosted** — with Postgres tables, auth, storage, realtime, and jobs where agents never write to live data
+directly. You always work as one agent, and every change goes through a **run**:
 
 1. **Read the schema.** `describe_schema` (MCP) lists tables, columns, types and keys.
 2. **Start a run** with a one-line intent: `start_run {"intent": "backfill missing country codes"}`. The run is a
@@ -19,7 +20,8 @@ data directly. You always work as one agent, and every change goes through a **r
    - `merged`: done. Your changes are in the data.
    - `held`: the agent's merge policy wants a person to review it (the `reasons` say why: too many rows, a protected
      table, a delete...). **Stop and tell the user** the run id and the reasons. Don't retry, split the change to get
-     under a limit, or work around the policy. A person approves or rejects it in the dashboard's Approvals page.
+     under a limit, or work around the policy. A person approves or rejects it in the dashboard's **Agents → Approvals**
+     page (`https://app.forkbase.tech` on Forkbase Cloud, or `<FORKBASE_URL>/dashboard/` when self-hosted).
    - `conflict`: someone changed the same rows after your run started. Start a new run and redo the work on fresh data.
 6. **Discard** a run you don't want: `discard_run {"run": "<id>"}`. Runs also expire on their own.
 
@@ -33,7 +35,7 @@ policy: a job can end `held` too.
 
 ## Without MCP
 
-- **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
+- **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (`psql`, any driver, an ORM).
   Writes there are part of the run; propose through the API or MCP when done.
 - **SDK.** `npm i @chronosdb/forkbase`, or `pip install forkbase`:
 
