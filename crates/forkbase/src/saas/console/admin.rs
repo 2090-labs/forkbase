@@ -1,5 +1,5 @@
 //! Dedicated Platform Admin Mode (`/admin` and `/admin/*`), gated by `config.admin_emails`.
-//! Full God View operator console modeled after Supabase / Neon / Vercel internal ops consoles.
+//! The admin pages, for whoever runs the platform.
 
 use super::{Who, failed, full, keys, not_found, notice, page, redirect, set_project_cookie, with_headers};
 use crate::saas::config::{ArchiveConfig, MailConfig};
@@ -88,11 +88,11 @@ pub fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str) -> Str
     }
 
     let section = match w.path.as_str() {
-        "/admin" => "God View Overview",
-        p if p.starts_with("/admin/projects") => "Projects Fleet",
+        "/admin" => "Overview",
+        p if p.starts_with("/admin/projects") => "Projects",
         p if p.starts_with("/admin/users") => "Users & Quotas",
         p if p.starts_with("/admin/orgs") => "Organizations",
-        p if p.starts_with("/admin/traffic") => "Traffic & Telemetry",
+        p if p.starts_with("/admin/traffic") => "Traffic",
         p if p.starts_with("/admin/mcp") => "MCP & OAuth",
         p if p.starts_with("/admin/sql") => "SQL Console",
         p if p.starts_with("/admin/audit") => "Audit Log",
@@ -110,13 +110,13 @@ pub fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str) -> Str
           <aside id="side" aria-label="Admin navigation">
             <div class="side-brand">{logo}</div>
             <nav aria-label="Admin">{links}</nav>
-            <div class="side-foot"><span class="side-foot-label">GOD VIEW</span><strong>{runtime}</strong><span>Full operator access</span></div>
+            <div class="side-foot"><strong>{runtime}</strong><span>You can change every account here</span></div>
           </aside>
           <div class="console-main">
             <header><div class="in">
               <button type="button" class="btn btn-icon nav-toggle" aria-label="Navigation" aria-controls="side" aria-expanded="false">{menu}</button>
               <div class="top-ctx">
-                <a href="/admin" class="pill brand" style="text-decoration:none;font-weight:600;letter-spacing:.04em;gap:6px"><i class="adm-live-dot" aria-hidden="true"></i>ADMIN MODE</a>
+                <a href="/admin" class="ctx-page" style="text-decoration:none">Platform admin</a>
                 <span class="ctx-slash">/</span>
                 <span class="ctx-page">{section}</span>
                 <span class="agst"><i class="agst-dot"></i>{runtime}</span>
@@ -131,7 +131,7 @@ pub fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str) -> Str
                   <div class="menu-pop">
                     <div class="pop-head">
                       <span class="av-sm brand-av">{init}</span>
-                      <div class="pop-user"><strong>Platform Operator</strong><small>{email}</small></div>
+                      <div class="pop-user"><strong>Platform admin</strong><small>{email}</small></div>
                     </div>
                     <div class="pop-sep"></div>
                     <a href="/projects" class="pop-item">{back}<span>Customer Console</span></a>
@@ -154,7 +154,6 @@ pub fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str) -> Str
             <button type="button" class="btn btn-ghost btn-sm" aria-label="Close search"><kbd>ESC</kbd></button></div>
             <nav>{results}<p class="p-empty" hidden>No matches</p></nav>
           </dialog>
-          {tour}
         </div>"#,
         menu = icon("menu"),
         back = icon("back"),
@@ -163,7 +162,6 @@ pub fn shell(cloud: &Cloud, w: &Who, logo: &str, theme: &str, body: &str) -> Str
         shield = icon("shield"),
         sliders = icon("sliders"),
         logout = icon("logout"),
-        tour = super::workspace::walkthrough(cloud, w),
     )
 }
 
@@ -524,20 +522,20 @@ fn view_overview(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> any
     let anomaly_pill = if err_rate >= 5.0 {
         format!(r#"<span class="pill failed">Elevated errors ({err_rate:.1}%)</span>"#)
     } else {
-        r#"<span class="pill awake">Nominal</span>"#.into()
+        r#"<span class="pill awake">Under 5% errors</span>"#.into()
     };
 
     let flash = flash_banner(query);
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>Platform God View</h1>
-            <p>Live fleet command center for <code>{}</code> ({:?} runtime · {} orgs).</p>
+            <h1>Platform admin</h1>
+            <p><code>{}</code>, {:?} runtime, {} organizations.</p>
           </div>
           <div class="head-act">
             <a class="btn btn-sm" href="/admin/sql">{}<span>SQL Console</span></a>
-            <form method=post action="/admin/system/sweep" class="inline">{csrf}<button class="btn btn-sm">Run Sweep</button></form>
-            <a class="btn btn-sm btn-primary" href="/admin/projects">Manage Fleet</a>
+            <form method=post action="/admin/system/sweep" class="inline">{csrf}<button class="btn btn-sm">Run the idle check</button></form>
+            <a class="btn btn-sm btn-primary" href="/admin/projects">All projects</a>
           </div>
         </div>
         {flash}
@@ -549,7 +547,7 @@ fn view_overview(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> any
             <div class="adm-kpi-sub"><span>{} verified · {} orgs</span><span class="mono">{} sessions</span></div>
           </div>
           <div class="adm-kpi">
-            <div class="adm-kpi-top"><span class="adm-kpi-label">Projects Fleet</span><span class="pill awake">{} awake</span></div>
+            <div class="adm-kpi-top"><span class="adm-kpi-label">Projects</span><span class="pill awake">{} awake</span></div>
             <div class="adm-kpi-val">{}</div>
             <div class="adm-meter">
               <i class="m-ok" style="width:{awake_pct:.1}%"></i>
@@ -574,7 +572,7 @@ fn view_overview(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> any
         </div>
         <section class="card ov-card">
           <div class="ov-card-h">
-            <h2>Fleet State Distribution</h2>
+            <h2>Projects by state</h2>
             <span class="sp"></span>
             <div class="head-act">
               <form method=post action="/admin/projects/bulk-wake" class="inline">{csrf}<button class="btn btn-sm">Wake All Asleep ({})</button></form>
@@ -582,7 +580,7 @@ fn view_overview(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> any
             </div>
           </div>
           <div class="ov-card-b" style="display:flex;flex-direction:column;gap:12px">
-            <div class="adm-fleet-bar" role="img" aria-label="Fleet state distribution">
+            <div class="adm-fleet-bar" role="img" aria-label="Projects by state">
               <span class="s-awake" style="width:{awake_pct:.1}%" title="Awake: {}"></span>
               <span class="s-asleep" style="width:{asleep_pct:.1}%" title="Asleep: {}"></span>
               <span class="s-paused" style="width:{paused_pct:.1}%" title="Paused: {}"></span>
@@ -598,20 +596,20 @@ fn view_overview(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> any
         </section>
         <section class="card ov-card">
           <div class="ov-card-h">
-            <h2>Request Volume &amp; Error Telemetry (24h)</h2>
+            <h2>Requests and errors, last 24 hours</h2>
             <span class="sp"></span>
             <span class="pill">{} req · {} err</span>
-            <a class="btn btn-sm" href="/admin/traffic">Deep dive</a>
+            <a class="btn btn-sm" href="/admin/traffic">All traffic</a>
           </div>
           <div class="ov-card-b adm-chart-wrap">{chart}</div>
         </section>
         <div class="adm-split">
           <section class="card ov-card">
-            <div class="ov-card-h"><h2>Active Fleet</h2><span class="sp"></span><a class="btn btn-sm" href="/admin/projects">All {} projects</a></div>
+            <div class="ov-card-h"><h2>Projects</h2><span class="sp"></span><a class="btn btn-sm" href="/admin/projects">All {} projects</a></div>
             <div class="scroll"><table class="ov-table"><thead><tr><th>Project</th><th>Org / Owner</th><th>State</th><th style="text-align:right">24h Req/Err</th><th style="text-align:right">Access</th></tr></thead><tbody>{proj_rows}</tbody></table></div>
           </section>
           <section class="card ov-card">
-            <div class="ov-card-h"><h2>Operator Audit Trail</h2><span class="sp"></span><a class="btn btn-sm" href="/admin/audit">Full log</a></div>
+            <div class="ov-card-h"><h2>What admins did</h2><span class="sp"></span><a class="btn btn-sm" href="/admin/audit">Full log</a></div>
             <div class="scroll"><table class="ov-table"><thead><tr><th>Action</th><th>Target</th><th>When</th></tr></thead><tbody>{audit_rows}</tbody></table></div>
           </section>
         </div>"#,
@@ -649,7 +647,7 @@ fn view_overview(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> any
         summary.err_24h,
         summary.total_projects,
     );
-    Ok(page(cloud, StatusCode::OK, "God View · Admin", Some(w), &body))
+    Ok(page(cloud, StatusCode::OK, "Platform admin", Some(w), &body))
 }
 
 fn view_projects(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> anyhow::Result<Response<Out>> {
@@ -755,7 +753,7 @@ fn view_projects(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> any
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>Projects Fleet</h1>
+            <h1>Projects</h1>
             <p>Inspect, impersonate, wake, sleep, archive, switch plans, or delete any hosted tenant.</p>
           </div>
           <div class="head-act">
@@ -814,7 +812,7 @@ fn view_project_detail(
     let mut ops = String::new();
     if matches!(p.state, State::Awake | State::Asleep) {
         ops.push_str(&format!(
-            r#"<form method=post action="/admin/projects/{r}/open" class="inline">{csrf}<button class="btn btn-primary">Open Dashboard (God View)</button></form> "#
+            r#"<form method=post action="/admin/projects/{r}/open" class="inline">{csrf}<button class="btn btn-primary">Open dashboard</button></form> "#
         ));
     }
     match p.state {
@@ -875,7 +873,7 @@ fn view_project_detail(
     };
 
     let body = format!(
-        r#"<div class="crumb"><a href="/admin/projects">← Projects Fleet</a></div>
+        r#"<div class="crumb"><a href="/admin/projects">Projects</a></div>
         <div class="head">
           <div>
             <h1>{}</h1>
@@ -887,7 +885,7 @@ fn view_project_detail(
         <div class="adm-split">
           <section class="card ov-card">
             <div class="ov-card-h">
-              <h2>Tenant Specification</h2>
+              <h2>Project</h2>
               <span class="sp"></span>
               <form method=post action="/admin/projects/{r}/plan" style="display:inline-flex;gap:6px;align-items:center">
                 {csrf}
@@ -912,11 +910,11 @@ fn view_project_detail(
           </section>
           <div style="display:flex;flex-direction:column;gap:var(--gap)">
             <section class="card ov-card">
-              <div class="ov-card-h"><h2>God View Credentials</h2><span class="sp"></span><span class="pill brand">Super Admin</span></div>
+              <div class="ov-card-h"><h2>Keys</h2><span class="sp"></span><span class="pill brand">Super Admin</span></div>
               <div class="ov-card-b">{creds_html}</div>
             </section>
             <section class="card ov-card" style="border-color:var(--destructive-border)">
-              <div class="ov-card-h"><h2>Danger Zone — Permanent Delete</h2></div>
+              <div class="ov-card-h"><h2>Delete for good</h2></div>
               <div class="ov-card-b">
                 <p class="muted" style="margin:0 0 12px">Stops worker, removes local disk data, and deletes any S3 archive. Type <code>{r}</code> to confirm.</p>
                 <form method=post action="/admin/projects/{r}/delete" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -1065,8 +1063,8 @@ fn view_users(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> anyhow
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>Users &amp; Quotas</h1>
-            <p>Click any user for full God View inspection, override project caps, revoke sessions, or suspend accounts.</p>
+            <h1>Users</h1>
+            <p>Open a user to change their project limit, sign them out or suspend the account.</p>
           </div>
           <span class="pill">{} total</span>
         </div>
@@ -1191,12 +1189,12 @@ fn view_user_detail(
         {flash}
         <div class="adm-split">
           <section class="card ov-card">
-            <div class="ov-card-h"><h2>Owned Projects ({})</h2></div>
+            <div class="ov-card-h"><h2>Projects ({})</h2></div>
             <div class="scroll"><table class="ov-table"><thead><tr><th>Project</th><th>State</th><th>Plan</th><th style="text-align:right">Access</th></tr></thead><tbody>{proj_rows}</tbody></table></div>
           </section>
           <div style="display:flex;flex-direction:column;gap:var(--gap)">
             <section class="card ov-card">
-              <div class="ov-card-h"><h2>Identity &amp; Quota</h2></div>
+              <div class="ov-card-h"><h2>Account and limit</h2></div>
               <div class="ov-card-b">
                 <dl class="kv">
                   <dt>Account ID</dt><dd class="mono">#{id}</dd>
@@ -1323,17 +1321,17 @@ fn view_traffic(cloud: &Cloud, w: &Who) -> anyhow::Result<Response<Out>> {
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>Traffic &amp; Error Rates</h1>
+            <h1>Traffic</h1>
             <p>24-hour and 7-day request telemetry across all hosted projects.</p>
           </div>
           <span class="pill">{} req (24h) · {} req (7d)</span>
         </div>
         <section class="card ov-card">
-          <div class="ov-card-h"><h2>Hourly Request Distribution (24h)</h2><span class="sp"></span><span class="pill">{} errors</span></div>
+          <div class="ov-card-h"><h2>Requests by hour, last 24 hours</h2><span class="sp"></span><span class="pill">{} errors</span></div>
           <div class="ov-card-b adm-chart-wrap">{}</div>
         </section>
         <section class="card ov-card">
-          <div class="ov-card-h"><h2>Top Projects by 24h Traffic</h2></div>
+          <div class="ov-card-h"><h2>Busiest projects, last 24 hours</h2></div>
           <div class="scroll"><table class="ov-table">
             <thead><tr><th>Project</th><th>Org / Owner</th><th>State</th><th>24h Requests</th><th>24h Errors</th><th>Error Rate</th></tr></thead>
             <tbody>{rows}</tbody>
@@ -1392,7 +1390,7 @@ fn view_mcp(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> anyhow::
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>MCP &amp; OAuth Connections</h1>
+            <h1>Connected agents</h1>
             <p>All active control-plane MCP OAuth 2.1 grants and bearer tokens across organizations.</p>
           </div>
           <span class="pill">{} active</span>
@@ -1481,8 +1479,8 @@ fn view_sql(cloud: &Cloud, w: &Who, sql: &str, execute: bool) -> anyhow::Result<
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>Platform Registry SQL Console</h1>
-            <p>Read-only SQLite God View over <code>accounts</code>, <code>organizations</code>, <code>projects</code>, <code>sessions</code>, <code>request_hours</code>, and <code>admin_audit</code>.</p>
+            <h1>Registry SQL</h1>
+            <p>Read-only SQL over <code>accounts</code>, <code>organizations</code>, <code>projects</code>, <code>sessions</code>, <code>request_hours</code>, and <code>admin_audit</code>.</p>
           </div>
           <span class="pill info-p">Read-Only Guard Active</span>
         </div>
@@ -1493,7 +1491,7 @@ fn view_sql(cloud: &Cloud, w: &Who, sql: &str, execute: bool) -> anyhow::Result<
               {csrf}
               <textarea class="adm-sql-box" name=sql spellcheck="false" aria-label="Read-only SQL query">{}</textarea>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                <span class="muted" style="font-size:var(--text-xs)">Enforced by SQLite <code>sqlite3_stmt_readonly</code> — writes are rejected at engine level.</span>
+                <span class="muted" style="font-size:var(--text-xs)">SQLite refuses anything that writes.</span>
                 <button class="btn btn-primary">Run Query</button>
               </div>
             </form>
@@ -1539,7 +1537,7 @@ fn view_audit(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> anyhow
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>Operator Audit Log</h1>
+            <h1>Audit log</h1>
             <p>Immutable trail of all super-admin lifecycle, quota, moderation, SQL, and impersonation actions.</p>
           </div>
           <div class="head-act">
@@ -1658,14 +1656,14 @@ fn view_system(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) -> anyho
     let body = format!(
         r#"<div class="head">
           <div>
-            <h1>System &amp; Lifecycle</h1>
-            <p>Live runtime configuration, telemetry API, and manual lifecycle controls.</p>
+            <h1>System</h1>
+            <p>How this server is set up. The idle check sleeps idle projects, archives long-idle ones and deletes those whose notice has run out; it also runs by itself every minute or so.</p>
           </div>
           <div class="head-act">
-            <a class="btn btn-sm" href="/admin/api/telemetry" target="_blank" rel="noopener">JSON Telemetry</a>
+            <a class="btn btn-sm" href="/admin/api/telemetry" target="_blank" rel="noopener">JSON</a>
             <form method=post action="/admin/system/sweep" class="inline">
               {csrf}
-              <button class="btn btn-primary">Run Lifecycle Sweep Now</button>
+              <button class="btn btn-primary">Run the idle check now</button>
             </form>
           </div>
         </div>
@@ -1724,8 +1722,8 @@ fn flash_banner(query: &HashMap<String, String>) -> String {
         Some("restore") => notice("Project restored from archive.", "ok"),
         Some("delete") => notice("Project permanently deleted.", "ok"),
         Some("plan") => notice("Project resource plan updated.", "ok"),
-        Some("bulk_sleep") => notice("Fleet sleep sweep completed.", "ok"),
-        Some("bulk_wake") => notice("Fleet wake sweep completed.", "ok"),
+        Some("bulk_sleep") => notice("Done. Projects that couldn't be put to sleep still show as awake.", "ok"),
+        Some("bulk_wake") => notice("Done. Projects that couldn't be woken still show as asleep.", "ok"),
         Some("revoked") => notice("Sessions or credentials revoked.", "ok"),
         Some("verified") => notice("Account marked as verified.", "ok"),
         Some("suspend") => notice("Account suspended and all sessions revoked.", "ok"),

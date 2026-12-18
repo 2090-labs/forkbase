@@ -12,6 +12,9 @@ use crate::saas::service::{Cloud, Invalid, span};
 use crate::saas::store::{Account, Added, Org, Project, State};
 use crate::saas::templates;
 mod admin;
+mod pages;
+mod projects;
+mod start;
 mod workspace;
 use crate::saas::util::{self, html};
 use http_body_util::{BodyExt, Limited};
@@ -107,7 +110,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
     let parts: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
     if let Some(w) = &mut who {
         let reference = match parts.as_slice() {
-            ["projects", r, ..] => Some(*r),
+            ["projects", r, ..] if *r != "new" => Some(*r),
             ["projects"] | ["organizations"] if method == Method::GET => query.get("from").map(String::as_str),
             _ => None,
         };
@@ -190,7 +193,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             "Session expired",
             "<p>Sign in again to authorize this MCP client.</p><p><a href=\"/signin\">Sign in</a></p>",
         ),
-        (&Method::POST, ["projects" | "organizations" | "account" | "verify" | "admin" | "tour", ..], None) => error_page(
+        (&Method::POST, ["projects" | "organizations" | "account" | "verify" | "admin", ..], None) => error_page(
             cloud,
             StatusCode::UNAUTHORIZED,
             "Session expired",
@@ -225,7 +228,12 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             Some(p) => with_headers(full(StatusCode::OK, "text/plain", state_of(cloud, &p))),
             None => not_found(cloud),
         },
-        (&Method::GET, ["projects"], Some(w)) => projects_view(
+        // The page a new account waits on asks this, and moves on once the link in the email is opened.
+        (&Method::GET, ["verify", "state"], Some(w)) => {
+            let state = if w.account.verified_at.is_some() { "confirmed" } else { "waiting" };
+            with_headers(full(StatusCode::OK, "text/plain", state))
+        }
+        (&Method::GET, ["projects"], Some(w)) => projects::list(
             cloud,
             &w,
             query.get("m").map(String::as_str),
@@ -233,20 +241,12 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             query.get("from").map(String::as_str),
             &Draft::default(),
         ),
+        (&Method::GET, ["projects", "new"], Some(w)) => match workspace::can_add(cloud, &w) {
+            Ok(true) => start::new_project(cloud, &w, w.orgs.is_empty(), None, "", &Draft::default()),
+            Ok(false) => redirect(&format!("/projects{}", workspace::suffix(&w)), None),
+            Err(e) => failed(cloud, e),
+        },
         (&Method::POST, ["projects"], Some(w)) => create(cloud, w, f("name"), f("template")).await,
-        (&Method::POST, ["tour", "complete"], Some(w)) => {
-            let _ = cloud.store().set_tour_done(w.account.id, Some(cloud.now()));
-            if f("async") == "1" {
-                with_headers(full(StatusCode::NO_CONTENT, "text/plain", ""))
-            } else {
-                let next = safe_next(f("next")).unwrap_or("/projects");
-                redirect(next, None)
-            }
-        }
-        (&Method::POST, ["tour", "replay"], Some(w)) => {
-            let _ = cloud.store().set_tour_done(w.account.id, None);
-            redirect("/projects", None)
-        }
         (&Method::GET, ["projects", r, "enter"], Some(w)) => match owned(cloud, &w, r) {
             Some(p) => launch_to(cloud, &w, &p, query.get("next").map(String::as_str).unwrap_or("")),
             None => not_found(cloud),
@@ -256,7 +256,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             None => not_found(cloud),
         },
         (&Method::GET, ["projects", r], Some(w)) => match visible(cloud, &w, r) {
-            Some(p) => project_page(cloud, &w, &p, query.get("m").map(String::as_str), ""),
+            Some(p) => projects::details(cloud, &w, &p, query.get("m").map(String::as_str), ""),
             None => not_found(cloud),
         },
         (&Method::POST, ["projects", r, "restore"], Some(w)) => match owned(cloud, &w, r) {
@@ -268,7 +268,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
                 Ok(()) => redirect(&format!("/projects/{}?m=restored", p.reference), None),
                 Err(e) => {
                     tracing::warn!(reference = %p.reference, error = %format!("{e:#}"), "console restore");
-                    project_page(
+                    projects::details(
                         cloud,
                         &w,
                         &p,
@@ -285,7 +285,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             };
             let name = f("name").trim();
             if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-                return project_page(cloud, &w, &p, None, "Enter a project name between 1 and 64 characters.");
+                return projects::details(cloud, &w, &p, None, "Enter a project name between 1 and 64 characters.");
             }
             let renamed = cloud.store().rename_project(w.account.id, r, name);
             match renamed {
@@ -300,10 +300,10 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
                 Ok(()) => redirect(&format!("/projects?org={}&m=deleted", p.org_id.unwrap()), None),
                 Err(e) => {
                     tracing::warn!(reference = %p.reference, error = %format!("{e:#}"), "console delete");
-                    project_page(cloud, &w, &p, None, "It couldn't be deleted just now. Try again in a minute.")
+                    projects::details(cloud, &w, &p, None, "It couldn't be deleted just now. Try again in a minute.")
                 }
             },
-            Some(p) => project_page(cloud, &w, &p, None, "Type the project's name exactly to delete it."),
+            Some(p) => projects::details(cloud, &w, &p, None, "Type the project's name exactly to delete it."),
             None => not_found(cloud),
         },
         _ => not_found(cloud),
@@ -776,12 +776,8 @@ fn bridge(cloud: &Cloud, target: &str, body: &str, script: &str) -> Response<Out
         <style nonce="{nonce}">{FEEDBACK}</style>
         <script nonce="{nonce}">try {{document.documentElement.dataset.theme=localStorage.getItem('fb.theme')||'dark'}} catch {{}}</script>
         <main class="fb-opening">
-          <div class="fb-window" aria-hidden=true>
-            <div class="fb-toolbar">{MARK}<i></i><i></i><i></i></div>
-            <div class="fb-frame"><aside><i></i><i></i><i></i><i></i><i></i></aside>
-            <section><i></i><div><i></i><i></i><i></i></div><i></i><i></i></section></div>
-          </div>
-          <strong role=status>Opening dashboard…</strong>
+          {MARK}
+          <strong role=status>Opening the dashboard</strong>
           {body}<a href="{console}/projects">Back to projects</a>
         </main><script nonce="{nonce}">
         const opening = document.querySelector('main');
@@ -862,24 +858,24 @@ struct Draft<'a> {
 async fn create(cloud: &Cloud, mut w: Who, name: &str, template: &str) -> Response<Out> {
     let draft = Draft { name, template };
     if w.account.verified_at.is_none() {
-        return projects_page(cloud, &w, &draft, "Confirm your email first: we sent you a link.");
+        return retry(cloud, &w, &draft, "Confirm your email first: we sent you a link.");
     }
     if !cloud
         .limits
         .allow(&format!("create:{}", w.account.id), 10, 86400, cloud.now())
     {
-        return projects_page(cloud, &w, &draft, "You've made many projects today. Try again tomorrow.");
+        return retry(cloud, &w, &draft, "You've made many projects today. Try again tomorrow.");
     }
     let template = match template {
         "" | "blank" => None,
         key => match templates::find(key) {
             Some(t) => Some(t),
-            None => return projects_page(cloud, &w, &draft, "Pick one of the starting points."),
+            None => return retry(cloud, &w, &draft, "Pick one of the starting points."),
         },
     };
     // A first project needs no set-up of its own: the organization it goes in is made with it.
     if w.orgs.is_empty() && workspace::valid(name.trim()) {
-        let made = cloud.store().first_org(w.account.id, &workspace::first_org_name(&w));
+        let made = cloud.store().first_org(w.account.id, &start::first_org_name(&w));
         match made {
             Ok(org) => {
                 w.orgs = vec![org.clone()];
@@ -889,7 +885,7 @@ async fn create(cloud: &Cloud, mut w: Who, name: &str, template: &str) -> Respon
         }
     }
     if w.orgs.is_empty() {
-        return projects_page(cloud, &w, &draft, "Enter a project name between 1 and 64 characters.");
+        return retry(cloud, &w, &draft, "Enter a project name between 1 and 64 characters.");
     }
     let Some(org) = w.active.as_ref().filter(|org| org.owner == w.account.id) else {
         return not_found(cloud);
@@ -909,10 +905,10 @@ async fn create(cloud: &Cloud, mut w: Who, name: &str, template: &str) -> Respon
             launch(cloud, &w, &c.project)
         }
         Err(e) => match e.downcast_ref::<Invalid>() {
-            Some(Invalid(m)) => projects_page(cloud, &w, &draft, m),
+            Some(Invalid(m)) => retry(cloud, &w, &draft, m),
             None => {
                 tracing::warn!(account = w.account.id, error = %format!("{e:#}"), "console create");
-                projects_page(
+                retry(
                     cloud,
                     &w,
                     &draft,
@@ -927,7 +923,7 @@ async fn create(cloud: &Cloud, mut w: Who, name: &str, template: &str) -> Respon
 //
 // Ember, the design system of forkbase.tech and the Forkbase dashboard (https://forkbase.tech/design): near-black
 // ground, lit cards, sunk fields, one ember accent for the primary action, status hues for status only. Inter for
-// words, JetBrains Mono for refs, URLs and keys. Sentence case; no arrows on links, the primary button's own excepted.
+// words, JetBrains Mono for refs, URLs and keys. Sentence case; no arrows on links or buttons.
 
 /// The fonts and the mark, built in: served from the console itself (its CSP allows nothing from elsewhere).
 pub fn asset(name: &str) -> Option<Response<Out>> {
@@ -1003,9 +999,10 @@ pub fn error_page(cloud: &Cloud, status: StatusCode, title: &str, body: &str) ->
     let doc = format!(
         r#"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
       <title>{code} · {title} · Forkbase Cloud</title><style>body{{margin:0}}{FEEDBACK}
-      @media(prefers-color-scheme:light){{:root{{--bg:#f7f7f5;--bg-field:white;--fg:#181818;--fg-light:#444;--brand:#b32c00}}}}</style>
-      <main class="fb-error"><article><strong>{MARK}forkbase</strong><code>HTTP {code}</code>
-      <h1>{title}</h1>{body}<footer><a href="{console}/projects">Your projects</a><a href="{console}/help">Help</a></footer></article></main></html>"#
+      @media(prefers-color-scheme:light){{.fb-error{{--ink:#141413;--soft:#5f5f5c;--line:#d9d9d5;--ground:#efefed}}}}</style>
+      <main class="fb-error"><article><strong>{MARK}forkbase</strong>
+      <h1>{title}</h1>{body}<nav><a href="{console}/projects">Your projects</a><a href="{console}/help">Help</a></nav>
+      <small>HTTP {code}</small></article></main></html>"#
     );
     with_headers(full(status, "text/html; charset=utf-8", doc))
 }
@@ -1015,6 +1012,7 @@ const STYLE: &str = concat!(
     include_str!("../../assets/saas/console.css"),
     include_str!("../../../../dashboard/app/components.css"),
     include_str!("../../assets/saas/workspace.css"),
+    include_str!("../../assets/saas/cloud.css"),
     include_str!("../../assets/saas/feedback.css"),
     include_str!("../../assets/saas/clerk.css")
 );
@@ -1023,13 +1021,11 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("../../assets/saas/workspace.js")
 );
-const FORK: &str = include_str!("../../assets/saas/fork.svg");
+/// What the product does, shown beside sign-in: the change the sample agent makes, waiting for a person.
+const PROOF: &str = include_str!("../../assets/saas/proof.html");
 
 /// The forkbase mark: main along the bottom, a world lifting off it in ember.
 pub const MARK: &str = "<svg class=mk width=26 height=13 viewBox=\"0 0 32 16\" aria-hidden=true><path class=m d=\"M0 16L6 10H32L26 16Z\"/><path class=w d=\"M7.4 8.6L16 0H32L26 6H18.49L15.89 8.6Z\"/></svg>";
-
-/// The arrow a primary button ends with (it nudges right on hover).
-const ARROW: &str = "<svg width=16 height=16 viewBox=\"0 0 24 24\" fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true><path d=\"M5 12h14M13 6l6 6-6 6\"/></svg>";
 
 fn page(_cloud: &Cloud, status: StatusCode, title: &str, who: Option<&Who>, body: &str) -> Response<Out> {
     if status.is_server_error() || matches!(status, StatusCode::FORBIDDEN | StatusCode::PAYLOAD_TOO_LARGE) {
@@ -1048,13 +1044,8 @@ fn page(_cloud: &Cloud, status: StatusCode, title: &str, who: Option<&Who>, body
             r#"<main class="split"><section class="auth">
                 <div class="brand">{logo}{theme}</div>
                 {body}
-                <footer>Built on Chronos<a href="https://forkbase.tech/docs" target="_blank" rel="noopener noreferrer">Docs{ARROW}</a></footer>
-            </section>
-            <aside class="ember">
-                <h2>Every <em>agent run</em> gets a fork of your data.</h2>
-                <p>Review changes before they reach main. Merge policies handle the rest.</p>
-                {FORK}
-            </aside></main>"#
+                <footer><a href="https://forkbase.tech" target="_blank" rel="noopener noreferrer">forkbase.tech</a><a href="https://forkbase.tech/docs" target="_blank" rel="noopener noreferrer">Docs</a></footer>
+            </section>{PROOF}</main>"#
         ),
     };
     let nonce = util::token();
@@ -1229,7 +1220,7 @@ fn notice(text: &str, kind: &str) -> String {
 fn password_field(new: bool) -> String {
     let (label, attrs, help) = if new {
         (
-            "New password",
+            "Password",
             "autocomplete=new-password minlength=8 aria-describedby=length",
             "<small id=length>Use at least 8 characters.</small>",
         )
@@ -1245,8 +1236,7 @@ fn password_field(new: bool) -> String {
 }
 
 fn clerk_signout_page(cloud: &Cloud) -> Response<Out> {
-    let body = r#"<div class=narrow><h1>Signing out<span>…</span></h1>
-        <p>Closing your session on Forkbase Cloud.</p>
+    let body = r#"<div class=narrow><h1>Signing out</h1>
         <div id="clerk-auth" data-mode="signout" data-next="/signin"></div></div>"#;
     page(cloud, StatusCode::OK, "Sign out", None, body)
 }
@@ -1274,13 +1264,12 @@ fn signin_page(cloud: &Cloud, query: &HashMap<String, String>, email: &str, erro
         .map(|n| format!(r#"<input type=hidden name=next value="{}">"#, html(n)))
         .unwrap_or_default();
     let body = format!(
-        r#"<div class=narrow><h1>Sign in to Forkbase</h1>
-         <p>Access your projects and organization settings.</p>
+        r#"<div class=narrow><h1>Sign in</h1>
          {}{}<form method=post action=/signin>{next_input}
          <label for=email>Email</label><input id=email name=email type=email autocomplete=username required placeholder="you@company.com" value="{}">
          {}
          <a class=forgot href=/forgot>Forgot your password?</a>
-         <button class="pri full">Sign in{ARROW}</button></form>
+         <button class="pri full">Sign in</button></form>
          <p class=links>New to Forkbase? <a href=/signup>Create an account</a></p></div>"#,
         notice(ok, "ok"),
         notice(error, "err"),
@@ -1305,26 +1294,16 @@ fn signup_page(cloud: &Cloud, email: &str, error: &str) -> Response<Out> {
         let body = r#"<div class=narrow><div id="clerk-auth" data-mode="signup" data-next="/projects"></div><noscript>Enable JavaScript to create your account.</noscript></div>"#;
         return page(cloud, StatusCode::OK, "Create an account", None, body);
     }
-    let c = &cloud.config;
     let body = format!(
-        r#"<div class=narrow><h1>Create your account</h1><p>Use your email to get started with Forkbase.</p>{}<form method=post action=/signup>
+        r#"<div class=narrow><h1>Create your account</h1><p>Free for {} projects. No card.</p>{}<form method=post action=/signup>
          <label for=email>Email</label><input id=email name=email type=email autocomplete=username required placeholder="you@company.com" value="{}">
          {}
-         <button class="pri full">Create account{ARROW}</button>
-         <details class=cap><summary>Free plan · up to {} projects</summary>
-         <p>{}</p></details></form>
-         <p class=links>Already have an account? <a href=/signin>Sign in</a></p></div>"#,
+         <button class="pri full">Create account</button></form>
+         <p class=links>Have an account? <a href=/signin>Sign in</a></p></div>"#,
+        cloud.config.max_projects_per_account,
         notice(error, "err"),
         html(email),
         password_field(true),
-        c.max_projects_per_account,
-        if c.local_development {
-            "Local projects stay awake while the server runs. Only deploy trusted functions.".to_owned()
-        } else if c.resident("free") {
-            "Projects stay awake for scheduled jobs, even without web traffic.".to_owned()
-        } else {
-            format!("Projects sleep after {} of inactivity and wake on request. After {}, restore paused projects from your project list.",span(c.sleep_after_s),span(c.pause_after_s))
-        }
     );
     page(
         cloud,
@@ -1333,7 +1312,7 @@ fn signup_page(cloud: &Cloud, email: &str, error: &str) -> Response<Out> {
         } else {
             StatusCode::BAD_REQUEST
         },
-        "Make an account",
+        "Create an account",
         None,
         &body,
     )
@@ -1349,9 +1328,9 @@ fn forgot_page(cloud: &Cloud, message: &str, who: Option<&Who>) -> Response<Out>
     let kind = if message.starts_with("If an account") { "ok" } else { "err" };
     let body = format!(
         r#"<div class=narrow><h1>Forgot your password?</h1>
-         <p>Enter your account email to request a reset link.</p>{}<form method=post action=/forgot>{csrf}
+         <p>We'll email you a link to set a new one.</p>{}<form method=post action=/forgot>{csrf}
          <label for=email>Email</label><input id=email name=email type=email autocomplete=email placeholder="you@company.com" required>
-         <button class="pri full">Send reset link{ARROW}</button></form><p class=links><a href=/signin>Back to sign in</a></p></div>"#,
+         <button class="pri full">Send reset link</button></form><p class=links><a href=/signin>Back to sign in</a></p></div>"#,
         notice(message, kind)
     );
     page(cloud, StatusCode::OK, "Forgot your password", None, &body)
@@ -1362,7 +1341,7 @@ fn reset_page(cloud: &Cloud, token: &str, error: &str, who: Option<&Who>) -> Res
     let body = format!(
         r#"<div class=narrow><h1>Set a new password</h1>{}<form method=post action=/reset>{csrf}
          <input type=hidden name=token value="{}">{}
-         <button class="pri full">Update password{ARROW}</button></form></div>"#,
+         <button class="pri full">Update password</button></form></div>"#,
         notice(error, "err"),
         html(token),
         password_field(true)
@@ -1374,12 +1353,27 @@ fn state_of(cloud: &Cloud, p: &Project) -> String {
     cloud.describe(p)["state"].as_str().unwrap_or("").to_string()
 }
 
-fn pill(state: &str) -> String {
-    format!("<span class=\"pill {s}\">{s}</span>", s = html(state))
+/// A project's state: a colored dot and one word.
+fn state_mark(state: &str) -> String {
+    let word = match state {
+        "awake" => "Running",
+        "asleep" => "Asleep",
+        "paused" => "Paused",
+        "creating" => "Starting",
+        "busy" => "Working",
+        "failed" => "Failed",
+        other => other,
+    };
+    format!(r#"<span class="state {}">{}</span>"#, html(state), html(word))
 }
 
-fn projects_page(cloud: &Cloud, w: &Who, draft: &Draft, error: &str) -> Response<Out> {
-    projects_view(cloud, w, None, error, None, draft)
+/// The form again with what was typed and why it didn't work, or the list when there is no room for another.
+fn retry(cloud: &Cloud, w: &Who, draft: &Draft, error: &str) -> Response<Out> {
+    match workspace::can_add(cloud, w) {
+        Ok(true) => start::new_project(cloud, w, w.orgs.is_empty(), None, error, draft),
+        Ok(false) => projects::list(cloud, w, None, error, None, draft),
+        Err(e) => failed(cloud, e),
+    }
 }
 
 fn age(now: u64, timestamp: u64) -> String {
@@ -1390,300 +1384,6 @@ fn age(now: u64, timestamp: u64) -> String {
         format!("{} ago", span(elapsed))
     };
     format!(r#"<time data-unix="{timestamp}">{relative}</time>"#)
-}
-
-fn project_card(cloud: &Cloud, w: &Who, p: &Project, current: bool, detail: bool) -> String {
-    let description = cloud.describe(p);
-    let state = description["state"].as_str().unwrap_or("unknown");
-    let name = html(&p.name);
-    let r = html(&p.reference);
-    let url = html(&cloud.config.project_url(&p.reference));
-    let badge = if current { "<span class=current>Current</span>" } else { "" };
-    let now = cloud.now();
-    let created = age(now, p.created_at);
-    let activity = age(now, description["last_active"].as_u64().unwrap_or(p.last_active));
-    let mut third = ("Engine", "Chronos".to_string());
-    let mut retention = String::new();
-    let admin = w.active.as_ref().is_some_and(Org::admin);
-    let action = match state {
-        "busy" | "creating" => format!(r#"<span class="pending" data-watch="{r}">Updating…</span>"#),
-        _ if !admin => "<span class=muted>Viewer</span>".to_string(),
-        "paused" => {
-            if let Some(paused) = p.paused_at {
-                third = ("Paused", age(now, paused));
-                let due = paused.saturating_add(cloud.config.delete_after_s);
-                let reminder = if cloud.config.resident(&p.plan) {
-                    "Restore this project to resume processing jobs.".to_owned()
-                } else if due > now {
-                    let remaining = span(due - now);
-                    format!(r#"Restore <time data-unix="{due}" data-deadline>within {remaining}</time> to keep your data."#)
-                } else {
-                    "The retention period has ended. Restore now to keep your data.".to_string()
-                };
-                retention = format!(
-                    r#"<div class="retention"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>{reminder}</span></div>"#
-                );
-            }
-            format!(
-                r#"<form method=post action="/projects/{r}/restore">
-                <input type=hidden name=csrf value="{}"><input type=hidden name=next value=dashboard>
-                <button class=primary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a8.5 8.5 0 1 1 .7 6"/></svg>Restore project</button></form>"#,
-                html(&w.csrf)
-            )
-        }
-        "awake" | "asleep" => {
-            let text = if current { "Resume" } else { "Open dashboard" };
-            format!(
-                r#"<form method=post action="/projects/{r}/open"><input type=hidden name=csrf value="{}">
-                <button class=primary>{text}{ARROW}</button></form>"#,
-                html(&w.csrf)
-            )
-        }
-        _ => String::new(),
-    };
-    let (label, value) = third;
-    let mut shortcuts = String::new();
-    if admin && matches!(state, "awake" | "asleep") {
-        let csrf = html(&w.csrf);
-        shortcuts.push_str(&format!(r#"<form class="shortcuts" method=post action="/projects/{r}/open" aria-label="Open {name}">
-            <input type=hidden name=csrf value="{csrf}">"#));
-        for (route, text) in [("branches","Branches"), ("functions","Functions"), ("jobs","Jobs")] {
-            shortcuts.push_str(&format!(r#"<button name=next value="{route}">{}{text}</button>"#,workspace::glyph(route)));
-        }
-        shortcuts.push_str("</form>");
-    }
-    let settings = if detail {
-        format!(
-            r#"<span class="muted">{} · {}</span>"#,
-            html(&p.plan),
-            if admin { "Database access" } else { "Read only" }
-        )
-    } else {
-        format!(r#"<a href="/projects/{r}" aria-label="Settings for {name}">Settings {ARROW}</a>"#)
-    };
-    let filter_key = html(&format!("{} {} {}", p.name, p.reference, state));
-    format!(
-        r#"<li class="project" data-state="{state}" data-filter-item="{filter_key}">
-        <div class="scape">
-            <canvas aria-hidden="true" data-seed="{}"></canvas>
-            <div class="title"><h2>{name}</h2>{badge}{}</div>
-            <div class="endpoint"><code>{url}</code><button hidden type="button" class="icon copy" aria-label="Copy URL for {name}">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg></button><span role="status"></span></div>
-        </div>
-        <dl class="facts"><div><dt>Created</dt><dd>{created}</dd></div><div><dt>Last active</dt><dd>{activity}</dd></div><div><dt>{label}</dt><dd>{value}</dd></div></dl>
-        {retention}{shortcuts}<div class="actions">{settings}{action}</div></li>"#,
-        p.id,
-        pill(state)
-    )
-}
-
-fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Option<&str>, draft: &Draft) -> Response<Out> {
-    let c = &cloud.config;
-    let Some(org) = w.active.as_ref() else {
-        return workspace::onboarding(cloud, w, m, error, draft);
-    };
-    let projects = match cloud.store().org_projects(w.account.id, org.id) {
-        Ok(rows) => rows,
-        Err(e) => return failed(cloud, e),
-    };
-    let ok = match m {
-        Some("welcome") => "Welcome to Forkbase Cloud.",
-        Some("deleted") => "The project is deleted.",
-        Some("verified") => "Your email is confirmed.",
-        Some("sent") => "We've sent you a new link.",
-        _ => "",
-    };
-    let switching = projects.iter().any(|p| Some(p.reference.as_str()) == from);
-    let heading = if switching { "Switch project" } else { "Your projects" };
-    let live = match cloud.store().quota_used(org.owner) {
-        Ok(n) => n,
-        Err(e) => return failed(cloud, e),
-    };
-    let limit = cloud.store().account_project_limit(org.owner, c.max_projects_per_account);
-    let available = live < limit;
-    let can_add = available && w.account.verified_at.is_some() && org.owner == w.account.id;
-    let org_name = html(&org.name);
-    let mut body = format!(
-        r#"<div class="heading"><div><h1>{heading}</h1><p class="heading-sub">{org_name} · {live} of {limit} hosted project slots used</p></div><div class="tools">"#
-    );
-    if !projects.is_empty() {
-        body.push_str(r#"<div hidden class="views" role="group" aria-label="Project layout">
-            <button type="button" class="icon" aria-label="Card view" title="Card view" aria-pressed="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
-            <button type="button" class="icon" aria-label="Compact view" title="Compact view" aria-pressed="false">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11"/></svg></button></div>"#);
-        if can_add {
-            body.push_str(r##"<a class="pri add" href="#new-project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>New project</a>"##);
-        }
-    }
-    body.push_str(&format!(
-        "</div></div>{}{}<div class=overview><div>",
-        notice(ok, "ok"),
-        notice(error, "err")
-    ));
-    if w.account.verified_at.is_none() {
-        body.push_str(&format!(
-            "<div class=\"note warn\"><span>Confirm your email to make a project: we sent a link to {}.</span>\
-             <form class=inline method=post action=/verify/resend><input type=hidden name=csrf value=\"{}\">\
-             <button class=\"line sm\">Send it again</button></form></div>",
-            html(&w.account.email),
-            html(&w.csrf)
-        ));
-    }
-    if !projects.is_empty() {
-        let mut c_awake = 0usize;
-        let mut c_asleep = 0usize;
-        let mut c_paused = 0usize;
-        for p in &projects {
-            match state_of(cloud, p).as_str() {
-                "awake" | "busy" | "creating" => c_awake += 1,
-                "asleep" => c_asleep += 1,
-                "paused" => c_paused += 1,
-                _ => {}
-            }
-        }
-        body.push_str(&format!(
-            r##"<div class="fleet-bar">
-              <div class="chip-group" role="group" aria-label="Filter projects by state">
-                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="all" aria-pressed="true">All ({})</button>
-                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="awake" aria-pressed="false">Awake ({c_awake})</button>
-                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="asleep" aria-pressed="false">Asleep ({c_asleep})</button>
-                <button type=button class="chip-btn" data-state-filter="#fleet-projects" data-state-value="paused" aria-pressed="false">Paused ({c_paused})</button>
-              </div>
-              <label class="field" style="width:230px;height:var(--control-sm)">{}<input type="search" placeholder="Filter projects…" aria-label="Filter projects" data-filter="#fleet-projects"></label>
-            </div>
-            <ul class=projects id="fleet-projects">"##,
-            projects.len(),
-            workspace::glyph("search"),
-        ));
-        for p in &projects {
-            body.push_str(&project_card(cloud, w, p, Some(p.reference.as_str()) == from, false));
-        }
-        body.push_str("</ul>");
-    }
-    if can_add {
-        if projects.is_empty() {
-            body.push_str(&format!(
-                r##"<section id="new-project" class="card ov-card first visible">
-                  <div class="ov-card-h">
-                    <h2 id="create-title">Create your first project</h2>
-                    <span class="sp"></span>
-                    <span class="pill brand">Chronos engine</span>
-                  </div>
-                  {}
-                  <div class="prov-stack">
-                    <div class="prov-cap">
-                      <div class="prov-cap-h">{}<span>REST, Auth &amp; Storage</span></div>
-                      <p>Drop-in Postgres API compatible with <code>supabase-js</code> and <code>supabase-py</code>, with RLS out of the box.</p>
-                    </div>
-                    <div class="prov-cap">
-                      <div class="prov-cap-h">{}<span>Copy-on-Write Branches</span></div>
-                      <p>Every AI agent task gets an isolated branch. Merge policies auto-merge safe writes and hold risky diffs.</p>
-                    </div>
-                    <div class="prov-cap">
-                      <div class="prov-cap-h">{}<span>OAuth 2.1 MCP &amp; Jobs</span></div>
-                      <p>Connect Claude Code, Cursor, or Codex directly to <code>/mcp</code> and run scheduled workers in container.</p>
-                    </div>
-                  </div>
-                </section>"##,
-                workspace::project_form(cloud, w, draft),
-                workspace::glyph("db"),
-                workspace::glyph("branches"),
-                workspace::glyph("plug"),
-            ));
-        } else {
-            let blocked = if error.is_empty() { "" } else { " visible" };
-            body.push_str(&format!(
-                r#"<section id="new-project" class="card ov-card first{blocked}">
-                  <div class="ov-card-h"><h2 id="create-title">New project</h2></div>
-                  {}</section>"#,
-                workspace::project_form(cloud, w, draft)
-            ));
-        }
-    }
-    if projects.is_empty() && !can_add {
-        body.push_str(
-            "<p class=muted>No projects here yet. The organization owner can create projects within the account limit.</p>",
-        );
-    }
-    let hide_meter = if org.owner == w.account.id { "" } else { "hidden" };
-    let (scope, count, percent) = if org.owner == w.account.id {
-        (
-            "All organizations",
-            format!("{live} of {limit}"),
-            (live * 100 / limit.max(1)).min(100),
-        )
-    } else {
-        ("Projects in this organization", projects.len().to_string(), 0)
-    };
-    let free_plan = c.plans.get("free");
-    let mem_spec = free_plan.map(|p| format!("{} MB", p.memory_mb)).unwrap_or_else(|| "Shared".into());
-    let cpu_spec = free_plan.map(|p| format!("{:.2} vCPU", p.cpus)).unwrap_or_else(|| "Shared".into());
-    let disk_spec = format!("{} MB", c.disk_quota_mb);
-    let mode_spec = if c.resident("free") {
-        "Always awake".to_string()
-    } else {
-        format!("Sleep {}", span(c.sleep_after_s))
-    };
-    body.push_str(&format!(
-        r#"</div><aside class="plan">
-        <div class="plan-head"><h2>Account usage</h2><span>Free plan</span></div>
-        <div class="quota">{scope} <b>{count}</b></div>
-        <div class="meter" aria-hidden="true" {hide_meter}><div style="width:{percent}%"></div></div>
-        <div class="plan-specs">
-          <div class="plan-spec"><span>Memory</span><strong>{mem_spec}</strong></div>
-          <div class="plan-spec"><span>CPU</span><strong>{cpu_spec}</strong></div>
-          <div class="plan-spec"><span>Disk quota</span><strong>{disk_spec}</strong></div>
-          <div class="plan-spec"><span>Policy</span><strong>{mode_spec}</strong></div>
-        </div>"#
-    ));
-    if !available && org.owner == w.account.id {
-        body.push_str("<p class=cap>Free plan limit reached.</p>");
-    }
-    if c.resident("free") {
-        let (title, advice) = if c.local_development {
-            ("Local development", "Only run trusted code on this machine.")
-        } else {
-            ("Project runtime", "Run functions and scheduled jobs in the project container.")
-        };
-        body.push_str(&format!(
-            r##"<section class="lifecycle local"><h2>{title}</h2>
-            <div>{}<p><b>Always awake</b>Idle projects stay online for scheduled jobs.</p></div>
-            <div>{}<p><b>Project branches</b>Test changes in a separate database.</p></div>
-            <div>{}<p><b>Function workers</b>{advice}</p></div>
-            </section>"##,
-            workspace::glyph("jobs"),
-            workspace::glyph("branches"),
-            workspace::glyph("functions")
-        ));
-    } else {
-        body.push_str(&format!(
-            r#"<section class="lifecycle"><h2>Project lifecycle</h2>
-            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg>
-            <p><b>Sleep after {}</b>Idle projects wake on the next request.</p></div>
-            <div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></svg>
-            <p><b>Pause after {}</b>Restore a paused project to bring it back online.</p></div>
-            <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v5H3zm2 5v11h14V9m-9 4h4"/></svg>
-            <p><b>Data retention</b>Cloud keeps paused projects for {} before deletion.</p></div>
-            </section>"#,
-            span(c.sleep_after_s),
-            span(c.pause_after_s),
-            span(c.delete_after_s)
-        ));
-    }
-    if org.admin() {
-        body.push_str(&format!(
-            r#"<a class="mcp-link" href="/account?org={}#mcp">{} MCP connections {ARROW}</a>"#,
-            org.id,
-            workspace::glyph("plug")
-        ));
-    }
-    body.push_str("</aside></div>");
-    page(cloud, StatusCode::OK, "Your projects", Some(w), &body)
-}
-
-fn project_page(cloud: &Cloud, w: &Who, p: &Project, m: Option<&str>, error: &str) -> Response<Out> {
-    workspace::details(cloud, w, p, m, error)
 }
 
 // Bind the original authorization request to this session. Only org and access are user choices.
@@ -1768,18 +1468,18 @@ fn oauth_authorize_get(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) 
     }
     let tag = consent_tag(w, [client_id, redirect_uri, challenge, state, scope]);
     let lifetime = if scope.split_whitespace().any(|s| s == "offline_access") {
-        "1h access · 30d rotating refresh"
+        "It stays connected until it goes unused for 30 days."
     } else {
-        "1h access"
+        "It stays connected for an hour."
     };
     let access_field = if admin_requested(scope) {
-        r#"<div class="fl"><label for=oauth-access>Permission level</label>
+        r#"<div class="fl"><label for=oauth-access>It can</label>
             <select class="in" id=oauth-access name=access>
-              <option value=read selected>Read metadata only (mcp:read) · schemas, projects, branches, functions</option>
-              <option value=admin>Full admin (mcp:admin) · all APIs and SQL, including writes and deletes</option>
+              <option value=read selected>Read project details and schemas</option>
+              <option value=admin>Change anything, including running SQL and deleting data</option>
             </select></div>"#
     } else {
-        r#"<input type=hidden name=access value=read><p class="muted">Read-only access (<code>mcp:read</code>).</p>"#
+        r#"<input type=hidden name=access value=read><p>It can read project details and schemas. It can't change anything.</p>"#
     };
     let redirect_host = url::Url::parse(redirect_uri)
         .ok()
@@ -1791,52 +1491,38 @@ fn oauth_authorize_get(cloud: &Cloud, w: &Who, query: &HashMap<String, String>) 
         .unwrap_or_else(|| redirect_uri.to_owned());
 
     let body = format!(
-        r#"<section class="card ov-card oauth-card">
-          <div class="ov-card-h">
-            <div class="tile t-brand">{}</div>
-            <div>
-              <h2>Authorize {}</h2>
-              <span class="muted" style="font-size:var(--text-xs)">OAuth 2.1 · MCP Authorization</span>
+        r#"<div class="narrow-page consent">
+          <h1>Let {} into Forkbase?</h1>
+          <p class="lede">It's asking to use your account, {}. {lifetime} You can disconnect it at any time under Account.</p>
+          <form method=post action="/oauth/authorize" class="stack-form">
+            <input type=hidden name=csrf value="{}">
+            <input type=hidden name=client_id value="{}">
+            <input type=hidden name=redirect_uri value="{}">
+            <input type=hidden name=code_challenge value="{}">
+            <input type=hidden name=state value="{}">
+            <input type=hidden name=scope value="{}">
+            <input type=hidden name=consent value="{tag}">
+            <div class="fl"><label for=oauth-org>Organization</label><select class="in" id=oauth-org name=org_id>{org_opts}</select></div>
+            {access_field}
+            <div class="line-actions">
+              <button type=submit name=decision value=approve class="btn btn-primary btn-lg">Allow</button>
+              <button type=submit name=decision value=deny class="btn btn-lg">Don't allow</button>
             </div>
-          </div>
-          <div class="ov-card-b">
-            <p class="muted" style="margin:0"><strong>{}</strong> wants to connect to your Forkbase Cloud MCP server on behalf of <code>{}</code>.</p>
-            <dl class="kv">
-              <dt>Client ID</dt><dd><span class="mono">{}</span></dd>
-              <dt>Redirect</dt><dd><span class="mono">{}</span></dd>
-              <dt>Security</dt><dd>PKCE S256 · {lifetime}</dd>
-            </dl>
-            <form method=post action="/oauth/authorize" style="display:flex;flex-direction:column;gap:var(--space-4)">
-              <input type=hidden name=csrf value="{}">
-              <input type=hidden name=client_id value="{}">
-              <input type=hidden name=redirect_uri value="{}">
-              <input type=hidden name=code_challenge value="{}">
-              <input type=hidden name=state value="{}">
-              <input type=hidden name=scope value="{}">
-              <input type=hidden name=consent value="{tag}">
-              <div class="fl"><label for=oauth-org>Organization</label><select class="in" id=oauth-org name=org_id>{org_opts}</select></div>
-              {access_field}
-              <div class="buttonrow oauth-actions" style="margin-top:0">
-                <button type=submit name=decision value=deny class="btn">Deny</button>
-                <button type=submit name=decision value=approve class="btn btn-primary">Authorize client</button>
-              </div>
-            </form>
-          </div>
-        </section>"#,
-        workspace::glyph("plug"),
-        html(&client.client_name),
+            <p class="aside-note">You'll go back to <code>{}</code>. Only allow this if you just started connecting an agent yourself. Client ID <code>{}</code></p>
+          </form>
+        </div>"#,
         html(&client.client_name),
         html(&w.account.email),
-        html(&client.client_id),
-        html(&redirect_host),
         html(&w.csrf),
         html(client_id),
         html(redirect_uri),
         html(challenge),
         html(state),
         html(scope),
+        html(&redirect_host),
+        html(&client.client_id),
     );
-    page(cloud, StatusCode::OK, "Authorize MCP client", Some(w), &body)
+    page(cloud, StatusCode::OK, "Allow access", Some(w), &body)
 }
 
 fn oauth_authorize_post(cloud: &Cloud, w: &Who, form: &HashMap<String, String>) -> Response<Out> {

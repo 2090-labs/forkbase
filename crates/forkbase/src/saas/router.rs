@@ -393,7 +393,7 @@ fn strip_hop_by_hop(h: &mut HeaderMap, upgrade: Option<&HeaderValue>) {
 
 async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<Incoming>) -> Response<Out> {
     let (auth, minted_cookie) = crate::saas::console::authenticate(cloud, &req).await;
-    let Some((account, csrf, _)) = auth else {
+    let Some((account, _, _)) = auth else {
         let pq = req.uri().path_and_query().map_or("/dashboard/", |x| x.as_str());
         let to = format!("/signin?next={}", crate::saas::util::encode(pq));
         let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
@@ -442,13 +442,8 @@ async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<
     };
     let reference = project.reference.clone();
     let page = req.uri().path().ends_with('/') || req.uri().path().ends_with(".html");
-    let tour_attrs = if cloud.store().is_tour_done(account.id) {
-        String::new()
-    } else {
-        format!(r#" data-tour="1" data-csrf="{}""#, crate::saas::util::html(&csrf))
-    };
     let script = format!(
-        r#"<script src="/_cloud/switch.js" data-ref="{}" data-name="{}" data-pub="{}" data-email="{}"{tour_attrs}></script>"#,
+        r#"<script src="/_cloud/switch.js" data-ref="{}" data-name="{}" data-pub="{}" data-email="{}"></script>"#,
         crate::saas::util::html(&reference),
         crate::saas::util::html(&project.name),
         crate::saas::util::html(&cloud.config.project_url(&reference)),
@@ -583,7 +578,15 @@ async fn handle_unified_api(cloud: &Cloud, client: Upstream, mut req: Request<In
         return message(StatusCode::BAD_REQUEST, "bad_request", "Invalid request path.");
     };
     *req.uri_mut() = new_uri;
-    let mut res = match cloud.enter(&reference, rest != "/health").await {
+    // The projects page glances at what waits for a person. Being listed isn't being used, so it wakes
+    // nothing and keeps nothing awake.
+    let glance = req.method() == hyper::Method::GET
+        && rest == "/platform/v1/project"
+        && req.headers().contains_key("x-forkbase-glance");
+    if glance && project.state != crate::saas::store::State::Awake {
+        return full(StatusCode::NO_CONTENT, "text/plain", "");
+    }
+    let mut res = match cloud.enter(&reference, rest != "/health" && !glance).await {
         Entry::Go(port, guard) => {
             let Some(service_key) = crate::saas::console::project_service_key(cloud, &project) else {
                 return message(

@@ -1,10 +1,4 @@
 /* ---- agents pages, advanced parts (components/agents-adv.tsx) ---- */
-.av-chg{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;font-size:var(--text-xs)}
-.av-chg b{font:600 var(--text-xs)/1 var(--font-mono)}
-.av-chg .ins{color:var(--success)}
-.av-chg .upd{color:var(--warning)}
-.av-chg .del{color:var(--destructive)}
-.av-chg .ellipsis{min-width:0}
 .av-days{display:flex;flex-direction:column;gap:var(--space-2)}
 .av-bars{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:5px;align-items:end;border-bottom:1px solid var(--border)}
 .av-col{height:100%;display:flex;align-items:flex-end;border-radius:var(--radius-sm) var(--radius-sm) 0 0;transition:background-color var(--dur) var(--ease)}

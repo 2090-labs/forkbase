@@ -5,6 +5,7 @@ try {
 
 document.addEventListener("DOMContentLoaded", () => {
   const theme = document.querySelector(".theme");
+  if (!theme) return;
   theme.hidden = false;
   theme.onclick = () => {
     const next = root.dataset.theme === "light" ? "dark" : "light";
@@ -23,83 +24,62 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  if (navigator.clipboard) document.querySelectorAll(".copy").forEach(button => {
-    button.hidden = false;
-    let timer;
-    button.onclick = async () => {
-      const code = button.previousElementSibling;
-      const status = button.nextElementSibling;
+  // Times are written on the server without a time zone. Say the exact local moment on hover, and dates to act by in full.
+  for (const time of document.querySelectorAll("time[data-unix]")) {
+    const date = new Date(Number(time.dataset.unix) * 1000);
+    time.dateTime = date.toISOString();
+    time.title = date.toLocaleString();
+    if (time.hasAttribute("data-deadline")) {
+      time.textContent = "before " + date.toLocaleString(undefined, {day:"numeric",month:"short",hour:"numeric",minute:"2-digit"});
+    }
+  }
+  const clock = at => new Date(Number(at) * 1000).toLocaleTimeString(undefined, {hour:"numeric",minute:"2-digit"});
+  for (const el of document.querySelectorAll(".chart [data-hour]")) {
+    if (el.tagName === "title") el.textContent = clock(el.dataset.hour) + ": " + el.textContent;
+    else if (el.textContent !== "now") el.textContent = clock(el.dataset.hour);
+  }
+
+  // Waiting on the link in the email: move on by itself once it's opened, in this browser or on a phone.
+  if (document.querySelector("[data-await-email]")) {
+    const ask = async () => {
+      if (document.hidden) return;
       try {
-        await navigator.clipboard.writeText(code.textContent);
-        status.textContent = "Copied";
-      } catch {
-        window.getSelection()?.selectAllChildren(code);
-        status.textContent = "Copy manually";
-      }
-      clearTimeout(timer);
-      timer = setTimeout(() => { status.textContent = ""; }, 2000);
+        const res = await fetch("/verify/state", {redirect:"error"});
+        if (res.ok && await res.text() === "confirmed") location.replace("/projects?m=verified");
+      } catch {}
     };
-  });
-
-  const views = document.querySelector(".views");
-  if (views) {
-    const projects = document.querySelector(".projects");
-    const setView = compact => {
-      projects.classList.toggle("compact", compact);
-      views.firstElementChild.setAttribute("aria-pressed", String(!compact));
-      views.lastElementChild.setAttribute("aria-pressed", String(compact));
-    };
-    try { setView(localStorage.getItem("fb.layout") === "compact"); } catch {}
-    views.hidden = false;
-    for (const button of views.children) {
-      button.onclick = () => {
-        const compact = button === views.lastElementChild;
-        setView(compact);
-        try { localStorage.setItem("fb.layout", compact ? "compact" : "cards"); } catch {}
-      };
-    }
+    setInterval(ask, 5000);
+    document.addEventListener("visibilitychange", ask);
   }
-  const projects = document.querySelector(".projects");
-  if (projects) {
-    for (const time of projects.querySelectorAll("time")) {
-      const date = new Date(Number(time.dataset.unix) * 1000);
-      time.dateTime = date.toISOString();
-      time.title = date.toLocaleString();
-      if (time.hasAttribute("data-deadline")) {
-        time.textContent = "before " + date.toLocaleString(undefined, {day:"numeric",month:"short",hour:"numeric",minute:"2-digit"});
-      } else if (time.matches(".facts > div:first-child time")) {
-        time.textContent = date.toLocaleDateString(undefined, {day:"numeric",month:"short",year:"numeric"});
-      }
-    }
-    const observer = new ResizeObserver(entries => {
-      for (const entry of entries) {
-        if (entry.contentRect.width) drawRidge(entry.target);
-      }
+
+  // Making a project takes a while. Say what is happening and for how long it has been.
+  for (const form of document.querySelectorAll("[data-making]")) {
+    form.addEventListener("submit", () => {
+      const line = form.querySelector(".making");
+      const time = line.querySelector("span");
+      const from = Date.now();
+      line.hidden = false;
+      form.classList.add("is-making");
+      const tick = setInterval(() => { time.textContent = Math.round((Date.now() - from) / 1000) + " s"; }, 1000);
+      window.addEventListener("pageshow", () => {
+        clearInterval(tick);
+        line.hidden = true;
+        form.classList.remove("is-making");
+      }, {once: true});
     });
-    projects.querySelectorAll("canvas").forEach(canvas => observer.observe(canvas));
   }
-
-  const add = document.querySelector(".add");
-  if (add && typeof HTMLDialogElement !== "undefined" && location.hash !== "#new-project") {
-    const form = document.getElementById("new-project");
-    if (!form.classList.contains("visible")) {
-      const dialog = document.createElement("dialog");
-      dialog.setAttribute("aria-labelledby","create-title");
-      const close = document.createElement("button");
-      close.className = "icon";
-      close.type = "button";
-      close.setAttribute("aria-label", "Cancel");
-      close.textContent = "×";
-      close.onclick = () => dialog.close();
-      dialog.append(form, close);
-      document.body.append(dialog);
-      add.onclick = event => {
-        event.preventDefault();
-        dialog.showModal();
-        form.querySelector("#name").focus();
-      };
+  for (const form of document.querySelectorAll("[data-autosave]")) {
+    const save = form.querySelector("button");
+    save.hidden = true;
+    form.querySelector("select").onchange = () => form.requestSubmit(save);
+  }
+  document.addEventListener("submit", event => {
+    const ask = event.target.dataset?.confirm;
+    if (ask && !window.confirm(ask)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
     }
-  }
+  }, true);
 
   const actions = { "/signin": "Signing in…", "/signup": "Creating account…", "/projects": "Creating…",
     "/forgot": "Sending…", "/reset": "Updating…" };
@@ -119,6 +99,13 @@ document.addEventListener("DOMContentLoaded", () => {
       window.addEventListener("pageshow", () => target.remove(), {once: true});
     }
     button.disabled = true;
+    // A row's own name opens it: mark the row instead of replacing the name.
+    if (button.matches(".p-name")) {
+      const row = button.closest(".project");
+      row.classList.add("opening");
+      window.addEventListener("pageshow", () => { button.disabled = false; row.classList.remove("opening"); }, {once: true});
+      return;
+    }
     const content = [...button.childNodes];
     button.textContent = label;
     window.addEventListener("pageshow", () => {
@@ -127,38 +114,3 @@ document.addEventListener("DOMContentLoaded", () => {
     }, { once: true });
   });
 });
-
-// Decorative contour map. Stable per project, independent of its activity.
-function drawRidge(canvas) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const ratio = Math.min(devicePixelRatio, 2);
-  canvas.width = canvas.clientWidth * ratio;
-  canvas.height = canvas.clientHeight * ratio;
-  ctx.scale(canvas.width / 760, canvas.height / 180);
-  const phase = Number(canvas.dataset.seed) * 2.4;
-  const glow = ctx.createRadialGradient(600, 110, 1, 600, 110, 294);
-  glow.addColorStop(0, "#ff5923");
-  glow.addColorStop(.5, "#89230e");
-  glow.addColorStop(1, "#201312");
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, 760, 180);
-  for (let row = 0; row < 72; row++) {
-    const t = row / 71;
-    ctx.beginPath();
-    for (let x = 0; x <= 764; x += 3) {
-      const center = 590 + Math.sin(phase + t * 5) * 58;
-      const peak = Math.exp(-(((x - center) / 106) ** 2));
-      const y = 92 + 134 * t - peak * (76 - t * 29)
-        + 22 * Math.sin(x / 55 + t * 6 + phase) + 8 * Math.cos(x / 28 - t * 4);
-      ctx.lineTo(x,y);
-    }
-    ctx.lineTo(764,255);
-    ctx.lineTo(0,255);
-    ctx.fillStyle = "#1a100e";
-    ctx.fill();
-    ctx.lineWidth = .9;
-    ctx.strokeStyle = "hsl(" + (24 - t * 16) + " 100% " + (74 - t * 45) + "%)";
-    ctx.stroke();
-  }
-}

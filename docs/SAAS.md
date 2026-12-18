@@ -35,7 +35,7 @@ The server starts existing sleeping projects on boot and skips automatic idle sl
 
 ## Connect an MCP client
 
-Select the organization in the console, then open [Account settings](http://app.localhost:8080/account#mcp). A verified owner or admin can create a named 30-day bearer token under **MCP connections**. Copy it once and keep it in your client's secret store. For example, configure Codex with the token supplied through the `FORKBASE_MCP_TOKEN` environment variable.
+Select the organization in the console, then open [Account settings](http://app.localhost:8080/account#mcp). A verified owner or admin can connect a client under **Coding agents**, or make a named 30-day bearer token there for a machine with no browser. Copy it once and keep it in your client's secret store. For example, configure Codex with the token supplied through the `FORKBASE_MCP_TOKEN` environment variable.
 
 ```toml
 [mcp_servers.forkbase_saas]
@@ -81,7 +81,7 @@ forkbase -c saas.toml saas restore REF
 
 Use `forkbase saas help` for the other commands. CLI-created projects are operator-owned. Matching an account by email never transfers ownership. Console owners invite people by email as viewers or database administrators. A verified account joins at once. Anyone else gets a sign-up link by email and joins when an account with that confirmed address next opens the console; an invite works for 14 days, so invites need working `[mail]`. An administrator has access to project credentials. After removing access, rotate any keys the member may have copied. Browser dashboard grants expire after 12 hours or when the console session ends.
 
-The default free plan allows two projects per owner across organizations. On plans with `sleeps = true` outside local development mode, the default policy sleeps projects after 6 idle hours, wakes them on demand and pauses them into the archive after 7 idle days. After another 7 days, paused projects are eligible for permanent deletion subject to the warning period. The AWS template skips these automatic transitions. Check retention and warning settings before enabling an existing registry. Billing displays the free plan and allowance. There is no paid checkout or payment processor.
+The default free plan allows two projects per owner across organizations. On plans with `sleeps = true` outside local development mode, the default policy sleeps projects after 6 idle hours, wakes them on demand and pauses them into the archive after 7 idle days. After another 7 days, paused projects are eligible for permanent deletion subject to the warning period. The AWS template skips these automatic transitions. Check retention and warning settings before enabling an existing registry. The Usage page shows the plan and how many of its projects are used. There is no paid checkout or payment processor.
 
 ## Hosting boundaries
 

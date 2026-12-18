@@ -50,10 +50,10 @@ Otherwise ask:
    **Projects** (or pick an existing one).
    - Free projects run on the Chronos engine, sleep after 6 hours of inactivity, and wake automatically on the next
      HTTP, REST, MCP, or Dashboard request.
-2. Ask the user for their **Project URL** (`https://<project-ref>.forkbase.tech`) from **Project settings**
-   (`https://app.forkbase.tech/settings`).
+2. Ask the user for their **Project URL** (`https://<project-ref>.forkbase.tech`) from the project's page: open
+   `https://app.forkbase.tech/projects`, then the project's menu, then **Keys and settings**.
    - Verify it is reachable: `curl -s https://<project-ref>.forkbase.tech/health`.
-3. Ask the user to copy the **Anon key** and **Service key** from **Project settings → API credentials** into the app's
+3. Ask the user to copy the **Anon key** and **Service key** from **API keys** on the same page into the app's
    env file (`.env` or `.env.local`, git-ignored) without pasting secrets into chat:
    - `FORKBASE_URL=https://<project-ref>.forkbase.tech`
    - `FORKBASE_ANON_KEY=...`
@@ -108,7 +108,7 @@ Otherwise ask:
 ### 2d. Already running (Cloud or self-hosted)
 
 Ask for the URL (skip this if the prompt gave it). Check `<FORKBASE_URL>/health`. Ask the user to put the anon and
-service keys (Cloud: `https://app.forkbase.tech/settings`, self-hosted: dashboard Settings) into the env file:
+service keys (Cloud: the project's page under `https://app.forkbase.tech/projects`, self-hosted: dashboard Settings) into the env file:
 `FORKBASE_URL`, `FORKBASE_ANON_KEY`, `FORKBASE_SERVICE_KEY`. Don't ask them to paste keys into the chat.
 
 ## Step 2.5. Install the Forkbase skills (always, no question)

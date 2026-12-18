@@ -168,7 +168,7 @@ export function TimeChart({
           </div>
         )}
       </div>
-      <table className="sr">
+      <div className="sr"><table>
         <caption>{title}</caption>
         <thead>
           <tr>
@@ -184,7 +184,7 @@ export function TimeChart({
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </figure>
   );
 }

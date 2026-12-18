@@ -653,24 +653,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn is_tour_done(&self, account: i64) -> bool {
-        self.db
-            .query_row(
-                "select tour_done_at is not null from accounts where id = ?1",
-                [account],
-                |r| r.get::<_, bool>(0),
-            )
-            .unwrap_or(true)
-    }
-
-    pub fn set_tour_done(&self, account: i64, done_at: Option<u64>) -> Result<()> {
-        self.db.execute(
-            "update accounts set tour_done_at = ?2 where id = ?1",
-            params![account, done_at.map(|v| v as i64)],
-        )?;
-        Ok(())
-    }
-
     pub fn insert_session(&self, token_hash: &str, account: i64, csrf: &str, now: u64, ttl: u64) -> Result<()> {
         self.db.execute(
             "insert into sessions (token_hash, account_id, csrf, created_at, expires_at) values (?1, ?2, ?3, ?4, ?5)",

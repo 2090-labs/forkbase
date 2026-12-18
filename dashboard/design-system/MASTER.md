@@ -79,3 +79,17 @@ gap 18, page padding 28. Breakpoints 1100 (sidebar folds, grids stack), 900, 720
 - Made-up numbers, deltas, statuses, or dots and badges not bound to real state.
 - Eyebrow labels, decorative icon tiles, arrows on links, captions that explain the obvious, em dashes in copy.
 - Raw hex in components; text under 11.5px; grey-on-grey below 4.5:1; large radii.
+
+## Forkbase Cloud's console
+
+The console (`crates/forkbase/src/saas/console/`) is rendered by the server with the same tokens and shared parts; its own
+styles are `assets/saas/cloud.css`.
+
+- **One header and three tabs** (Projects, Usage, Organization). A sidebar belongs inside a project, and to the admin.
+- **The fork line** is the one signature: main as a line, a change on its own line beside it, and a dashed way back
+  until a person approves. It stands beside sign-in and is the project's Get started page. Draw it only where a real fork
+  is being shown.
+- **No set-up theatre.** No steppers, tours, checklists or progress rings. A first screen asks for the one thing it
+  needs and shows what it will make, read from the same files that make it.
+- **Settings are rows**: what it is on the left, the control on the right, a line between. Not a grid of cards.
+- **A state is a dot and one word.** Pills are for outcomes in tables.

@@ -40,6 +40,76 @@ pub const TEMPLATES: [Template; 4] = [
     },
 ];
 
+/// A table a template makes, read from its SQL, so the page that offers it can't say anything else.
+pub struct Table {
+    pub name: &'static str,
+    pub columns: Vec<Column>,
+    /// sample rows it comes with
+    pub rows: usize,
+}
+
+pub struct Column {
+    pub name: &'static str,
+    pub kind: &'static str,
+    /// part of the primary key
+    pub key: bool,
+    /// the table it points at
+    pub to: Option<&'static str>,
+}
+
+impl Template {
+    pub fn tables(&self) -> Vec<Table> {
+        let mut out: Vec<Table> = vec![];
+        let mut lines = self.sql.lines();
+        while let Some(line) = lines.next() {
+            if let Some(name) = line.strip_prefix("create table ").and_then(|l| l.strip_suffix(" (")) {
+                let mut columns: Vec<Column> = vec![];
+                for line in lines.by_ref().map(str::trim).take_while(|l| *l != ");") {
+                    let mut words = line.trim_end_matches(',').split(' ');
+                    let (Some(name), Some(kind)) = (words.next(), words.next()) else { continue };
+                    if name == "primary" {
+                        let keys = line.split(['(', ')']).nth(1).unwrap_or("");
+                        for c in columns.iter_mut().filter(|c| keys.split(", ").any(|k| k == c.name)) {
+                            c.key = true;
+                        }
+                        continue;
+                    }
+                    columns.push(Column {
+                        name,
+                        kind,
+                        key: line.contains("primary key"),
+                        to: line.split("references ").nth(1).and_then(|r| r.split(' ').next()),
+                    });
+                }
+                out.push(Table { name, columns, rows: 0 });
+            } else if let Some(rest) = line.strip_prefix("insert into ") {
+                // one row for `insert … select`, one for each line of values
+                let mut rows = 1;
+                if line.ends_with(" values") {
+                    while lines.next().is_some_and(|l| !l.ends_with(';')) {
+                        rows += 1;
+                    }
+                }
+                let name = rest.split(' ').next().unwrap_or("");
+                if let Some(t) = out.iter_mut().find(|t| t.name == name) {
+                    t.rows += rows;
+                }
+            }
+        }
+        out
+    }
+
+    /// The functions it makes, by name.
+    pub fn functions(&self) -> impl Iterator<Item = &'static str> {
+        self.sql.lines().filter_map(|l| l.strip_prefix("create function ")?.split('(').next())
+    }
+
+    /// Whether signed-in people can read any of it. If not, only the server and agents do.
+    pub fn has_policies(&self) -> bool {
+        self.sql.contains("\ncreate policy ")
+    }
+}
+
 pub fn find(key: &str) -> Option<&'static Template> {
     TEMPLATES.iter().find(|t| t.key == key)
 }
@@ -66,4 +136,31 @@ pub async fn apply(port: u16, service_key: &str, t: &Template) -> Result<()> {
         bail!("the project answered {status}: {body}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_offer_is_what_the_sql_makes() {
+        let seen = |key: &str| {
+            let t = find(key).unwrap();
+            t.tables().iter().map(|t| (t.name, t.columns.len(), t.rows)).collect::<Vec<_>>()
+        };
+        assert_eq!(seen("agent"), [("tasks", 8, 3), ("task_notes", 5, 0)]);
+        assert_eq!(seen("support"), [("customers", 4, 2), ("tickets", 8, 2), ("ticket_messages", 5, 2)]);
+        assert_eq!(seen("rag"), [("documents", 4, 0), ("document_chunks", 5, 0)]);
+        assert_eq!(seen("saas"), [("teams", 4, 0), ("team_members", 4, 0), ("projects", 5, 0)]);
+
+        let saas = find("saas").unwrap();
+        assert!(saas.has_policies() && !find("agent").unwrap().has_policies());
+        let members = &saas.tables()[1].columns;
+        assert_eq!(members.iter().filter(|c| c.key).map(|c| c.name).collect::<Vec<_>>(), ["team_id", "user_id"]);
+        assert_eq!((members[0].kind, members[0].to), ("uuid", Some("teams")));
+        assert_eq!(find("rag").unwrap().functions().collect::<Vec<_>>(), ["match_chunks"]);
+        for t in &TEMPLATES {
+            assert_eq!(t.tables().len(), t.sql.matches("create table ").count(), "{}", t.key);
+        }
+    }
 }

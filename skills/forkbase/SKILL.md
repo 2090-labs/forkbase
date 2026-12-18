@@ -86,7 +86,7 @@ time).
 
 - **Forkbase Cloud:** Console & unified project dashboards at `https://app.forkbase.tech`. Project API/REST/Auth/Storage/MCP
   at `https://<project-ref>.forkbase.tech`. Control-plane MCP at `https://app.forkbase.tech/mcp` (OAuth 2.1). Keys in
-  `https://app.forkbase.tech/settings`. Free projects sleep after 6h idle and wake automatically on request.
+  `https://app.forkbase.tech/projects`. Free projects sleep after 6h idle and wake automatically on request.
 - **Self-hosted:** `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
   `service_role`). Dashboard: `/dashboard/` (sign in with the service key).
 - Database URL for apps (self-hosted): your Postgres URL (`postgres` mode) or

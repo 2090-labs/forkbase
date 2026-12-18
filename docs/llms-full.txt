@@ -239,13 +239,13 @@ About five minutes, all in the browser.
 1. **Sign up** at [app.forkbase.tech/signup](https://app.forkbase.tech/signup) and confirm your email.
 2. **Create a project.** Name it and pick what to start from (below). Your workspace is made with it. The dashboard
    opens when the project is ready.
-3. **Run the sample agent.** On the Overview page, under **Get started**, choose **Run the sample agent**. It makes a
+3. **Run the sample agent.** The project opens on **Get started**. Choose **Run the sample agent**. It makes a
    small `sample_tickets` table and an agent that closes two tickets. The agent works in its own copy of your data, and
    its merge policy says a person reviews that table, so the change is held.
-4. **Approve it.** Approvals opens on the run: you see each row before and after. Choose **Approve and merge** and the change
-   reaches your data. Open **Table editor** to see it. From the run you can also undo it.
-5. **Connect your own.** Choose **Connect an agent** and paste the prompt into Claude Code, Codex or Cursor, or
-   **Connect an app** for the URL, keys and client code.
+4. **Approve it.** The same page shows each row before and after. Choose **Approve and merge** and the change reaches
+   your data, or **Reject** and nothing does. **Undo merge** puts the rows back.
+5. **Connect your own.** Beside the sample, copy the prompt under **Connect your agent** into Claude Code, Codex or
+   Cursor, or the URL and anon key under **Connect your app**.
 
 When you're done with the sample, **Remove the sample** deletes its table, agent and policy.
 
@@ -266,7 +266,7 @@ agents read the tables until you [add a policy](auth.md).
 ## Addresses and keys
 
 Each project gets an id of 20 letters when it is made, and its address is `https://<project id>.<Cloud domain>`.
-Find both, with the keys, under **Project settings** in the console or **Connect** in the project's dashboard. Renaming
+Find both, with the keys, on the project's page in the console (**Keys and settings** in its menu on Projects) or **Connect** in the project's dashboard. Renaming
 a project doesn't change its address.
 
 | Part | Address |
@@ -8439,7 +8439,7 @@ time).
 
 - **Forkbase Cloud:** Console & unified project dashboards at `https://app.forkbase.tech`. Project API/REST/Auth/Storage/MCP
   at `https://<project-ref>.forkbase.tech`. Control-plane MCP at `https://app.forkbase.tech/mcp` (OAuth 2.1). Keys in
-  `https://app.forkbase.tech/settings`. Free projects sleep after 6h idle and wake automatically on request.
+  `https://app.forkbase.tech/projects`. Free projects sleep after 6h idle and wake automatically on request.
 - **Self-hosted:** `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
   `service_role`). Dashboard: `/dashboard/` (sign in with the service key).
 - Database URL for apps (self-hosted): your Postgres URL (`postgres` mode) or
@@ -8581,10 +8581,10 @@ Otherwise ask:
    **Projects** (or pick an existing one).
    - Free projects run on the Chronos engine, sleep after 6 hours of inactivity, and wake automatically on the next
      HTTP, REST, MCP, or Dashboard request.
-2. Ask the user for their **Project URL** (`https://<project-ref>.forkbase.tech`) from **Project settings**
-   (`https://app.forkbase.tech/settings`).
+2. Ask the user for their **Project URL** (`https://<project-ref>.forkbase.tech`) from the project's page: open
+   `https://app.forkbase.tech/projects`, then the project's menu, then **Keys and settings**.
    - Verify it is reachable: `curl -s https://<project-ref>.forkbase.tech/health`.
-3. Ask the user to copy the **Anon key** and **Service key** from **Project settings → API credentials** into the app's
+3. Ask the user to copy the **Anon key** and **Service key** from **API keys** on the same page into the app's
    env file (`.env` or `.env.local`, git-ignored) without pasting secrets into chat:
    - `FORKBASE_URL=https://<project-ref>.forkbase.tech`
    - `FORKBASE_ANON_KEY=...`
@@ -8639,7 +8639,7 @@ Otherwise ask:
 ### 2d. Already running (Cloud or self-hosted)
 
 Ask for the URL (skip this if the prompt gave it). Check `<FORKBASE_URL>/health`. Ask the user to put the anon and
-service keys (Cloud: `https://app.forkbase.tech/settings`, self-hosted: dashboard Settings) into the env file:
+service keys (Cloud: the project's page under `https://app.forkbase.tech/projects`, self-hosted: dashboard Settings) into the env file:
 `FORKBASE_URL`, `FORKBASE_ANON_KEY`, `FORKBASE_SERVICE_KEY`. Don't ask them to paste keys into the chat.
 
 ## Step 2.5. Install the Forkbase skills (always, no question)

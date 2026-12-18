@@ -48,10 +48,7 @@ function PromptCard({ prompt, steps, children }: { prompt: string | null; steps:
       </div>
       <ol className="cx-steps">
         {steps.map((s, i) => (
-          <li key={i}>
-            <span className="cx-n num" aria-hidden="true">{i + 1}</span>
-            <span>{s}</span>
-          </li>
+          <li key={i}>{s}</li>
         ))}
       </ol>
     </Card>
@@ -220,12 +217,14 @@ rows = forkbase.table("todos").select("*").execute()`,
 }
 
 // ---- Connect agent ----
+/** What to paste into a coding agent so it works on this project through runs. */
+export const agentPrompt = (url: string) =>
+  `Add the Forkbase MCP server at ${url}/mcp, sign in when the browser opens and connect as an agent, then read ${url}/skill/SKILL.md and follow it for every change you make to this project's data.`;
+
 export function ConnectAgent({ project, onClose }: { project: Project; onClose: () => void }) {
   const url = useOrigin();
   const mcp = url ? `${url}/mcp` : "";
-  const prompt = url
-    ? `Add the Forkbase MCP server at ${mcp}, sign in when the browser opens and connect as an agent, then read ${url}/skill/SKILL.md and follow it for every change you make to this project's data.`
-    : null;
+  const prompt = url ? agentPrompt(url) : null;
   const snips: Snip[] = [
     { id: "claude", label: "Claude Code", brand: "claude", code: `claude mcp add --transport http forkbase ${mcp}` },
     { id: "cursor", label: "Cursor", brand: "cursor", file: ".cursor/mcp.json", code: `{ "mcpServers": { "forkbase": { "url": "${mcp}" } } }` },

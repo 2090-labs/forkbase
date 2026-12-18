@@ -2,15 +2,16 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import { Frame, useProject } from "@/components/shell";
 import { Btn, Callout, Failed, Icon, LoadingRows, Num, StatusPill, Tabs, useToast } from "@/components/ui";
 import { ms, TimeChart } from "@/components/chart";
 import { useApi, useStored } from "@/lib/hooks";
-import { apiBase, Job, onCloud, Run } from "@/lib/api";
+import { Agent, apiBase, onCloud, Run } from "@/lib/api";
+import { ChangedCell, changedOf } from "@/components/agents-adv";
 import { FirstRun, runCount, useFirstRun } from "@/components/first-run";
 import { usd } from "@/components/run";
-import { BarList, ConsoleHead, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
+import { ConsoleHead, Fact, pct } from "@/components/console";
 import { ago, bytes, num } from "@/lib/format";
 
 type Stats = {
@@ -33,25 +34,51 @@ const RANGES: { id: Range; label: string }[] = [
 ];
 
 
+type Measure = "requests" | "errors" | "latency" | "runs";
+
 export default function Home() {
+  const { project } = useProject();
+  const guide = useFirstRun();
+  if (guide.show === null && !runCount(project))
+    return (
+      <Frame section="home">
+        <ConsoleHead title="Overview" />
+        <div className="ov-skel" style={{ height: 420 }} />
+      </Frame>
+    );
+  return (
+    <Frame section="home">
+      {guide.show ? (
+        <>
+          <ConsoleHead title="Get started">
+            <Btn kind="ghost" onClick={guide.hide}>Go to the overview</Btn>
+          </ConsoleHead>
+          <FirstRun guide={guide} />
+        </>
+      ) : (
+        <Overview start={guide.open} />
+      )}
+    </Frame>
+  );
+}
+
+function Overview({ start }: { start?: () => void }) {
   const { project } = useProject();
   const [range, setRange] = useStored<Range>("fb.overview.range", "24h");
   const st = useApi<Stats>(`/platform/v1/stats?range=${range}`, 30000);
   const agents = !!project.agents;
-  const c = project.counts;
   const d = st.data;
-  const guide = useFirstRun();
-  // Nothing has happened here yet: the guide says more than charts of zeros.
-  const fresh = guide.show && !runCount(project) && !c.users && !c.functions && !c.buckets;
+  const cost = d?.model_cost_usd;
+  const spend = cost ? cost.merged + cost.held + cost.rejected + cost.undone + cost.other : 0;
   return (
-    <Frame section="home">
+    <>
       <ConsoleHead
         title="Overview"
+        facts={cost?.calls ? <Fact label={`Models, last ${range}`}>{usd(spend)}</Fact> : undefined}
       >
-        {!fresh && <Tabs small label="Time range" value={range} onChange={setRange} tabs={RANGES} />}
+        {start && runCount(project) < 5 && <Btn kind="ghost" onClick={start}>Get started</Btn>}
+        <Tabs small label="Time range" value={range} onChange={setRange} tabs={RANGES} />
       </ConsoleHead>
-
-      {guide.show && <FirstRun guide={guide} />}
 
       {!agents && (
         <Callout tone="info" title="Agents are off">
@@ -63,161 +90,137 @@ export default function Home() {
         </Callout>
       )}
 
+      <Waiting held={project.counts.held ?? 0} agents={agents} errors={d?.total.errors ?? 0} range={range} />
       <Failed error={st.error} what="the activity" />
-      {!fresh && (
+      <Activity d={d} agents={agents} />
+
+      <div className="ov-grid top">
+        {agents ? <RecentRuns /> : <Endpoints />}
+        <div className="stack">
+          <Inventory d={d} />
+          {agents && <Endpoints />}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** What waits for a person comes before everything else: held runs by name, then jobs and requests that failed. */
+function Waiting({ held, agents, errors, range }: { held: number; agents: boolean; errors: number; range: Range }) {
+  const runs = useApi<{ runs: Run[] }>(agents && held ? "/agents/v1/runs?status=held&limit=4" : null, 15000);
+  const names = useApi<{ agents: Agent[] }>(agents && held ? "/agents/v1/agents" : null);
+  const failed = useApi<{ counts: Record<string, number> }>("/jobs/v1/jobs?status=failed&limit=1", 15000);
+  const nFailed = failed.data?.counts.failed ?? 0;
+  if (!held && !nFailed && !errors) return null;
+  return (
+    <section className="wait" aria-label="Waiting for you">
+      {held > 0 && (
         <>
-          <Activity d={d} agents={agents} />
-          <div className="ov-grid">
-            <Traffic d={d} />
-            <Attention held={c.held ?? 0} agents={agents} errors={d?.total.errors ?? 0} range={range} />
+          <div className="wait-h">
+            <h2>{held === 1 ? "1 change is waiting for you" : `${num(held)} changes are waiting for you`}</h2>
+            {held > 1 && <Link className="btn btn-sm" href="/agents/approvals/">Open approvals</Link>}
           </div>
+          <ul>
+            {(runs.data?.runs ?? []).map((r) => (
+              <li key={r.id}>
+                <div className="wait-t">
+                  <Link href={`/agents/approvals/?id=${r.id}`}>{r.intent || r.id}</Link>
+                  <span>{names.data?.agents.find((a) => a.id === r.agent_id)?.name ?? "An agent"}, {ago(r.held_at ?? r.updated_at)}</span>
+                </div>
+                <ChangedCell c={changedOf(r)} />
+                <Link className="btn btn-sm btn-primary" href={`/agents/approvals/?id=${r.id}`}>Review</Link>
+              </li>
+            ))}
+          </ul>
         </>
       )}
-
-      {agents && !fresh && (
-        <div className="ov-grid">
-          <RecentRuns />
-          <Outcomes d={d} />
-        </div>
+      {(nFailed > 0 || errors > 0) && (
+        <p className="wait-bad">
+          {nFailed > 0 && <Link className="ul" href="/jobs/?status=failed">{nFailed === 1 ? "1 job failed" : `${num(nFailed)} jobs failed`}</Link>}
+          {errors > 0 && <Link className="ul" href="/logs/">{errors === 1 ? "1 server error" : `${num(errors)} server errors`} in the last {range}</Link>}
+        </p>
       )}
-
-      <div className="ov-grid3">
-        <Inventory d={d} />
-        <Queue />
-        <Endpoints />
-      </div>
-
-    </Frame>
+    </section>
   );
 }
 
-
-
+/** The numbers are the chart's tabs: choosing one draws it over the range. */
 function Activity({ d, agents }: { d: Stats | undefined; agents: boolean }) {
+  const [stored, setView] = useStored<Measure>("fb.overview.measure", "requests");
+  const view = stored === "runs" && !agents ? "requests" : stored;
   const t = d?.total;
-  const s = d?.series ?? [];
-  const rate = t && t.requests ? (t.errors / t.requests) * 100 : null;
   const out = (d?.runs ?? []).reduce((a, r) => ({ merged: a.merged + r.merged, held: a.held + r.held, rejected: a.rejected + r.rejected, undone: a.undone + r.undone }), { merged: 0, held: 0, rejected: 0, undone: 0 });
-  const decided = out.merged + out.rejected + out.undone;
-  const cost = d?.model_cost_usd;
-  const spend = cost ? cost.merged + cost.held + cost.rejected + cost.undone + cost.other : null;
+  const runs = out.merged + out.held + out.rejected + out.undone;
+  const bad = t ? t.errors + t.refused : 0;
+  const cells: { id: Measure; label: string; value: ReactNode; sub: string; tone?: string }[] = [
+    { id: "requests", label: "Requests", value: t ? <Num n={t.requests} /> : "…", sub: t?.requests ? `${num(t.requests - bad)} OK` : "none yet" },
+    { id: "errors", label: "Failed", value: t ? <Num n={bad} /> : "…", sub: t?.requests ? `${pct((bad / t.requests) * 100)} of requests` : "none", tone: t?.errors ? "bad" : undefined },
+    { id: "latency", label: "Response time, p95", value: t?.p95 != null ? ms(t.p95) : "—", sub: t?.p50 != null ? `median ${ms(t.p50)}` : "no requests yet" },
+    ...(agents ? [{ id: "runs" as const, label: "Agent runs", value: d ? <Num n={runs} /> : "…", sub: runs ? `${num(out.merged)} merged${out.rejected + out.undone ? `, ${num(out.rejected + out.undone)} turned back` : ""}` : "none yet" }] : []),
+  ];
+  const series = d?.series ?? [];
   return (
-    <Kpis label="Activity in range">
-      <Kpi label="Requests" value={t ? <Num n={t.requests} /> : "—"} sub={t ? `${num(t.refused)} refused (4xx)` : "…"} spark={<Spark values={s.map((x) => x.requests)} />} href="/logs/" />
-      <Kpi label="Error rate" tone={t?.errors ? "bad" : undefined} value={pct(rate)} sub={t ? `${num(t.errors)} server errors` : "…"} spark={<Spark values={s.map((x) => x.errors)} color="var(--destructive)" />} />
-      <Kpi label="Latency p95" value={t?.p95 != null ? ms(t.p95) : "—"} sub={t?.p50 != null ? `median ${ms(t.p50)}` : "no requests"} spark={<Spark values={s.map((x) => x.p95)} color="var(--brand-fill)" />} />
-      {agents && (
-        <Kpi label="Runs merged" value={d ? <Num n={out.merged} /> : "—"} sub={decided ? `${pct((out.merged / decided) * 100)} of ${num(decided)} decided` : "none decided"} spark={<Spark values={(d?.runs ?? []).map((r) => r.merged)} color="var(--success)" />} href="/agents/runs/" />
-      )}
-      {agents && <Kpi label="Model spend" value={spend !== null ? usd(spend) : "—"} sub={cost?.calls ? `${num(cost.calls)} calls${cost.per_merged != null ? `, ${usd(cost.per_merged)} a merge` : ""}` : "no model calls"} href="/agents/models/" />}
-      <Kpi label="Database" value={d ? bytes(d.db_bytes) : "—"} sub={d ? `files ${bytes(d.storage.bytes)}` : "…"} href="/database/" />
-    </Kpis>
-  );
-}
-
-function Traffic({ d }: { d: Stats | undefined }) {
-  const [view, setView] = useStored<"requests" | "latency">("fb.overview.traffic", "requests");
-  return (
-    <section className="card ov-card" aria-labelledby="traffic-h">
-      <div className="ov-card-h">
-        <h2 id="traffic-h">Traffic</h2>
-        <span className="sp" />
-        <Tabs small label="Traffic measure" value={view} onChange={setView} tabs={[{ id: "requests", label: "Requests" }, { id: "latency", label: "Latency" }]} />
+    <section className="card meas" aria-label="Activity">
+      <div className="meas-tabs" role="tablist" aria-label="What to chart">
+        {cells.map((c) => (
+          <button key={c.id} type="button" role="tab" aria-selected={view === c.id} onClick={() => setView(c.id)}>
+            <span className="kpi-l">{c.label}</span>
+            <span className={`kpi-v ${c.tone ?? ""}`}>{c.value}</span>
+            <span className="kpi-s">{c.sub}</span>
+          </button>
+        ))}
       </div>
-      <div className="ov-card-b">
+      <div className="ov-card-b" role="tabpanel">
         {!d ? (
-          <div className="ov-skel" style={{ height: 210 }} />
-        ) : view === "requests" ? (
-          <TimeChart
-            title="Requests by outcome"
-            height={210}
-            stepMs={d.step_ms}
-            series={[
-              { name: "OK", color: "var(--violet)" },
-              { name: "Refused (4xx)", color: "var(--warning)" },
-              { name: "Errors (5xx)", color: "var(--destructive)" },
-            ]}
-            points={d.series.map((x) => ({ at: x.at, values: [x.requests - x.errors - x.refused, x.refused, x.errors] }))}
-            empty="No requests in this range. Counts start when the server does."
-          />
-        ) : (
+          <div className="ov-skel" style={{ height: 220 }} />
+        ) : view === "latency" ? (
           <TimeChart
             title="Response time"
             kind="lines"
-            height={210}
+            height={220}
             stepMs={d.step_ms}
             fmt={ms}
             series={[
               { name: "median", color: "var(--violet)" },
               { name: "p95", color: "var(--brand-fill)" },
             ]}
-            points={d.series.map((x) => ({ at: x.at, values: [x.p50, x.p95] }))}
+            points={series.map((x) => ({ at: x.at, values: [x.p50, x.p95] }))}
             empty="No requests in this range."
           />
-        )}
-      </div>
-    </section>
-  );
-}
-
-/** What waits on a person or went wrong: held runs, failed jobs, server errors. Empty when nothing does. */
-function Attention({ held, agents, errors, range }: { held: number; agents: boolean; errors: number; range: Range }) {
-  const heldRuns = useApi<{ runs: Run[] }>(agents && held ? "/agents/v1/runs?status=held&limit=3" : null, 15000);
-  const failed = useApi<{ jobs: Job[]; counts: Record<string, number> }>("/jobs/v1/jobs?status=failed&limit=3", 15000);
-  const nFailed = failed.data?.counts.failed ?? 0;
-  const none = !held && !nFailed && !errors;
-  return (
-    <section className="card ov-card" aria-labelledby="attn-h">
-      <div className="ov-card-h">
-        <h2 id="attn-h">Needs attention</h2>
-        <span className="sp" />
-        {!none && <span className="ov-count">{(held ? 1 : 0) + (nFailed ? 1 : 0) + (errors ? 1 : 0)}</span>}
-      </div>
-      <div className="attn">
-        {none && (
-          <div className="attn-none">
-            <Icon name="checkc" />
-            <span>Nothing needs you.</span>
-          </div>
-        )}
-        {held > 0 && (
-          <div className="attn-g">
-            <Link className="attn-row warn" href="/agents/approvals/">
-              <span className="attn-n">{num(held)}</span>
-              <span className="attn-t">{held === 1 ? "run held for review" : "runs held for review"}</span>
-              <span className="attn-go">Review</span>
-            </Link>
-            {(heldRuns.data?.runs ?? []).map((r) => (
-              <Link key={r.id} className="attn-sub" href={`/agents/approvals/?id=${r.id}`}>
-                <span className="ellipsis">{r.intent || r.id}</span>
-                <span className="muted num">{ago(r.updated_at)}</span>
-              </Link>
-            ))}
-          </div>
-        )}
-        {nFailed > 0 && (
-          <div className="attn-g">
-            <Link className="attn-row bad" href="/jobs/?status=failed">
-              <span className="attn-n">{num(nFailed)}</span>
-              <span className="attn-t">{nFailed === 1 ? "job failed" : "jobs failed"}</span>
-              <span className="attn-go">Open</span>
-            </Link>
-            {(failed.data?.jobs ?? []).map((j) => (
-              <Link key={j.id} className="attn-sub" href={`/jobs/?status=failed&id=${j.id}`}>
-                <span className="ellipsis"><span className="mono">{j.function}</span> {j.error ? <span className="muted">{j.error}</span> : null}</span>
-                <span className="muted num">{ago(j.created_at)}</span>
-              </Link>
-            ))}
-          </div>
-        )}
-        {errors > 0 && (
-          <div className="attn-g">
-            <Link className="attn-row bad" href="/logs/">
-              <span className="attn-n">{num(errors)}</span>
-              <span className="attn-t">server {errors === 1 ? "error" : "errors"} in the last {range}</span>
-              <span className="attn-go">Logs</span>
-            </Link>
-          </div>
+        ) : view === "runs" ? (
+          <TimeChart
+            title="Runs by outcome"
+            height={220}
+            stepMs={d.step_ms}
+            series={OUTCOMES.map((o) => ({ name: o.label, color: o.color }))}
+            points={series.map((x, i) => ({ at: x.at, values: OUTCOMES.map((o) => d.runs[i]?.[o.k] ?? 0) }))}
+            empty="No runs were decided in this range."
+          />
+        ) : view === "errors" ? (
+          <TimeChart
+            title="Requests that failed"
+            height={220}
+            stepMs={d.step_ms}
+            series={[
+              { name: "Refused (4xx)", color: "var(--warning)" },
+              { name: "Errors (5xx)", color: "var(--destructive)" },
+            ]}
+            points={series.map((x) => ({ at: x.at, values: [x.refused, x.errors] }))}
+            empty="Nothing failed in this range."
+          />
+        ) : (
+          <TimeChart
+            title="Requests by outcome"
+            height={220}
+            stepMs={d.step_ms}
+            series={[
+              { name: "OK", color: "var(--violet)" },
+              { name: "Refused (4xx)", color: "var(--warning)" },
+              { name: "Errors (5xx)", color: "var(--destructive)" },
+            ]}
+            points={series.map((x) => ({ at: x.at, values: [x.requests - x.errors - x.refused, x.refused, x.errors] }))}
+            empty="No requests in this range. Call the API and they show here."
+          />
         )}
       </div>
     </section>
@@ -227,6 +230,7 @@ function Attention({ held, agents, errors, range }: { held: number; agents: bool
 function RecentRuns() {
   const router = useRouter();
   const runs = useApi<{ runs: Run[] }>("/agents/v1/runs?limit=7", 15000);
+  const names = useApi<{ agents: Agent[] }>("/agents/v1/agents");
   return (
     <section className="card ov-card" aria-labelledby="runs-h">
       <div className="ov-card-h">
@@ -238,17 +242,17 @@ function RecentRuns() {
       <div className="scroll" tabIndex={0} role="region" aria-label="Recent runs">
         <table className="ov-table">
           <thead>
-            <tr><th>Run</th><th>Status</th><th>World</th><th className="right">Started</th></tr>
+            <tr><th>Run</th><th>Outcome</th><th>Rows changed</th><th className="right">Started</th></tr>
           </thead>
           <tbody className="rows">
             {(runs.data?.runs ?? []).map((r) => (
               <tr key={r.id} onClick={() => router.push(`/agents/runs/?id=${r.id}`)}>
                 <td>
                   <div className="t ellipsis">{r.intent || <span className="muted">No intent given</span>}</div>
-                  <div className="sub mono">{r.id}</div>
+                  <div className="sub">{names.data?.agents.find((a) => a.id === r.agent_id)?.name ?? "An agent"}</div>
                 </td>
                 <td><StatusPill status={r.status} /></td>
-                <td className="mono muted ellipsis">{r.world}</td>
+                <td><ChangedCell c={changedOf(r)} /></td>
                 <td className="right num muted">{ago(r.created_at)}</td>
               </tr>
             ))}
@@ -269,27 +273,6 @@ const OUTCOMES = [
   { k: "rejected", label: "Rejected", color: "var(--destructive)" },
   { k: "undone", label: "Undone", color: "var(--violet)" },
 ] as const;
-
-/** How runs decided in the range ended, as one bar, with what each outcome spent on models. */
-function Outcomes({ d }: { d: Stats | undefined }) {
-  const tot = { merged: 0, held: 0, rejected: 0, undone: 0 };
-  for (const r of d?.runs ?? []) for (const o of OUTCOMES) tot[o.k] += r[o.k];
-  const all = tot.merged + tot.held + tot.rejected + tot.undone;
-  const cost = d?.model_cost_usd;
-  return (
-    <section className="card ov-card" aria-labelledby="out-h">
-      <div className="ov-card-h">
-        <h2 id="out-h">Run outcomes</h2>
-        <span className="sp" />
-        <span className="muted num">{num(all)} total</span>
-      </div>
-      <div className="ov-card-b">
-        <SegBar parts={OUTCOMES.map((o) => ({ key: o.k, label: o.label, n: tot[o.k], color: o.color, extra: cost?.calls ? usd(cost[o.k]) : undefined }))} />
-        {cost?.calls ? <p className="sub muted">Model spend by the outcome of the run that made the calls.</p> : null}
-      </div>
-    </section>
-  );
-}
 
 function Inventory({ d }: { d: Stats | undefined }) {
   const { project } = useProject();
@@ -315,31 +298,14 @@ function Inventory({ d }: { d: Stats | undefined }) {
             </Link>
           </li>
         ))}
+        <li>
+          <Link href="/database/">
+            <Icon name="db" />
+            <span>Database</span>
+            <b className="num">{d ? bytes(d.db_bytes) : "…"}</b>
+          </Link>
+        </li>
       </ul>
-    </section>
-  );
-}
-
-const QUEUE = [
-  { k: "queued", color: "var(--fg-lighter)" },
-  { k: "running", color: "var(--info)" },
-  { k: "succeeded", color: "var(--success)" },
-  { k: "failed", color: "var(--destructive)" },
-  { k: "canceled", color: "var(--fg-muted)" },
-] as const;
-
-function Queue() {
-  const jobs = useApi<{ jobs: Job[]; counts: Record<string, number> }>("/jobs/v1/jobs?limit=1", 5000);
-  const counts = jobs.data?.counts ?? {};
-  const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  return (
-    <section className="card ov-card" aria-labelledby="q-h">
-      <div className="ov-card-h">
-        <h2 id="q-h">Jobs</h2>
-        <span className="sp" />
-        <span className="muted num">{num(total)} all time</span>
-      </div>
-      <BarList rows={QUEUE.map((q) => ({ key: q.k, label: q.k[0].toUpperCase() + q.k.slice(1), n: counts[q.k] ?? 0, color: q.color, href: `/jobs/?status=${q.k}` }))} />
     </section>
   );
 }

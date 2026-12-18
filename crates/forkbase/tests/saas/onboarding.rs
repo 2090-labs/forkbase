@@ -167,6 +167,36 @@ async fn help_says_what_this_server_does_with_idle_projects() {
     }
 }
 
+/// The projects page asks each running project what waits for a person. Being looked at is not being used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_projects_page_keeps_no_project_awake() {
+    let w = world_with("glance", 42190, &format!("{TOP}\nsleep_after_s = 900"), "").await;
+    let mut a = Browser::new(w.router);
+    a.post("/signup", "email=demo%40example.test&password=password123").await;
+    let csrf = a.get("/projects").await.csrf();
+    let (r, _) = a.post("/projects", &format!("csrf={csrf}&name=One")).await.launch();
+    let glance = || async {
+        let res = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{}/_p/{r}/platform/v1/project", w.router))
+            .header("host", "app.test.local")
+            .header("cookie", format!("fbc_session={}", a.cookie.as_ref().unwrap()))
+            .header("x-forkbase-glance", "1")
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        res.bytes().await.unwrap(); // the request holds the project until its answer is read
+        status
+    };
+    w.clock.advance(10 * MIN);
+    assert_eq!(glance().await, 200);
+    w.clock.advance(6 * MIN);
+    w.cloud.sweep().await;
+    assert_eq!(w.state(&r), "asleep");
+    assert_eq!(glance().await, 204);
+    assert_eq!(w.state(&r), "asleep");
+}
+
 /// Each starting point's SQL, and the sample the dashboard's Overview page runs, on the engine projects run on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn starting_points_and_the_sample_run_work_on_the_engine() {

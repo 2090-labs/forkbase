@@ -1,25 +1,9 @@
 document.addEventListener("DOMContentLoaded", () => {
-  const shell = document.querySelector(".console");
+  const shell = document.querySelector(".console, .ws");
   if (!shell) return;
   window.addEventListener("pageshow", event => {
     if (event.persisted && location.pathname !== "/account/mcp") location.reload();
   });
-  for (const button of shell.querySelectorAll("[data-copy-text]")) {
-    if (!navigator.clipboard) continue;
-    button.hidden = false;
-    const label = button.textContent;
-    button.onclick = async () => {
-      const field = button.previousElementSibling;
-      try {
-        await navigator.clipboard.writeText(field.value ?? field.textContent);
-        button.textContent = "Copied";
-      } catch {
-        field.select?.();
-        button.textContent = "Copy manually";
-      }
-      setTimeout(() => button.textContent = label, 1800);
-    };
-  }
   for (const button of shell.querySelectorAll("[data-copy-value]")) {
     if (!navigator.clipboard) continue;
     button.hidden = false;
@@ -41,38 +25,39 @@ document.addEventListener("DOMContentLoaded", () => {
       tabs.forEach(t => t.setAttribute("aria-selected", String(t.dataset.tab === name)));
       panels.forEach(p => { p.hidden = p.dataset.tabPanel !== name; });
     };
-    tabs.forEach(t => { t.onclick = () => activate(t.dataset.tab); });
+    const show = name => tabs.forEach(t => { t.tabIndex = t.dataset.tab === name ? 0 : -1; });
+    show(tabs[0]?.dataset.tab);
+    tabs.forEach((t, i) => {
+      t.onclick = () => { activate(t.dataset.tab); show(t.dataset.tab); };
+      t.onkeydown = e => {
+        const step = {ArrowRight: 1, ArrowLeft: -1}[e.key];
+        if (!step) return;
+        const next = tabs[(i + step + tabs.length) % tabs.length];
+        next.click();
+        next.focus();
+      };
+    });
   }
   for (const input of shell.querySelectorAll("[data-filter]")) {
     const list = shell.querySelector(input.dataset.filter);
     if (!list) continue;
     const items = [...list.querySelectorAll("[data-filter-item]")];
-    const chips = [...shell.querySelectorAll(`[data-state-filter="${input.dataset.filter}"]`)];
-    let state = "all";
-    const apply = () => {
+    const none = input.dataset.filterNone && shell.querySelector(input.dataset.filterNone);
+    input.oninput = () => {
       const term = input.value.toLowerCase().trim();
-      items.forEach(el => {
-        const matchText = el.dataset.filterItem.toLowerCase().includes(term);
-        const matchState = state === "all" || el.dataset.state === state;
-        el.hidden = !(matchText && matchState);
-      });
+      items.forEach(el => { el.hidden = !el.dataset.filterItem.toLowerCase().includes(term); });
+      if (none) none.hidden = items.some(el => !el.hidden);
     };
-    input.oninput = apply;
-    chips.forEach(btn => {
-      btn.onclick = () => {
-        state = btn.dataset.stateValue || "all";
-        chips.forEach(c => c.setAttribute("aria-pressed", String(c === btn)));
-        apply();
-      };
-    });
   }
   const toggle = shell.querySelector(".nav-toggle");
   const nav = shell.querySelector("#side");
+  // Only the platform admin has a sidebar.
   const setMenu = open => {
+    if (!nav) return;
     nav.classList.toggle("expanded", open);
     toggle.setAttribute("aria-expanded", String(open));
   };
-  toggle.onclick = () => {
+  if (toggle) toggle.onclick = () => {
     const open = !nav.classList.contains("expanded");
     setMenu(open);
     if (open) nav.querySelector("summary, a")?.focus();
@@ -82,11 +67,20 @@ document.addEventListener("DOMContentLoaded", () => {
     shell.querySelectorAll(".pop[open]").forEach(menu => {
       if (!menu.contains(target)) menu.open = false;
     });
-    if (!nav.contains(target) && !toggle.contains(target)) setMenu(false);
+    if (nav && !nav.contains(target) && !toggle.contains(target)) setMenu(false);
   };
   document.addEventListener("click", event => closeMenus(event.target));
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (nav?.classList.contains("expanded")) toggle.focus();
+    const menu = shell.querySelector(".pop[open]");
+    closeMenus(null);
+    menu?.querySelector("summary").focus();
+  });
   const find = shell.querySelector(".find");
   const dialog = shell.querySelector(".finder");
+  if (find && dialog) finder();
+  function finder() {
   const query = dialog.querySelector("input");
   const links = [...dialog.querySelectorAll("a")];
   const matches = () => links.filter(link => !link.hidden);
@@ -114,19 +108,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape") {
-      if (nav.classList.contains("expanded")) toggle.focus();
-      closeMenus(null);
-    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       find.click();
     }
   });
+  }
 
   for (const form of shell.querySelectorAll(".credential")) {
     const input = form.querySelector("input[readonly]");
-    const reveal = form.querySelector(".line");
+    const reveal = form.querySelector(".reveal-key");
     const copy = form.querySelector(".copy-key");
     const status = form.querySelector("small");
     let timer;
@@ -153,7 +144,7 @@ document.addEventListener("DOMContentLoaded", () => {
         input.value = value;
         reveal.textContent = "Hide";
         copy.hidden = !navigator.clipboard;
-        status.textContent = "Hides automatically in 30 seconds.";
+        status.textContent = "Hidden again in 30 seconds.";
         timer = setTimeout(hide, 30000);
       } catch {
         status.textContent = "Could not load key. Refresh the page and check your access.";
@@ -171,6 +162,19 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     document.addEventListener("visibilitychange", () => {if (document.hidden) hide()});
     window.addEventListener("pagehide", hide);
+  }
+
+  // A running project says when agents wait for a decision in it. Only running projects are asked.
+  for (const node of shell.querySelectorAll("[data-live]")) {
+    const r = node.dataset.live;
+    fetch(`/_p/${r}/platform/v1/project`, {redirect: "error", headers: {"x-forkbase-glance": "1"}}).then(res => res.ok ? res.json() : null).then(p => {
+      const held = p?.counts?.held;
+      if (!held) return;
+      const link = document.createElement("a");
+      link.href = `/projects/${r}/enter?next=/dashboard/agents/approvals/`;
+      link.textContent = held === 1 ? "1 change waiting for you" : `${held} changes waiting for you`;
+      node.prepend(link);
+    }).catch(() => {});
   }
 
   // Transitions can finish while the dashboard is loading. Preserve open forms.
@@ -194,29 +198,22 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
-// Keep the shell visible during a slow document navigation. Fast loads never flash a placeholder.
+// A slow page keeps the one you're on, with a line across the top. Fast loads never flash it.
 (() => {
-  let delay, timeout, region;
-  const skeleton = document.createElement("section");
-  skeleton.className = "fb-pending";
-  skeleton.innerHTML = '<b role="status"></b><div aria-hidden="true"><i></i><i></i><i></i><i></i></div>';
+  let delay, timeout;
+  const line = document.createElement("div");
+  line.className = "fb-pending";
+  line.innerHTML = '<b role="status"></b>';
   const clear = () => {
     clearTimeout(delay);
     clearTimeout(timeout);
-    skeleton.remove();
-    region?.removeAttribute("aria-busy");
+    line.remove();
   };
   const pending = (target, label) => {
     clear();
-    region = target.closest("dialog[open]") || document.querySelector(".workspace, .auth");
-    if (!region) return;
     delay = setTimeout(() => {
-      region.setAttribute("aria-busy", "true");
-      skeleton.firstElementChild.textContent = label;
-      region.append(skeleton);
-      if (region.matches(".workspace")) {
-        skeleton.style.paddingTop = Math.max(36, 100 - region.getBoundingClientRect().top) + "px";
-      } else skeleton.style.paddingTop = "";
+      (target.closest("dialog[open]") || document.body).append(line);
+      line.firstElementChild.textContent = label;
       timeout = setTimeout(clear, 30000);
     }, 140);
   };
@@ -224,105 +221,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const link = event.target.closest("a[href]");
     if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
         link.target || link.origin !== location.origin || link.hash || link.hasAttribute("download")) return;
-    pending(link, "Loading…");
+    pending(link, "Loading");
   });
   document.addEventListener("submit", event => {
     if (event.defaultPrevented) return;
     const button = event.submitter;
-    pending(event.target, button?.disabled ? button.textContent : "Saving changes…");
+    pending(event.target, button?.disabled ? button.textContent : "Saving");
   });
   window.addEventListener("pageshow", clear);
   window.addEventListener("pagehide", clear);
   document.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
 })();
-
-// Guided walkthrough runs on every authenticated view, including .setup (first login) and .console/.admin-mode.
-document.addEventListener("DOMContentLoaded", () => {
-  // asked for again: the dashboard's walkthrough may show too
-  for (const f of document.querySelectorAll('form[action="/tour/replay"]')) {
-    f.addEventListener("submit", () => { try { sessionStorage.removeItem("fb.dash.guide"); } catch {} });
-  }
-  const tour = document.getElementById("fb-tour");
-  if (!tour) return;
-  const steps = [...tour.querySelectorAll("[data-tour-step]")];
-  const segs = [...tour.querySelectorAll("[data-tour-jump]")];
-  const counter = document.getElementById("fb-tour-count");
-  let focusedEl = null;
-  const clearFocus = () => {
-    if (focusedEl) {
-      focusedEl.classList.remove("tour-focus");
-      focusedEl = null;
-    }
-  };
-  const showStep = idx => {
-    const i = Math.max(0, Math.min(steps.length - 1, idx));
-    clearFocus();
-    steps.forEach((el, k) => { el.hidden = k !== i; });
-    segs.forEach((el, k) => el.setAttribute("aria-current", String(k === i)));
-    if (counter) counter.textContent = `Step ${i + 1} / ${steps.length}`;
-    try { sessionStorage.setItem("fb.tour.step", String(i)); } catch {}
-    const active = steps[i];
-    const sel = active?.dataset.tourTarget || "";
-    if (sel) {
-      for (const s of sel.split(",")) {
-        const hit = document.querySelector(s.trim());
-        if (hit && hit.offsetParent !== null) {
-          focusedEl = hit;
-          hit.classList.add("tour-focus");
-          hit.scrollIntoView({ block: "nearest", behavior: "smooth" });
-          break;
-        }
-      }
-    }
-    const actionLink = active?.querySelector("[data-tour-action]");
-    if (actionLink && i === 1 && document.getElementById("name")) {
-      actionLink.onclick = e => {
-        e.preventDefault();
-        const inp = document.getElementById("name");
-        inp.focus();
-        inp.scrollIntoView({ block: "center", behavior: "smooth" });
-      };
-    } else if (actionLink && i === 3 && document.querySelector(".search-btn")) {
-      actionLink.onclick = e => {
-        e.preventDefault();
-        document.querySelector(".search-btn")?.click();
-      };
-    } else if (actionLink) {
-      actionLink.onclick = null;
-    }
-  };
-  let initial = Number(tour.dataset.tourDefault || "0");
-  try {
-    const saved = sessionStorage.getItem("fb.tour.step");
-    if (saved !== null) {
-      const n = Number(saved);
-      if (!Number.isNaN(n) && n >= 0 && n < steps.length) initial = n;
-    }
-  } catch {}
-  showStep(initial);
-  segs.forEach(b => { b.onclick = () => showStep(Number(b.dataset.tourJump)); });
-  tour.querySelectorAll("[data-tour-next]").forEach(b => {
-    b.onclick = () => {
-      const cur = steps.findIndex(s => !s.hidden);
-      showStep(cur + 1);
-    };
-  });
-  tour.querySelectorAll("[data-tour-prev]").forEach(b => {
-    b.onclick = () => {
-      const cur = steps.findIndex(s => !s.hidden);
-      showStep(cur - 1);
-    };
-  });
-  const doneForm = tour.querySelector("[data-tour-dismiss]");
-  if (doneForm) {
-    doneForm.addEventListener("submit", async event => {
-      event.preventDefault();
-      clearFocus();
-      tour.hidden = true;
-      try { sessionStorage.removeItem("fb.tour.step"); } catch {}
-      const body = new URLSearchParams(new FormData(doneForm));
-      body.set("async", "1");
-      try { await fetch("/tour/complete", { method: "POST", body }); } catch {}
-    });
-  }
-});

@@ -14,7 +14,7 @@ pub const SMTP: &str = "[mail]\nkind = \"smtp\"\nurl = \"smtp://unused\"\nuser =
 
 pub struct Browser {
     router: u16,
-    cookie: Option<String>,
+    pub cookie: Option<String>,
     pub project: Option<String>,
     referer: Option<String>,
 }
@@ -199,7 +199,7 @@ async fn organization_roles_and_revocation() {
     let issued = b.post("/account/mcp", &form).await;
     assert_eq!(issued.status, StatusCode::OK);
     assert_eq!(issued.headers["cache-control"], "no-store");
-    let credential = issued.body.split("id=mcptoken value=\"").nth(1).unwrap().split('"').next().unwrap();
+    let credential = issued.body.split("data-copy-value=\"").nth(1).unwrap().split('"').next().unwrap();
     let account = b.get("/account?org=1").await;
     assert!(!account.body.contains(credential));
     let check_mcp = || reqwest::Client::new().post(format!("http://127.0.0.1:{}/mcp", w.router))
@@ -367,7 +367,9 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
         "{}",
         p.body
     );
-    assert!(p.body.contains(r#"<li aria-current="step"><span class="onb-mark">2</span>Email"#));
+    // the page asks this until the link is opened, then moves on by itself
+    assert!(p.body.contains("data-await-email"));
+    assert_eq!(a.get("/verify/state").await.body, "waiting");
     let csrf = p.csrf();
     let made = a
         .post("/projects", &format!("csrf={csrf}&name=Shop&password=dashpass123"))
@@ -388,7 +390,7 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     assert!(a.get(&verify).await.body.contains("expired"), "a link works once");
     let setup = a.get("/projects").await;
     assert!(setup.body.contains("<h1>Create your first project</h1>"));
-    assert!(setup.body.contains(r#"<li aria-current="step"><span class="onb-mark">3</span>Project"#));
+    assert_eq!(a.get("/verify/state").await.body, "confirmed");
     assert!(a.get("/organizations/new").await.body.contains(r#"<label for=orgname>Organization name</label>"#));
     assert_eq!(
         a.post("/organizations/new", &format!("csrf={csrf}&name=Studio"))
@@ -398,7 +400,9 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     );
     let additional = a.get("/organizations/new?org=1").await;
     assert!(additional.body.contains(r#"href="/organizations?org=1">Cancel</a>"#));
-    assert!(!additional.body.contains(r#"aria-label="Setup progress""#));
+    // the pages these names used to open
+    assert_eq!(a.get("/settings?org=1").await.location(), "/projects?org=1");
+    assert_eq!(a.get("/billing?org=1").await.location(), "/usage?org=1#plan");
     let onboarding = a.get("/projects").await;
     assert!(onboarding.body.contains("Create your first project") && !onboarding.body.contains("name=password"));
     let (r, loc) = a.post("/projects", &format!("csrf={csrf}&name=Shop")).await.launch();
@@ -470,7 +474,7 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
         assert_eq!(response.location(), format!("/projects?from={r2}"));
     }
     let chooser = a.get(&format!("/projects?from={r}")).await.body;
-    assert!(chooser.contains("Shop</h2><span class=current>Current") && chooser.contains(&format!("/projects/{r2}/open")));
+    assert!(chooser.contains(">Shop</button></h2><span class=current>Current") && chooser.contains(&format!("/projects/{r2}/open")));
     assert!(!b.get(&format!("/projects?from={r}")).await.body.contains("Shop"));
     assert_eq!(b.get(&format!("/_p/{r2}/platform/v1/me")).await.status, StatusCode::FORBIDDEN);
     assert_eq!(a.get(&format!("/_p/{r2}/platform/v1/me")).await.status, StatusCode::OK);
@@ -502,7 +506,7 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
         StatusCode::FORBIDDEN
     );
     assert_ne!(r, rb);
-    assert!(b.get(&format!("/projects/{rb}")).await.body.contains("API credentials"));
+    assert!(b.get(&format!("/projects/{rb}")).await.body.contains("API keys"));
     assert_eq!(a.get(&format!("/projects/{rb}")).await.status, StatusCode::NOT_FOUND);
     assert!(!a.get("/projects").await.body.contains(&rb));
     let page = a.get(&format!("/projects/{r}")).await;
