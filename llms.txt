@@ -10,6 +10,7 @@ Key facts for agents:
 
 ## Docs
 
+- [Forkbase Cloud](docs/cloud.md): hosted, nothing to install: sign up, make a project, review a first agent change
 - [Getting started](docs/getting-started.md): install, start, first table, first agent run
 - [Concepts](docs/concepts.md): runs, worlds, merge policies, held runs, undo, keys and tokens, database modes
 - [Set up with an AI agent](docs/agent-setup.md): one prompt that installs Forkbase or connects an app

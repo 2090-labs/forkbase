@@ -117,12 +117,13 @@ async fn handle(cloud: Arc<Cloud>, client: Upstream, mut req: Request<Incoming>)
         }
         if matches!(
             path.trim_end_matches('/'),
-            "/_cloud/projects" | "/dashboard/settings/projects"
+            "/_cloud/projects" | "/_cloud/team" | "/dashboard/settings/projects"
         ) && matches!(*req.method(), hyper::Method::GET | hyper::Method::HEAD)
         {
-            let dest = match crate::saas::console::project_cookie_value(&req) {
-                Some(r) => format!("/projects?from={r}"),
-                None => "/projects".to_string(),
+            let to = console_page(&path);
+            let dest = match project_of_referer(&req).or_else(|| crate::saas::console::project_cookie_value(&req)) {
+                Some(r) => format!("{to}?from={r}"),
+                None => to.to_string(),
             };
             let mut r = full(StatusCode::SEE_OTHER, "text/plain", "");
             if let Ok(loc) = dest.parse() {
@@ -234,10 +235,14 @@ async fn handle(cloud: Arc<Cloud>, client: Upstream, mut req: Request<Incoming>)
     }
     if matches!(
         req.uri().path().trim_end_matches('/'),
-        "/_cloud/projects" | "/dashboard/settings/projects"
+        "/_cloud/projects" | "/_cloud/team" | "/dashboard/settings/projects"
     ) && matches!(*req.method(), hyper::Method::GET | hyper::Method::HEAD)
     {
-        let url = format!("{}/projects?from={reference}", cloud.config.console_url.trim_end_matches('/'));
+        let url = format!(
+            "{}{}?from={reference}",
+            cloud.config.console_url.trim_end_matches('/'),
+            console_page(req.uri().path())
+        );
         let mut response = full(StatusCode::SEE_OTHER, "text/plain", "");
         response.headers_mut().insert(header::LOCATION, url.parse().unwrap());
         return Ok(response);
@@ -399,6 +404,8 @@ async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<
     };
     let query = crate::saas::util::form(req.uri().query().unwrap_or(""));
     let from_query = query.get("project").cloned();
+    // A page's own files and links don't carry `?project=`, but the page they come from does.
+    let from_page = project_of_referer(&req);
     let from_cookie = crate::saas::console::project_cookie_value(&req);
     let is_super = cloud.config.is_admin(&account.email);
     let resolve_project = |r: &str| {
@@ -417,6 +424,8 @@ async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<
     };
     let project = if let Some(ref r) = from_query {
         resolve_project(r)
+    } else if let Some(project) = from_page.as_deref().and_then(resolve_project) {
+        Some(project)
     } else if let Some(ref r) = from_cookie {
         resolve_project(r)
             .or_else(|| cloud.store().first_admin_project(account.id).ok().flatten())
@@ -432,16 +441,18 @@ async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<
         return r;
     };
     let reference = project.reference.clone();
+    let page = req.uri().path().ends_with('/') || req.uri().path().ends_with(".html");
     let tour_attrs = if cloud.store().is_tour_done(account.id) {
         String::new()
     } else {
         format!(r#" data-tour="1" data-csrf="{}""#, crate::saas::util::html(&csrf))
     };
     let script = format!(
-        r#"<script src="/_cloud/switch.js" data-ref="{}" data-name="{}" data-pub="{}"{tour_attrs}></script>"#,
+        r#"<script src="/_cloud/switch.js" data-ref="{}" data-name="{}" data-pub="{}" data-email="{}"{tour_attrs}></script>"#,
         crate::saas::util::html(&reference),
         crate::saas::util::html(&project.name),
         crate::saas::util::html(&cloud.config.project_url(&reference)),
+        crate::saas::util::html(&account.email),
     );
     let mut res = match cloud.enter(&reference, true).await {
         Entry::Go(port, guard) => {
@@ -483,12 +494,35 @@ async fn handle_unified_dashboard(cloud: &Cloud, client: Upstream, req: Request<
     if let Some(c) = minted_cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
         res.headers_mut().append(header::SET_COOKIE, c);
     }
-    if from_cookie.as_deref() != Some(reference.as_str())
+    // (only a page changes the project opened last: a background tab's files must not)
+    if page
+        && from_cookie.as_deref() != Some(reference.as_str())
         && let Ok(pc) = crate::saas::console::set_project_cookie(cloud, &reference).parse()
     {
         res.headers_mut().append(header::SET_COOKIE, pc);
     }
     res
+}
+
+/// The console page a dashboard link to the project's surroundings opens: its organization's team, or the projects.
+fn console_page(path: &str) -> &'static str {
+    if path.trim_end_matches('/') == "/_cloud/team" {
+        "/organizations"
+    } else {
+        "/projects"
+    }
+}
+
+/// The project named by the dashboard page a request came from.
+fn project_of_referer(req: &Request<Incoming>) -> Option<String> {
+    let from: hyper::Uri = req.headers().get(header::REFERER)?.to_str().ok()?.parse().ok()?;
+    let host = req.headers().get(header::HOST)?.to_str().ok()?;
+    if !from.authority()?.as_str().eq_ignore_ascii_case(host) || !from.path().starts_with("/dashboard/") {
+        return None;
+    }
+    crate::saas::util::form(from.query()?)
+        .remove("project")
+        .filter(|r| !r.is_empty() && r.len() <= 64 && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
 }
 
 async fn handle_unified_api(cloud: &Cloud, client: Upstream, mut req: Request<Incoming>) -> Response<Out> {
@@ -666,6 +700,10 @@ async fn finish(mut resp: Response<Out>, guard: Guard, inject_script: Option<&st
         parts
             .headers
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        // The page's files and links say which project they belong to through their referrer. Other sites get none.
+        parts
+            .headers
+            .insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
         return Response::from_parts(parts, full(StatusCode::OK, "text/html", html).into_body());
     }
     let (parts, body) = resp.into_parts();

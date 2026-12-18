@@ -66,24 +66,6 @@ document.addEventListener("DOMContentLoaded", () => {
       };
     });
   }
-  for (const nameInput of shell.querySelectorAll("[data-slug-source]")) {
-    const out = shell.querySelector(nameInput.dataset.slugSource);
-    const chips = [...shell.querySelectorAll("[data-fill-target]")];
-    const updatePreview = () => {
-      const clean = nameInput.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-      if (out) out.textContent = clean || "my-app";
-      chips.forEach(c => c.setAttribute("aria-pressed", String(nameInput.value.trim() === c.dataset.fillValue)));
-    };
-    nameInput.addEventListener("input", updatePreview);
-    chips.forEach(chip => {
-      chip.onclick = () => {
-        nameInput.value = chip.dataset.fillValue || "";
-        updatePreview();
-        nameInput.focus();
-      };
-    });
-    updatePreview();
-  }
   const toggle = shell.querySelector(".nav-toggle");
   const nav = shell.querySelector("#side");
   const setMenu = open => {
@@ -256,6 +238,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
 // Guided walkthrough runs on every authenticated view, including .setup (first login) and .console/.admin-mode.
 document.addEventListener("DOMContentLoaded", () => {
+  // asked for again: the dashboard's walkthrough may show too
+  for (const f of document.querySelectorAll('form[action="/tour/replay"]')) {
+    f.addEventListener("submit", () => { try { sessionStorage.removeItem("fb.dash.guide"); } catch {} });
+  }
   const tour = document.getElementById("fb-tour");
   if (!tour) return;
   const steps = [...tour.querySelectorAll("[data-tour-step]")];

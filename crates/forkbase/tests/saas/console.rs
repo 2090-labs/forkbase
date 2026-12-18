@@ -10,22 +10,23 @@ use hyper_util::rt::TokioExecutor;
 
 const CONSOLE: &str = "app.test.local";
 // mail that can't be read by the test's account holders: accounts start unverified
-const SMTP: &str = "[mail]\nkind = \"smtp\"\nurl = \"smtp://unused\"\nuser = \"u\"\npassword_file = \"/nonexistent\"\nfrom = \"F <f@test.local>\"";
+pub const SMTP: &str = "[mail]\nkind = \"smtp\"\nurl = \"smtp://unused\"\nuser = \"u\"\npassword_file = \"/nonexistent\"\nfrom = \"F <f@test.local>\"";
 
-struct Browser {
+pub struct Browser {
     router: u16,
     cookie: Option<String>,
-    project: Option<String>,
+    pub project: Option<String>,
+    referer: Option<String>,
 }
 
-struct Page {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: String,
+pub struct Page {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: String,
 }
 
 impl Page {
-    fn launch(&self) -> (String, String) {
+    pub fn launch(&self) -> (String, String) {
         assert_eq!(self.status, StatusCode::SEE_OTHER, "expected 303 dashboard redirect, got {}: {}", self.status, self.body);
         let r = self
             .headers
@@ -35,25 +36,29 @@ impl Page {
             .find_map(|c| c.strip_prefix("fbc_project="))
             .and_then(|c| c.split(';').next())
             .expect("fbc_project cookie on launch");
-        (r.into(), self.location().into())
+        // the address names the project, whatever else it carries
+        let location = self.location();
+        assert!(location.contains(&format!("?project={r}")), "{location}");
+        (r.into(), location.split('?').next().unwrap().into())
     }
 
-    fn location(&self) -> &str {
+    pub fn location(&self) -> &str {
         self.headers.get("location").and_then(|v| v.to_str().ok()).unwrap_or("")
     }
 
-    fn csrf(&self) -> String {
+    pub fn csrf(&self) -> String {
         let at = self.body.find("name=csrf value=\"").expect("a form with a CSRF token") + 17;
         self.body[at..].split('"').next().unwrap().to_string()
     }
 }
 
 impl Browser {
-    fn new(router: u16) -> Browser {
+    pub fn new(router: u16) -> Browser {
         Browser {
             router,
             cookie: None,
             project: None,
+            referer: None,
         }
     }
 
@@ -78,6 +83,9 @@ impl Browser {
         if let Some(o) = origin {
             req = req.header("origin", o);
         }
+        if let Some(r) = &self.referer {
+            req = req.header("referer", r);
+        }
         if form.is_some() {
             req = req.header("content-type", "application/x-www-form-urlencoded");
         }
@@ -99,11 +107,19 @@ impl Browser {
         Page { status, headers, body }
     }
 
-    async fn get(&mut self, path: &str) -> Page {
+    /// GET, as a link or file on the page `from`.
+    pub async fn get_from(&mut self, path: &str, from: &str) -> Page {
+        self.referer = Some(from.to_string());
+        let page = self.get(path).await;
+        self.referer = None;
+        page
+    }
+
+    pub async fn get(&mut self, path: &str) -> Page {
         self.go(Method::GET, path, None, None).await
     }
 
-    async fn post(&mut self, path: &str, form: &str) -> Page {
+    pub async fn post(&mut self, path: &str, form: &str) -> Page {
         self.go(Method::POST, path, Some(form), Some("http://app.test.local")).await
     }
 }
@@ -290,7 +306,7 @@ fn enc(s: &str) -> String {
 }
 
 /// The link in the last email to `to` whose subject has `about`.
-fn link_in_mail(w: &World, to: &str, about: &str) -> String {
+pub fn link_in_mail(w: &World, to: &str, about: &str) -> String {
     let mails = w.mails.0.lock().unwrap();
     let (_, _, body) = mails
         .iter()
@@ -371,9 +387,9 @@ async fn the_console_signs_up_makes_projects_and_keeps_them_apart() {
     assert_eq!(a.get(&verify).await.location(), "/projects?m=verified");
     assert!(a.get(&verify).await.body.contains("expired"), "a link works once");
     let setup = a.get("/projects").await;
-    assert!(setup.body.contains("<h1>Create an organization</h1>"));
-    assert!(setup.body.contains(r#"<li aria-current="step"><span class="onb-mark">3</span>Organization"#));
-    assert!(setup.body.contains(r#"<label for=orgname>Organization name</label>"#));
+    assert!(setup.body.contains("<h1>Create your first project</h1>"));
+    assert!(setup.body.contains(r#"<li aria-current="step"><span class="onb-mark">3</span>Project"#));
+    assert!(a.get("/organizations/new").await.body.contains(r#"<label for=orgname>Organization name</label>"#));
     assert_eq!(
         a.post("/organizations/new", &format!("csrf={csrf}&name=Studio"))
             .await

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { KeyboardEvent, ReactNode, useState } from "react";
 import { Popover as PO } from "@animate-ui/react/primitives/radix-ui";
-import { currentBranch, currentProject, openBranch, openProject } from "@/lib/api";
+import { currentBranch, currentProject, openBranch, openProject, onCloud } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { ago, bytes, num } from "@/lib/format";
 import { Icon } from "./ui";
@@ -41,7 +41,9 @@ export function ContextSwitch({ mode, admin }: { mode: string; admin: boolean })
   const project = currentProject() ?? "main";
   const branch = currentBranch() ?? "main";
   const onMain = !currentProject();
-  const projects = useApi<ProjectList>(open ? "/platform/v1/projects" : null);
+  // a Cloud project is the whole install, and the header names it beside this
+  const cloud = onCloud();
+  const projects = useApi<ProjectList>(open && !cloud ? "/platform/v1/projects" : null);
   const branches = useApi<BranchList>(open && onMain ? "/platform/v1/branches" : null);
   const go = (href: string) => {
     setOpen(false);
@@ -49,12 +51,12 @@ export function ContextSwitch({ mode, admin }: { mode: string; admin: boolean })
   };
   const allProjects: ProjectRow[] = [{ name: "main", database: projects.data?.main?.database ?? mode, status: "running", size_bytes: projects.data?.main?.size_bytes }, ...(projects.data?.projects ?? [])];
   const allBranches: BranchRow[] = [{ name: "main", status: "running" }, ...(branches.data?.branches ?? [])];
-  const label = onMain ? `Project ${project}, branch ${branch}. Switch project or branch` : `Project ${project}. Switch project`;
+  const label = cloud ? `Branch ${branch}. Switch branch` : onMain ? `Project ${project}, branch ${branch}. Switch project or branch` : `Project ${project}. Switch project`;
 
   const q = find.trim().toLowerCase();
   const shownProjects = allProjects.filter((p) => !q || p.name.includes(q));
   const shownBranches = allBranches.filter((b) => !q || b.name.includes(q));
-  const long = allProjects.length + allBranches.length > 8;
+  const long = (cloud ? 0 : allProjects.length) + allBranches.length > 8;
 
   const row = (o: { name: string; here: boolean; up: boolean; icon: string; meta: ReactNode; onPick: () => void }) => (
     <li key={o.name}>
@@ -81,14 +83,16 @@ export function ContextSwitch({ mode, admin }: { mode: string; admin: boolean })
     <PO.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) setFind(""); }}>
       <PO.Trigger asChild>
         <button type="button" className={`ctx ${branch !== "main" ? "on-branch" : ""}`} aria-label={label}>
-          <span className={`ctx-seg ${onMain && branch !== "main" ? "hide-sm" : ""}`}>
-            <Icon name="db" size={14} />
-            <span className="ctx-v">{project}</span>
-          </span>
+          {!cloud && (
+            <span className={`ctx-seg ${onMain && branch !== "main" ? "hide-sm" : ""}`}>
+              <Icon name="db" size={14} />
+              <span className="ctx-v">{project}</span>
+            </span>
+          )}
           {onMain && (
             <>
-              <span className={`ctx-sep ${branch === "main" ? "hide-sm" : ""}`} aria-hidden="true">/</span>
-              <span className={`ctx-seg ctx-br ${branch === "main" ? "hide-sm" : ""}`}>
+              {!cloud && <span className={`ctx-sep ${branch === "main" ? "hide-sm" : ""}`} aria-hidden="true">/</span>}
+              <span className={`ctx-seg ctx-br ${branch === "main" && !cloud ? "hide-sm" : ""}`}>
                 <Icon name="branch" size={14} />
                 <span className="ctx-v">{branch}</span>
               </span>
@@ -98,34 +102,36 @@ export function ContextSwitch({ mode, admin }: { mode: string; admin: boolean })
         </button>
       </PO.Trigger>
       <PO.Portal>
-        <PO.Content className="pop ctx-pop" align="start" sideOffset={6} collisionPadding={12} aria-label="Switch project or branch" onKeyDown={rove}>
+        <PO.Content className="pop ctx-pop" align="start" sideOffset={6} collisionPadding={12} aria-label={cloud ? "Switch branch" : "Switch project or branch"} onKeyDown={rove}>
           {long && (
             <div className="ctx-find">
               <Icon name="search" size={14} />
-              <input autoFocus value={find} onChange={(e) => setFind(e.target.value)} placeholder="Find a project or branch" aria-label="Find a project or branch" spellCheck={false} />
+              <input autoFocus value={find} onChange={(e) => setFind(e.target.value)} placeholder={cloud ? "Find a branch" : "Find a project or branch"} aria-label={cloud ? "Find a branch" : "Find a project or branch"} spellCheck={false} />
             </div>
           )}
-          <section aria-labelledby="ctx-p">
-            <h3 id="ctx-p">Project</h3>
-            <ul>
-              {shownProjects.map((p) =>
-                row({
-                  name: p.name,
-                  here: p.name === project,
-                  up: p.status === "running",
-                  icon: "db",
-                  meta: (
-                    <>
-                      {p.status === "running" ? DB[p.database] ?? p.database : <span style={{ color: TONE[p.status] }}>{p.status}</span>}
-                      {p.size_bytes != null && <> · {bytes(p.size_bytes)}</>}
-                    </>
-                  ),
-                  onPick: () => (p.name === project ? setOpen(false) : openProject(p.name)),
-                }),
-              )}
-              {projects.loading && !projects.data && <li className="ctx-skel"><span className="skel" /></li>}
-            </ul>
-          </section>
+          {!cloud && (
+            <section aria-labelledby="ctx-p">
+              <h3 id="ctx-p">Project</h3>
+              <ul>
+                {shownProjects.map((p) =>
+                  row({
+                    name: p.name,
+                    here: p.name === project,
+                    up: p.status === "running",
+                    icon: "db",
+                    meta: (
+                      <>
+                        {p.status === "running" ? DB[p.database] ?? p.database : <span style={{ color: TONE[p.status] }}>{p.status}</span>}
+                        {p.size_bytes != null && <> · {bytes(p.size_bytes)}</>}
+                      </>
+                    ),
+                    onPick: () => (p.name === project ? setOpen(false) : openProject(p.name)),
+                  }),
+                )}
+                {projects.loading && !projects.data && <li className="ctx-skel"><span className="skel" /></li>}
+              </ul>
+            </section>
+          )}
           {onMain && (
             <section aria-labelledby="ctx-b">
               <h3 id="ctx-b">Branch</h3>
@@ -153,7 +159,7 @@ export function ContextSwitch({ mode, admin }: { mode: string; admin: boolean })
               </ul>
             </section>
           )}
-          {q && !shownProjects.length && !shownBranches.length && <p className="ctx-none">Nothing matches.</p>}
+          {q && (cloud || !shownProjects.length) && !shownBranches.length && <p className="ctx-none">Nothing matches.</p>}
           <footer className="ctx-foot">
             {onMain && admin && branches.data?.enabled && (
               <button type="button" className="ctx-act" data-ctx-item="" onClick={() => go("/settings/branches/?new=1")}>

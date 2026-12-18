@@ -96,6 +96,24 @@ struct ApiUser {
 struct ApiEmail {
     id: String,
     email_address: String,
+    #[serde(default)]
+    verification: Option<ApiVerification>,
+}
+
+#[derive(Deserialize)]
+struct ApiVerification {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+impl ApiEmail {
+    /// Whether Clerk says the person hasn't shown the address is theirs.
+    fn unproven(&self) -> bool {
+        self.verification
+            .as_ref()
+            .and_then(|v| v.status.as_deref())
+            .is_some_and(|s| s != "verified")
+    }
 }
 
 /// Decodes a Clerk publishable key (`pk_test_...` or `pk_live_...`) into its Frontend API host.
@@ -284,11 +302,16 @@ impl ClerkAuth {
             .json()
             .await
             .context("parsing Clerk user")?;
-        let email = u
+        let primary = u
             .primary_email_address_id
             .as_deref()
             .and_then(|pid| u.email_addresses.iter().find(|e| e.id == pid))
-            .or_else(|| u.email_addresses.first())
+            .or_else(|| u.email_addresses.first());
+        // An account here counts as confirmed, and its address lets it into what was shared with that address.
+        if primary.is_some_and(ApiEmail::unproven) {
+            bail!("Clerk user {user_id} hasn't confirmed their email address");
+        }
+        let email = primary
             .map(|e| e.email_address.trim().to_ascii_lowercase())
             .filter(|e| !e.is_empty())
             .with_context(|| format!("Clerk user {user_id} has no email address"))?;
@@ -312,6 +335,18 @@ impl ClerkAuth {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_address_clerk_calls_unverified_is_not_taken() {
+        let email = |v: serde_json::Value| serde_json::from_value::<super::ApiEmail>(v).unwrap();
+        let base = |status: serde_json::Value| {
+            serde_json::json!({ "id": "e", "email_address": "a@x.io", "verification": { "status": status } })
+        };
+        assert!(!email(base("verified".into())).unproven());
+        assert!(email(base("unverified".into())).unproven());
+        assert!(!email(serde_json::json!({ "id": "e", "email_address": "a@x.io" })).unproven());
+        assert!(!email(serde_json::json!({ "id": "e", "email_address": "a@x.io", "verification": null })).unproven());
+    }
+
     #[test]
     fn decodes_publishable_key() {
         let host = super::decode_frontend_api(

@@ -10,6 +10,7 @@ import { AgentsMenu } from "@/components/menus";
 import { AgentName, AgentsOff, CompareView, RunPanel, RunSheet, usd, useAgents } from "@/components/run";
 import { Btn, Empty, Failed, Icon, Menu, SearchField, Sheet, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
 import { ConsoleHead, Fact, pct } from "@/components/console";
+import { useWide } from "@/components/inbox";
 import { byStatus, cap, mergeRate, perDay, RUN_COLOR, RUN_LIMIT, RUN_ORDER } from "@/components/agents-core-kit";
 import { changedOf, ChangedCell, downloadCsv, eachOf, Left, SelBox, useSelection } from "@/components/agents-adv";
 import { api, Run } from "@/lib/api";
@@ -23,18 +24,6 @@ const ALIVE = new Set(["open", "held"]);
 
 /** What runs spent on models in the last 7 days, from the project stats. */
 type Stats = { model_cost_usd?: { merged: number; held: number; rejected: number; undone: number; other: number; calls: number; per_merged?: number } };
-
-function useWide(px = 1100) {
-  const [wide, setWide] = useState(false);
-  useEffect(() => {
-    const m = window.matchMedia(`(min-width: ${px}px)`);
-    const on = () => setWide(m.matches);
-    on();
-    m.addEventListener("change", on);
-    return () => m.removeEventListener("change", on);
-  }, [px]);
-  return wide;
-}
 
 /** Fourteen days of runs as a strip of small stacked bars, by where each run stands now. */
 function DayStrip({ runs }: { runs: Run[] }) {

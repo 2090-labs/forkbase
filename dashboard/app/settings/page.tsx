@@ -7,7 +7,7 @@ import { Frame, useCan, useProject } from "@/components/shell";
 import { SettingsMenu } from "@/components/menus";
 import { Btn, Callout, Failed, LoadingRows, Num, Pill, Secret, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis } from "@/components/console";
-import { api, apiBase, currentProject, setProject } from "@/lib/api";
+import { api, apiBase, currentProject, setProject, onCloud } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, num, when } from "@/lib/format";
 
@@ -64,7 +64,7 @@ function General() {
     <>
       <ConsoleHead
         title="General"
-        info={<>Change it in <code>forkbase.toml</code> or <code>FORKBASE_*</code> variables, then restart.</>}
+        info={onCloud() ? "Forkbase Cloud runs and updates this project's server. Rename, pause or delete the project in the console." : <>Change it in <code>forkbase.toml</code> or <code>FORKBASE_*</code> variables, then restart.</>}
         facts={
           <>
             {h ? <Health ok={h.status === "ok"} label={h.status === "ok" ? "Healthy" : "Degraded"} detail="GET /health" /> : <Health ok={null} label="Checking" />}
@@ -202,7 +202,7 @@ function ApiKeys() {
         </Card>
         <Card title="service_role" actions={<Pill tone="bad-p">secret</Pill>}>
           <p>For your servers and this dashboard. Bypasses row level security and manages users, buckets and agents.</p>
-          {project.keys.service_role ? <Secret value={project.keys.service_role} label="the service_role key" /> : <span className="muted">Admins only: ask an admin, or read it on the server with <code className="inline">forkbase keys</code>.</span>}
+          {project.keys.service_role ? <Secret value={project.keys.service_role} label="the service_role key" /> : <span className="muted">{onCloud() ? "Admins only: ask an admin of this organization." : <>Admins only: ask an admin, or read it on the server with <code className="inline">forkbase keys</code>.</>}</span>}
         </Card>
       </div>
       <Callout title="Leaked a key?">

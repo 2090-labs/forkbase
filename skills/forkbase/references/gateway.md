@@ -232,6 +232,8 @@ notify on merge "http.request", '{"connection": "billing", "method": "POST", "pa
 - `GET /gateway/v1/actions?status=&run=&limit=` lists actions, newest first; `status` is `pending`, `running`,
   `done`, `failed`, `dismissed` or `cancelled`.
 
+For managed SaaS projects the [hosted action rules](SAAS.md#hosted-agent-actions) also apply. They require explicit targets for unattended delivery, keep only the HTTP status in the action result and restrict connection destinations.
+
 ### Actions in policies
 
 A policy file's `[forkbase]` table holds rules Forkbase checks itself (the engine never sees them):
@@ -251,7 +253,7 @@ invalid_effects = "hold"          # the default; "allow" lets an invalid payload
 
 When a run is proposed, every action it queued is checked. An invalid payload, or a target its channel's list
 doesn't name, **holds the run** for a person with the reason (`slack.post to #random isn't in the policy's
-actions`); approving it merges no more than what was held. Without `[forkbase.actions]` every target is allowed;
+actions`); approving it merges no more than what was held. On standalone servers without `[forkbase.actions]` every target is allowed;
 with it, a channel it doesn't list allows none. Slack channels match as written (case aside), emails by address or
 `*@domain`, HTTP requests as `<connection>:<METHOD> <path>` (`*` for any method, a trailing `*` for a path prefix,
 the query left out). The engine's own rules (`max_effects`, `effects_per_hour`, `review_channels`) still apply.

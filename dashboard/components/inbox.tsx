@@ -11,7 +11,8 @@ import { num } from "@/lib/format";
 import { SelBox } from "./agents-adv";
 
 export function useWide(px = 1100) {
-  const [wide, setWide] = useState(true);
+  // measured at once: a first guess would open the other layout, then close it in front of the reader
+  const [wide, setWide] = useState(() => typeof window === "undefined" || window.matchMedia(`(min-width: ${px}px)`).matches);
   useEffect(() => {
     const m = window.matchMedia(`(min-width: ${px}px)`);
     const on = () => setWide(m.matches);

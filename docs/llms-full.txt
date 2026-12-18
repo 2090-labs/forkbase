@@ -11,6 +11,8 @@ Generated from docs/*.md and skills/ by docs/build-llms.sh. Source: https://gith
 Ten minutes from nothing to your agent's change waiting for your review. Have an agent already (LangGraph, the
 Vercel AI SDK, the OpenAI Agents SDK, the Claude Agent SDK, Mastra)? Step 5 wraps it; nothing else in it changes.
 
+Don't want to run a server? [Forkbase Cloud](cloud.md) gets you there in the browser, with nothing to install.
+
 Prefer to let a coding agent do this? Paste the prompt from [Set up with an AI agent](agent-setup.md) into Claude
 Code or Codex and answer its questions.
 
@@ -217,6 +219,94 @@ Or from the SDK: `fb.agents.withRun("delete closed tickets", (run) => run.sql(..
 - [Agents](agents.md): every policy rule, approvals by Slack and email, webhooks.
 - [MCP](mcp.md): connect Claude or Cursor to the same database, as one agent.
 - [Self-hosting](self-hosting.md): put it on a server.
+
+
+---
+<!-- docs/cloud.md -->
+
+# Forkbase Cloud
+
+Forkbase Cloud runs Forkbase for you at [app.forkbase.tech](https://app.forkbase.tech). There is nothing to install:
+a project is a whole Forkbase of its own, with its own database, sign-in, storage, jobs and agents. Everything in
+these docs works the same there, except the pages about installing and running a server.
+
+Running Forkbase yourself instead? Start at [Getting started](getting-started.md).
+
+## From sign-up to your first reviewed change
+
+About five minutes, all in the browser.
+
+1. **Sign up** at [app.forkbase.tech/signup](https://app.forkbase.tech/signup) and confirm your email.
+2. **Create a project.** Name it and pick what to start from (below). Your workspace is made with it. The dashboard
+   opens when the project is ready.
+3. **Run the sample agent.** On the Overview page, under **Get started**, choose **Run the sample agent**. It makes a
+   small `sample_tickets` table and an agent that closes two tickets. The agent works in its own copy of your data, and
+   its merge policy says a person reviews that table, so the change is held.
+4. **Approve it.** Approvals opens on the run: you see each row before and after. Choose **Approve and merge** and the change
+   reaches your data. Open **Table editor** to see it. From the run you can also undo it.
+5. **Connect your own.** Choose **Connect an agent** and paste the prompt into Claude Code, Codex or Cursor, or
+   **Connect an app** for the URL, keys and client code.
+
+When you're done with the sample, **Remove the sample** deletes its table, agent and policy.
+
+## What a project can start with
+
+| Start from | What it makes |
+|---|---|
+| Blank | An empty database |
+| Agent backend | `tasks` and `task_notes`, with three sample tasks |
+| Support desk | `customers`, `tickets` and `ticket_messages`, with two sample tickets |
+| Knowledge base | `documents` and `document_chunks` with an embedding column, a vector index and a `match_chunks` function |
+| SaaS app | `teams`, `team_members` and `projects`, with row-level security so people see only their own teams |
+
+The tables are one migration, `0001`, in the project's [migration history](migrations.md). Change or drop them as you
+like. Row-level security is on for every one. Where a starting point adds no policies, only your service key and your
+agents read the tables until you [add a policy](auth.md).
+
+## Addresses and keys
+
+Each project gets an id of 20 letters when it is made, and its address is `https://<project id>.<Cloud domain>`.
+Find both, with the keys, under **Project settings** in the console or **Connect** in the project's dashboard. Renaming
+a project doesn't change its address.
+
+| Part | Address |
+|---|---|
+| REST | `https://<project address>/rest/v1` |
+| Auth | `https://<project address>/auth/v1` |
+| MCP for agents | `https://<project address>/mcp` |
+
+The **anon key** is for browsers and phones: row-level security decides what it sees. The **service key** skips
+row-level security, so keep it on your servers. See [Concepts](concepts.md).
+
+## Work with teammates
+
+Open **Organizations** in the console and invite people by email:
+
+- **Viewer**: sees the organization's projects and their status.
+- **Database admin**: also opens the dashboards, uses the keys and approves agents' changes.
+
+Someone with a Forkbase Cloud account is in at once. Anyone else gets a sign-up link and joins when they confirm that
+email address. An invite works for 14 days; send it again or cancel it from the same page. Removing an admin ends their
+dashboard sessions and their agents' connections at once.
+
+## How long projects are kept
+
+The console's **Help** page says what applies to your plan. Where it says projects are always awake, nothing is paused
+or deleted for being idle: a project goes away only when its owner deletes it.
+
+## What Cloud does for you
+
+- Runs the server and the Chronos engine, and installs new versions. There is no `forkbase.toml` and no restart to do:
+  settings in the dashboard take effect when you save.
+- Keeps projects apart: each has its own process and its own data.
+
+Some settings belong to whoever runs the server, so pages such as [Configuration](configuration.md), [CLI](cli.md) and
+[Self-hosting](self-hosting.md) don't apply to a Cloud project.
+
+## Help
+
+The console's **Help** page has your endpoints, answers to common questions and the support address,
+support@forkbase.tech.
 
 
 ---
@@ -4139,6 +4229,8 @@ notify on merge "http.request", '{"connection": "billing", "method": "POST", "pa
 - `GET /gateway/v1/actions?status=&run=&limit=` lists actions, newest first; `status` is `pending`, `running`,
   `done`, `failed`, `dismissed` or `cancelled`.
 
+For managed SaaS projects the [hosted action rules](SAAS.md#hosted-agent-actions) also apply. They require explicit targets for unattended delivery, keep only the HTTP status in the action result and restrict connection destinations.
+
 ### Actions in policies
 
 A policy file's `[forkbase]` table holds rules Forkbase checks itself (the engine never sees them):
@@ -4158,7 +4250,7 @@ invalid_effects = "hold"          # the default; "allow" lets an invalid payload
 
 When a run is proposed, every action it queued is checked. An invalid payload, or a target its channel's list
 doesn't name, **holds the run** for a person with the reason (`slack.post to #random isn't in the policy's
-actions`); approving it merges no more than what was held. Without `[forkbase.actions]` every target is allowed;
+actions`); approving it merges no more than what was held. On standalone servers without `[forkbase.actions]` every target is allowed;
 with it, a channel it doesn't list allows none. Slack channels match as written (case aside), emails by address or
 `*@domain`, HTTP requests as `<connection>:<METHOD> <path>` (`*` for any method, a trailing `*` for a path prefix,
 the query left out). The engine's own rules (`max_effects`, `effects_per_hour`, `review_channels`) still apply.
@@ -8261,16 +8353,18 @@ HTTPS, `auth.external_url = "https://api.myapp.com"`, SMTP for email, secrets in
 
 ---
 name: forkbase
-description: Everything a coding agent needs to build on Forkbase, the self-hosted backend for apps where AI agents write data (Supabase-compatible tables over REST, auth, storage, realtime, jobs, plus a fork per agent run, merge policies, human review and undo). Use when writing or changing code, SQL, config or infrastructure for an app that uses Forkbase - a forkbase.toml, FORKBASE_* variables, the `forkbase` CLI or SDK, /rest/v1 /auth/v1 /storage/v1 /agents/v1 /jobs/v1 routes, policies/*.toml, fba_/fbr_/fbj_/fbm_ tokens - or when the user asks how Forkbase does something.
+description: Everything a coding agent needs to build on Forkbase — Cloud (https://app.forkbase.tech) or self-hosted — the backend for apps where AI agents write data (Supabase-compatible tables over REST, auth, storage, realtime, jobs, plus a fork per agent run, merge policies, human review and undo). Use when writing or changing code, SQL, config or infrastructure for an app that uses Forkbase — a forkbase.toml, FORKBASE_* variables, *.forkbase.tech URLs, the `forkbase` CLI or SDK, /rest/v1 /auth/v1 /storage/v1 /agents/v1 /jobs/v1 routes, policies/*.toml, fba_/fbr_/fbj_/fbm_ tokens — or when the user asks how Forkbase does something.
 ---
 
 # Forkbase
 
-Forkbase is one binary that gives an app what Supabase gives it (Postgres tables over a PostgREST-style API, sign-in,
-storage, realtime, functions) and adds what agents need: **every agent run works on its own fork of the data, a merge
-policy decides what reaches the real data, a person reviews the rest, and any merge can be undone.** It runs over a
-Postgres 16+ the user has (`postgres` mode) or on the bundled Chronos engine (`chronos` mode). Free to self-host
-under FSL-1.1-ALv2 (never call it open source).
+Forkbase gives an app what Supabase gives it (Postgres tables over a PostgREST-style API, sign-in, storage, realtime,
+functions) and adds what agents need: **every agent run works on its own fork of the data, a merge policy decides what
+reaches the real data, a person reviews the rest, and any merge can be undone.**
+
+Run it on **Forkbase Cloud** (`https://app.forkbase.tech`, hosted Chronos projects at `https://<ref>.forkbase.tech`,
+OAuth 2.1 MCP) or **self-hosted** (one binary over your Postgres 16+ in `postgres` mode or the bundled Chronos engine in
+`chronos` mode; free to self-host under FSL-1.1-ALv2 — never call it open source).
 
 The user's own code (servers, browsers) reads and writes the data directly, as with any Postgres. **Only agents go
 through runs.**
@@ -8282,6 +8376,7 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Task | Read |
 |---|---|
 | Install, start, first table, first agent | [references/getting-started.md](references/getting-started.md) |
+| Forkbase Cloud: hosted, nothing to install | [references/cloud.md](references/cloud.md) |
 | The model: runs, worlds, policies, held, undo, keys, modes | [references/concepts.md](references/concepts.md) |
 | A common task, end to end (Next.js auth, RLS table, uploads, agent, cron job, webhook, Supabase move) | [references/recipes.md](references/recipes.md) |
 | Sign-in, sessions, PKCE, admin, email, Google/GitHub, RLS roles | [references/auth.md](references/auth.md) |
@@ -8311,7 +8406,8 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Installing these skills elsewhere, the skill routes | [references/skills.md](references/skills.md) |
 
 Other skills in this pack: **forkbase-agent** (doing data work *as* an agent: start a run, change, propose, stop when
-held) and **forkbase-setup** (installing Forkbase or connecting an app to it, one question at a time).
+held) and **forkbase-setup** (setting up Forkbase on Cloud or self-hosted and wiring an app to it, one question at a
+time).
 
 ## The ten things to get right
 
@@ -8328,21 +8424,27 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 6. **Propose has three outcomes, all normal.** `merged` (200), `held` (202, with `reasons`: a person decides; don't
    retry, split the change, or loosen the policy), `conflict` (409: start a new run on fresh data). Code must handle
    all three.
-7. **Policies are files.** `policies/<name>.toml` beside `forkbase.toml`, applied at every start; the file is the
-   whole policy. Agents without one get `forkbase_default` (`max_deletes = 0`). Restart Forkbase after editing.
+7. **Policies.** On self-hosted, policies live in `policies/<name>.toml` beside `forkbase.toml` and apply on start. On
+   Forkbase Cloud, manage policies in the project dashboard (**Agents → Policies**) or via `/platform/v1`. Agents
+   without a policy get `forkbase_default` (`max_deletes = 0`).
 8. **Only people approve.** No agent, run, job or MCP token can approve, reject or undo. Don't build a path around
    that.
 9. **Jobs run your files as given.** No `npm install` / `pip install` on the server: use the standard library and
    `fetch`, or bundle to one file with esbuild. `.ts` needs Node 22.6+. Not a sandbox: only trusted code.
-10. **Mode differences.** In chronos mode, merged agent rows don't fire table triggers or realtime: use a `run.merged`
-    event trigger or webhook. In postgres mode, agents see only `public` tables with a primary key.
+10. **Mode differences.** In chronos mode (including Forkbase Cloud), merged agent rows don't fire table triggers or
+    realtime: use a `run.merged` event trigger or webhook. In postgres mode, agents see only `public` tables with a
+    primary key.
 
 ## Fast facts
 
-- Server: `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
+- **Forkbase Cloud:** Console & unified project dashboards at `https://app.forkbase.tech`. Project API/REST/Auth/Storage/MCP
+  at `https://<project-ref>.forkbase.tech`. Control-plane MCP at `https://app.forkbase.tech/mcp` (OAuth 2.1). Keys in
+  `https://app.forkbase.tech/settings`. Free projects sleep after 6h idle and wake automatically on request.
+- **Self-hosted:** `http://127.0.0.1:8000` by default. Health: `GET /health`. Keys: `forkbase keys` (JSON `anon`,
   `service_role`). Dashboard: `/dashboard/` (sign in with the service key).
-- Database URL for apps: the user's Postgres URL (postgres mode) or `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (chronos mode;
-  the password is `engine_token` in the data folder's `secrets.json`).
+- Database URL for apps (self-hosted): your Postgres URL (`postgres` mode) or
+  `postgres://app:<engine_token>@127.0.0.1:54329/main?sslmode=require` (`chronos` mode; password is `engine_token` in
+  `secrets.json`).
 - Headers: `apikey: <key>` on `/rest`, `/auth`, `/storage`; `Authorization: Bearer <token or service key>` on
   `/agents`, `/jobs`, `/platform`, `/mcp`.
 - Token prefixes: `fba_` agent, `fbr_` run, `fbj_` job, `fbm_`/`fbmr_` MCP, `whsec_` webhook secret.
@@ -8350,8 +8452,8 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 - Job statuses: `queued`, `running`, `succeeded`, `failed`, `canceled`.
 - Webhook signature: `forkbase-signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">` with the `whsec_` secret.
 - Names (agents, policies): letters, digits, `_`. Function names also allow `-`.
-- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python: `pip install
-  forkbase`. Inside jobs both are already there, no install.
+- The SDKs: `@chronosdb/forkbase` on npm (`npm i @chronosdb/forkbase`). Python: `pip install forkbase`. Inside jobs
+  both are already there, no install.
 
 
 ---
@@ -8359,13 +8461,14 @@ held) and **forkbase-setup** (installing Forkbase or connecting an app to it, on
 
 ---
 name: forkbase-agent
-description: How to work in a Forkbase database as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `forkbase` MCP server is connected, or a task reads or changes data on a Forkbase server (an agent's `fba_` token, a run's `database_url`, or the `forkbase` SDK).
+description: How to work in a Forkbase database (Cloud or self-hosted) as an agent. Every change happens in a run (a private world); you propose it and the agent's merge policy merges it, holds it for a person, or reports a conflict. Use whenever a `forkbase` MCP server is connected (https://<ref>.forkbase.tech/mcp or self-hosted), or a task reads or changes data on a Forkbase server (an agent's `fba_` token, a run's `database_url`, or the `forkbase` SDK).
 ---
 
 # Forkbase
 
-Forkbase is a self-hosted backend (Postgres tables, auth, storage, realtime, jobs) where agents never write to live
-data directly. You always work as one agent, and every change goes through a **run**:
+Forkbase is a backend for AI agents — running on **Forkbase Cloud** (`https://<project-ref>.forkbase.tech`) or
+**self-hosted** — with Postgres tables, auth, storage, realtime, and jobs where agents never write to live data
+directly. You always work as one agent, and every change goes through a **run**:
 
 1. **Read the schema.** `describe_schema` (MCP) lists tables, columns, types and keys.
 2. **Start a run** with a one-line intent: `start_run {"intent": "backfill missing country codes"}`. The run is a
@@ -8378,7 +8481,8 @@ data directly. You always work as one agent, and every change goes through a **r
    - `merged`: done. Your changes are in the data.
    - `held`: the agent's merge policy wants a person to review it (the `reasons` say why: too many rows, a protected
      table, a delete...). **Stop and tell the user** the run id and the reasons. Don't retry, split the change to get
-     under a limit, or work around the policy. A person approves or rejects it in the dashboard's Approvals page.
+     under a limit, or work around the policy. A person approves or rejects it in the dashboard's **Agents → Approvals**
+     page (`https://app.forkbase.tech` on Forkbase Cloud, or `<FORKBASE_URL>/dashboard/` when self-hosted).
    - `conflict`: someone changed the same rows after your run started. Start a new run and redo the work on fresh data.
 6. **Discard** a run you don't want: `discard_run {"run": "<id>"}`. Runs also expire on their own.
 
@@ -8392,7 +8496,7 @@ policy: a job can end `held` too.
 
 ## Without MCP
 
-- **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (psql, any driver, an ORM).
+- **Postgres URL.** A run's `database_url` is a plain Postgres connection to its world (`psql`, any driver, an ORM).
   Writes there are part of the run; propose through the API or MCP when done.
 - **SDK.** `npm i @chronosdb/forkbase`, or `pip install forkbase`:
 
@@ -8427,17 +8531,20 @@ policy: a job can end `held` too.
 
 ---
 name: forkbase-setup
-description: Set up Forkbase (the backend for AI agents) with the user, step by step - install it on this machine or a server, or connect to one already running, then build a new app on it or wire it into the app in this folder. Use when the user asks to set up, install, connect or integrate Forkbase, or pastes a prompt pointing at this file.
+description: Set up Forkbase (the backend for AI agents) with the user, step by step — on Forkbase Cloud (https://app.forkbase.tech) or self-hosted on this machine or a server, or connect to an existing project URL, then build a new app on it or wire it into the app in this folder. Use when the user asks to set up, install, connect or integrate Forkbase, or pastes a prompt pointing at this file.
 ---
 
 # Set up Forkbase
 
-You are helping a developer set up **Forkbase**: a self-hosted backend for apps where AI agents write data. Postgres
-tables over REST, auth, storage, realtime and jobs (like Supabase), plus a fork per agent run: an agent's changes
-reach the data only when its merge policy allows them or a person approves them, and any merge can be undone.
+You are helping a developer set up **Forkbase**: the backend for apps where AI agents write data. Postgres tables over
+REST, auth, storage, realtime and jobs (like Supabase), plus a fork per agent run: an agent's changes reach the data
+only when its merge policy allows them or a person approves them, and any merge can be undone.
 
-Docs: every Forkbase server serves them, all in one file at `<FORKBASE_URL>/llms-full.txt`, and as skills at
-`<FORKBASE_URL>/skills/` (Step 2.5 installs those).
+Forkbase runs either on **Forkbase Cloud** (`https://app.forkbase.tech`, free to start with two hosted Chronos projects
+and built-in OAuth 2.1 MCP) or **self-hosted** (one binary on your machine or server, over Chronos or Postgres 16+).
+
+Docs: every Forkbase server (Cloud or self-hosted) serves them in one file at `<FORKBASE_URL>/llms-full.txt`, and as
+skills at `<FORKBASE_URL>/skills/` (Step 2.5 installs those).
 
 ## How to run this conversation
 
@@ -8445,35 +8552,58 @@ Docs: every Forkbase server serves them, all in one file at `<FORKBASE_URL>/llms
   (Claude Code: AskUserQuestion), with 2 to 4 options and your recommendation first. Otherwise ask in one short line
   with numbered options.
 - **Look before you ask.** If the folder, the shell or the prompt already answers a question (a `package.json`, a
-  running server, a URL in the prompt), say what you found and skip it.
+  running server, a Cloud or self-hosted URL in the prompt), say what you found and skip it.
 - **Say what you're about to do before anything that installs software, uses `sudo`, touches a server over SSH, or
   writes outside this folder.** Wait for a yes.
 - **Never show a key or a password in the chat**, and never put the service_role key in code a browser gets. Write
   keys to `.env` (or `.env.local`), and make sure that file is git-ignored.
 - After each step, say in one line what now works.
 
-## Step 1. Where is Forkbase?
+## Step 1. Cloud or self-hosted?
 
-If the prompt names a Forkbase URL (for example "connect this project to my Forkbase at https://..."), check it:
-`curl -s <url>/health` should answer `{"status": "ok", ...}`. If it does, go to Step 2c (keys into the env file), then Step 2.5 (skills), then Step 3.
+If the prompt names a Forkbase URL (for example `https://<ref>.forkbase.tech` or `http://127.0.0.1:8000`), check it:
+`curl -s <url>/health` should answer `{"status": "ok", ...}`. If it does, go to Step 2d (keys into the env file), then
+Step 2.5 (skills), then Step 3.
 
 Otherwise ask:
 
 > Where should Forkbase run?
-> 1. On this machine (recommended to start)
-> 2. On a server I have (SSH)
-> 3. It's already running: I have its URL
+> 1. Forkbase Cloud (recommended — instant hosted Chronos DB, two free projects, zero install)
+> 2. Self-host on this machine (local binary, Chronos or Postgres 16+)
+> 3. Self-host on a server I have (SSH)
+> 4. Already running — I have its URL
 
-## Step 2. Install it
+## Step 2. Connect or install
 
-### 2a. On this machine
+### 2a. Forkbase Cloud
+
+1. Tell the user to sign in or create a free account at **https://app.forkbase.tech/signup** and create a project in
+   **Projects** (or pick an existing one).
+   - Free projects run on the Chronos engine, sleep after 6 hours of inactivity, and wake automatically on the next
+     HTTP, REST, MCP, or Dashboard request.
+2. Ask the user for their **Project URL** (`https://<project-ref>.forkbase.tech`) from **Project settings**
+   (`https://app.forkbase.tech/settings`).
+   - Verify it is reachable: `curl -s https://<project-ref>.forkbase.tech/health`.
+3. Ask the user to copy the **Anon key** and **Service key** from **Project settings → API credentials** into the app's
+   env file (`.env` or `.env.local`, git-ignored) without pasting secrets into chat:
+   - `FORKBASE_URL=https://<project-ref>.forkbase.tech`
+   - `FORKBASE_ANON_KEY=...`
+   - `FORKBASE_SERVICE_KEY=...`
+4. Tell the user:
+   - The project dashboard is at **https://app.forkbase.tech** (click **Open dashboard** on the project; shares one
+     rolling 30-day session with the console).
+   - Project MCP (for agent runs on this database): `https://<project-ref>.forkbase.tech/mcp` (OAuth 2.1).
+   - Control-plane MCP (for managing orgs and projects): `https://app.forkbase.tech/mcp` (OAuth 2.1, or bearer token in
+     `https://app.forkbase.tech/account#mcp`).
+
+### 2b. Self-host on this machine
 
 1. Check for it: `forkbase --version`. If it's missing, install (tell the user first):
    ```bash
    curl -fsSL https://forkbase.tech/install.sh | FORKBASE_ENGINE=1 sh
    ```
    If that fails (no release for this platform yet), offer Docker (`deploy/` in the repository) or building from
-   source (docs/getting-started.md).
+   source (`docs/getting-started.md`).
 2. Ask:
    > Which database should hold the data?
    > 1. The bundled Chronos engine (recommended: nothing else to run)
@@ -8490,15 +8620,15 @@ Otherwise ask:
    Wait for `curl -s http://127.0.0.1:8000/health` to say ok.
 6. `forkbase keys` prints the keys as JSON. Write them into the app's env file without echoing them:
    `FORKBASE_URL=http://127.0.0.1:8000`, `FORKBASE_ANON_KEY=...`, `FORKBASE_SERVICE_KEY=...`.
-7. Tell the user the dashboard is at http://127.0.0.1:8000/dashboard/ and they sign in with the service key from the
+7. Tell the user the dashboard is at `http://127.0.0.1:8000/dashboard/` and they sign in with the service key from the
    env file.
 
-### 2b. On a server
+### 2c. Self-host on a server (SSH)
 
 1. Ask for the SSH host (`user@host`) and the domain the API will be reached at (for example `api.myapp.com`).
 2. Show the plan and wait for a yes: install Forkbase with the engine, write `/etc/forkbase/forkbase.toml`, a
    systemd service running `forkbase start` as its own user, and Caddy for HTTPS on the domain.
-3. Ask which database (as in 2a). For Postgres, have the user write the URL to `/etc/forkbase/database-url` on the
+3. Ask which database (as in 2b). For Postgres, have the user write the URL to `/etc/forkbase/database-url` on the
    server themselves; point `FORKBASE_DATABASE_URL_FILE` at it.
 4. Set `auth.external_url = "https://<domain>"` and `auth.site_url` to the app's address. Ask how email should go out;
    until SMTP is set, sign-in emails go to the server log.
@@ -8506,24 +8636,27 @@ Otherwise ask:
 6. Keys: run `forkbase keys` on the server and copy them into the local env file over SSH without printing them. If
    you can't, ask the user to copy the anon and service keys from the dashboard's Settings page into the env file.
 
-### 2c. Already running
+### 2d. Already running (Cloud or self-hosted)
 
-Ask for the URL (skip this if the prompt gave it). Check `/health`. Ask the user to put the anon and service keys (dashboard, Settings) into the env
-file: `FORKBASE_URL`, `FORKBASE_ANON_KEY`, `FORKBASE_SERVICE_KEY`. Don't ask them to paste keys into the chat.
+Ask for the URL (skip this if the prompt gave it). Check `<FORKBASE_URL>/health`. Ask the user to put the anon and
+service keys (Cloud: `https://app.forkbase.tech/settings`, self-hosted: dashboard Settings) into the env file:
+`FORKBASE_URL`, `FORKBASE_ANON_KEY`, `FORKBASE_SERVICE_KEY`. Don't ask them to paste keys into the chat.
 
 ## Step 2.5. Install the Forkbase skills (always, no question)
 
-Forkbase is reachable now. Before writing any code, give this project the whole Forkbase manual, so you (and every
-agent that opens this folder later) know every API, rule and recipe:
+Forkbase is reachable now (whether on Forkbase Cloud or self-hosted). Before writing any code, install the matching
+Forkbase skill pack into this project so you and every agent that opens this folder later know every API, rule and
+recipe:
 
 ```bash
 curl -fsSL "$FORKBASE_URL/skills/install.sh" | sh
 ```
 
-It downloads three skills into `.claude/skills/`, served by the user's own server, so they match its version:
+It downloads three skills into `.claude/skills/`, served by your Forkbase server so they match its exact version:
 
-- `forkbase`: building apps on Forkbase. Its `SKILL.md` routes each task to a reference: every docs page plus
-  `references/recipes.md` (sign-in, RLS, uploads, realtime, agents, jobs, webhooks, MCP, moving from Supabase).
+- `forkbase`: building apps on Forkbase (Cloud or self-hosted). Its `SKILL.md` routes each task to a reference: every
+  docs page plus `references/recipes.md` (sign-in, RLS, uploads, realtime, agents, jobs, webhooks, MCP, moving from
+  Supabase).
 - `forkbase-agent`: how an agent works in the data (run, check, propose, stop when held).
 - `forkbase-setup`: this file.
 
@@ -8574,37 +8707,45 @@ Do only the parts the user picked.
 
 - **Clients.** Tables, auth, storage and realtime use supabase-js / supabase-py:
   `createClient(process.env.FORKBASE_URL, process.env.FORKBASE_ANON_KEY, { auth: { flowType: "pkce" } })`.
-  Agents and jobs use the `forkbase` SDK (`npm i @chronosdb/forkbase` / `pip install forkbase`). Server code only gets the service key.
+  Agents and jobs use the `forkbase` SDK (`npm i @chronosdb/forkbase` / `pip install forkbase`). Server code only gets
+  the service key.
 - **Tables.** Write the schema as a SQL migration file in the app (`db/001_init.sql` or the framework's place) and run
-  it with the dashboard's SQL editor, `psql`, or `POST /platform/v1/sql` with the service key. For every table people
-  reach: `grant` it to `authenticated` (and `anon` if public), `enable row level security`, and a policy using
-  `auth.uid()` (it returns text).
-- **Sign-in.** supabase-js auth with PKCE. Set `auth.site_url` (and `redirect_urls`) in `forkbase.toml` to the app's
-  address; restart Forkbase.
+  it with the dashboard's SQL editor, `psql` (self-hosted), or `POST /platform/v1/sql` with the service key. For every
+  table people reach: `grant` it to `authenticated` (and `anon` if public), `enable row level security`, and a policy
+  using `auth.uid()` (it returns text).
+- **Sign-in.** supabase-js auth with PKCE.
+  - Cloud: configure `site_url` and redirect URLs in the project dashboard under **Auth → Settings**.
+  - Self-hosted: set `auth.site_url` (and `redirect_urls`) in `forkbase.toml` and restart Forkbase.
 - **Storage.** Make the bucket (`POST /storage/v1/bucket` with the service key) and a policy on `storage.objects`.
-- **Live updates.** Add the table to `[realtime] tables` (or `POST /realtime/v1/tables`) and subscribe with
-  `supabase.channel(...).on("postgres_changes", ...)`.
+- **Live updates.** Add the table to `[realtime] tables` (self-hosted) or `POST /realtime/v1/tables` (Cloud and
+  self-hosted) and subscribe with `supabase.channel(...).on("postgres_changes", ...)`.
 - **AI agents.** Ask: "What will the agent change, and what should always need a person?" Then:
-  1. write `forkbase/policies/<name>.toml` from the answer (for example `tables = [...]`, `max_rows = 50`,
-     `max_deletes = 0`, `review_tables = [...]`) and restart Forkbase;
-  2. make the agent: `POST /agents/v1/agents {"name": "<name>", "policy": "<name>"}` with the service key; write its
-     `fba_` token to the env file as `FORKBASE_AGENT_TOKEN`;
-  3. write the agent's code with `fb.agents.withRun(intent, async (run) => { ... })`, and handle all three outcomes:
+  1. Create the merge policy:
+     - Cloud: create or edit the policy in the project dashboard (**Agents → Policies**) or via `/platform/v1`.
+     - Self-hosted: write `forkbase/policies/<name>.toml` (for example `tables = [...]`, `max_rows = 50`,
+       `max_deletes = 0`, `review_tables = [...]`) and restart Forkbase.
+  2. Create the agent: `POST /agents/v1/agents {"name": "<name>", "policy": "<name>"}` with the service key; write its
+     `fba_` token to the env file as `FORKBASE_AGENT_TOKEN`.
+  3. Write the agent's code with `fb.agents.withRun(intent, async (run) => { ... })`, and handle all three outcomes:
      `merged`, `held` (tell a person; don't retry), `conflict` (start again on fresh data).
 - **Background jobs.** Put functions in `functions/<name>/index.ts` (or `main.py`); `import { step, sleep } from
-  "@chronosdb/forkbase"`; deploy with `forkbase deploy functions/<name>`, add `--cron` or `--agent` as needed. No npm or pip
-  dependencies are installed on the server: bundle with esbuild or use the standard library.
+  "@chronosdb/forkbase"`; deploy with `forkbase deploy functions/<name>`, add `--cron` or `--agent` as needed. No npm
+  or pip dependencies are installed on the server: bundle with esbuild or use the standard library.
 
 ## Step 5. Connect your own tools (optional)
 
 Ask: "Should I connect this coding agent to Forkbase over MCP, so it can work in the data through runs?" If yes:
 
+- **Project MCP** (database runs, schema, SQL, jobs on this project): `<FORKBASE_URL>/mcp`
+- **Cloud Control Plane MCP** (optional, Forkbase Cloud only — manage orgs and projects): `https://app.forkbase.tech/mcp`
+
+Connect with:
 - Claude Code: `claude mcp add --transport http forkbase <FORKBASE_URL>/mcp`
 - Codex: add `[mcp_servers.forkbase]` with `url = "<FORKBASE_URL>/mcp"` to `~/.codex/config.toml`
 - Cursor: `.cursor/mcp.json` with `{"mcpServers": {"forkbase": {"url": "<FORKBASE_URL>/mcp"}}}`
 
-The browser opens Forkbase's consent page; the user picks which agent the client works as. The `forkbase-agent`
-skill installed in Step 2.5 teaches the run, propose, stop-when-held loop.
+The browser opens Forkbase's OAuth 2.1 consent page; the user signs in and picks which agent the client works as. The
+`forkbase-agent` skill installed in Step 2.5 teaches the run, propose, stop-when-held loop.
 
 ## Step 6. Prove it works
 
@@ -8613,11 +8754,12 @@ Run each and show the result (never the keys):
 1. `curl -s $FORKBASE_URL/health`
 2. a read through the app's client (or `GET /rest/v1/<table>` with the anon key)
 3. if agents were set up: one run that changes a row and proposes; show whether it `merged` or was `held`, and where
-   to approve it (dashboard, Agents, Approvals)
+   to approve it (Dashboard → Agents → Approvals)
 4. the app's own dev server, if there is one
 
-Then sum up in a few lines: where Forkbase runs, where its config and keys are, what was added to the app, that the
-skills are in `.claude/skills` (and `AGENTS.md` points at them), the dashboard URL, and the one thing to do next.
+Then sum up in a few lines: where Forkbase runs (Cloud or self-hosted), where its config and keys are, what was added
+to the app, that the skills are in `.claude/skills` (and `AGENTS.md` points at them), the dashboard URL, and the one
+thing to do next.
 
 ## Rules
 
@@ -8625,4 +8767,3 @@ skills are in `.claude/skills` (and `AGENTS.md` points at them), the dashboard U
 - Never print, log or commit keys, tokens or database passwords.
 - The service_role key never reaches a browser. Browsers get the anon key.
 - Don't approve held runs for the user, and don't loosen a policy to make a run merge. Those are a person's calls.
-- Forkbase is free to self-host under FSL-1.1-ALv2. Don't call it open source.

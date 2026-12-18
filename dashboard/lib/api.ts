@@ -16,6 +16,16 @@ export class ApiError extends Error {
   }
 }
 
+/** Whether this dashboard is a Forkbase Cloud project's: no server, file or CLI of the reader's own behind it. */
+export function onCloud(): boolean {
+  return typeof document !== "undefined" && Boolean(document.querySelector('script[src="/_cloud/switch.js"]'));
+}
+
+/** Who is signed in to Forkbase Cloud; null elsewhere. */
+export function cloudEmail(): string | null {
+  return document.querySelector<HTMLScriptElement>('script[src="/_cloud/switch.js"]')?.dataset.email ?? null;
+}
+
 const PROJECT = "fb.project";
 
 /** The server signed in to: the main project's address. */
@@ -111,7 +121,7 @@ export async function call(path: string, o: Opts = {}): Promise<Response> {
   try {
     res = await fetch(baseFor(path) + path, { method: o.method || "GET", headers, body });
   } catch (e) {
-    throw new ApiError(0, `Can't reach the server at ${serverBase()}. Is forkbase running?`, null);
+    throw new ApiError(0, onCloud() ? "Can't reach this project. Check your connection, then try again." : `Can't reach the server at ${serverBase()}. Is forkbase running?`, null);
   }
   if (!res.ok) {
     const text = await res.text();

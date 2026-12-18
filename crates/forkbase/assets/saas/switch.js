@@ -8,12 +8,61 @@
   const projects = ref ? `/projects?from=${encodeURIComponent(ref)}` : "/projects";
 
   if (ref) {
+    // Every project's dashboard shares this origin, so it shares localStorage too. What belongs to one project
+    // (its address, branch, SQL drafts, diagram layout) is kept under that project's own name. Two tabs on two
+    // projects never read each other's. Preferences such as the theme stay shared.
+    const perProject = /^fb\.(branch$|key$|sql\.(tabs|active|draft|history)$|snippets$|start\.|vz\.|gql\.(query|variables)$)/;
+    const scoped = key => `fb.cloud.${ref}.${key}`;
     try {
-      localStorage.removeItem("fb.project");
-      localStorage.setItem("fb.api", pub);
+      const proto = Storage.prototype;
+      const { getItem, setItem, removeItem } = proto;
+      const local = window.localStorage;
+      const rename = (store, key) => (store === local && perProject.test(key) ? scoped(key) : key);
+      // Drafts saved before projects were kept apart go to the first project opened.
+      for (const key of Object.keys(local).filter(k => perProject.test(k))) {
+        const value = getItem.call(local, key);
+        removeItem.call(local, key);
+        if (key !== "fb.branch" && key !== "fb.key" && getItem.call(local, scoped(key)) === null) {
+          setItem.call(local, scoped(key), value);
+        }
+      }
+      removeItem.call(local, "fb.project");
+      removeItem.call(local, "fb.api");
+      proto.getItem = function (key) {
+        if (this === local && String(key) === "fb.api") return pub;
+        if (this === local && String(key) === "fb.project") return null;
+        return getItem.call(this, rename(this, String(key)));
+      };
+      proto.setItem = function (key, value) {
+        if (this === local && (String(key) === "fb.api" || String(key) === "fb.project")) return;
+        setItem.call(this, rename(this, String(key)), value);
+      };
+      proto.removeItem = function (key) {
+        removeItem.call(this, rename(this, String(key)));
+      };
       if (cloudName) sessionStorage.setItem("fb.cloudName", cloudName);
       sessionStorage.setItem("fb.key", "fbts_cloud_unified");
     } catch {}
+
+    // The address names the project, so a refresh, a bookmark or a shared link opens the same one.
+    const named = url => {
+      try {
+        const u = new URL(url ?? location.href, location.href);
+        if (u.origin !== location.origin || !u.pathname.startsWith("/dashboard")) return url;
+        u.searchParams.set("project", ref);
+        return u.href;
+      } catch {
+        return url;
+      }
+    };
+    const push = history.pushState.bind(history);
+    const replace = history.replaceState.bind(history);
+    history.pushState = (state, title, url) => {
+      const to = named(url);
+      return to === location.href ? replace(state, title, to) : push(state, title, to);
+    };
+    history.replaceState = (state, title, url) => replace(state, title, named(url));
+    replace(history.state, "", named(location.href));
 
     const proxyBase = `${location.origin}/_p/${encodeURIComponent(ref)}`;
     const apiPrefixes = [
@@ -113,22 +162,22 @@
       title: "Tables, SQL & live API",
       copy: "Inspect Postgres tables, run queries, and view instant REST endpoints for this project from the navigation rail.",
       target: "aside nav a[href*='table'], aside nav a[href*='sql'], aside nav a, nav a",
-      actionLabel: "Open SQL / Tables",
-      actionHref: "/dashboard/"
+      actionLabel: "Open SQL editor",
+      actionHref: "/dashboard/sql/"
     },
     {
-      title: "Isolated agent branches",
-      copy: "Every agent change runs on an isolated branch. Switch branches in the top bar or review pending writes in Approvals.",
-      target: ".ctx-br, a[href*='branch'], a[href*='approval'], header.top",
-      actionLabel: "View branches",
-      actionHref: "/dashboard/branches"
+      title: "Agents work on a copy",
+      copy: "Each agent run changes its own copy of your data. Changes your policy won't merge alone wait for you in Approvals.",
+      target: "a[href*='approvals'], a[href*='/agents'], header.top",
+      actionLabel: "Open Approvals",
+      actionHref: "/dashboard/agents/approvals/"
     },
     {
       title: "Auth, Storage & Settings",
       copy: "Configure project auth providers, S3-compatible buckets, webhooks, and client API keys in one dashboard.",
       target: "a[href*='auth'], a[href*='storage'], a[href*='setting']",
       actionLabel: "Project settings",
-      actionHref: "/dashboard/settings"
+      actionHref: "/dashboard/settings/"
     },
     {
       title: "Back to Forkbase Cloud fleet",
@@ -139,6 +188,7 @@
     }
   ];
   let tourDismissed = false;
+  let tourWaiting = false;
   let tourFocused = null;
   const clearTourFocus = () => {
     if (tourFocused) {
@@ -161,15 +211,21 @@
     if (copyEl) copyEl.textContent = step.copy;
     if (actionEl) {
       actionEl.textContent = step.actionLabel;
-      actionEl.setAttribute("href", step.actionHref);
+      actionEl.setAttribute("href", ref && step.actionHref.startsWith("/dashboard/")
+        ? `${step.actionHref}?project=${encodeURIComponent(ref)}`
+        : step.actionHref);
     }
     if (prevEl) prevEl.hidden = i === 0;
     if (nextEl) nextEl.textContent = i + 1 < dashSteps.length ? "Next →" : "Done ✓";
     dock.querySelectorAll("[data-fb-tour-jump]").forEach((b, k) => {
       b.setAttribute("aria-current", String(k === i));
     });
+    focusTour(i);
+  };
+  // Outlines the part of the page a step is about.
+  const focusTour = i => {
     let hit = null;
-    for (const s of step.target.split(",")) {
+    for (const s of dashSteps[i].target.split(",")) {
       const cand = document.querySelector(s.trim());
       if (cand && cand.offsetParent !== null) {
         hit = cand;
@@ -200,6 +256,24 @@
   const attachTour = () => {
     if (!tourEnabled || tourDismissed || !document.body) return;
     let dock = document.getElementById("fb-dash-tour");
+    // The dashboard's own "Get started" card already guides: two guides at once compete. It can take a moment to
+    // come up on the Overview page, so the walkthrough waits for it there.
+    try {
+      if (document.getElementById("start-h")) sessionStorage.setItem("fb.dash.guide", "1");
+      if (sessionStorage.getItem("fb.dash.guide")) {
+        clearTourFocus();
+        dock?.remove();
+        return;
+      }
+    } catch {}
+    const wait = 2500 - performance.now();
+    if (!dock && wait > 0 && location.pathname === "/dashboard/") {
+      if (!tourWaiting) {
+        tourWaiting = true;
+        setTimeout(attach, wait + 10);
+      }
+      return;
+    }
     let stepIdx = 0;
     try {
       const saved = sessionStorage.getItem("fb.dash.tour.step");
@@ -208,7 +282,11 @@
         if (!Number.isNaN(n) && n >= 0 && n < dashSteps.length) stepIdx = n;
       }
     } catch {}
-    if (!dock) {
+    if (dock) {
+      // The page re-rendered under the walkthrough: only the outline may need a new element. Rewriting the dock
+      // here would count as another page change and never stop.
+      if (!tourFocused?.isConnected || tourFocused.offsetParent === null) focusTour(stepIdx);
+    } else {
       dock = document.createElement("aside");
       dock.id = "fb-dash-tour";
       dock.className = "fb-tour-dock";
@@ -245,9 +323,9 @@
         if (cur + 1 >= dashSteps.length) dismissTour(dock);
         else applyTourStep(dock, cur + 1);
       });
+      applyTourStep(dock, stepIdx);
       document.body.append(dock);
     }
-    applyTourStep(dock, stepIdx);
   };
 
   function attach() {
@@ -272,7 +350,16 @@
 
   const startObserver = () => {
     if (!document.body) return;
-    new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
+    let queued = false;
+    const soon = () => {
+      if (queued) return;
+      queued = true;
+      setTimeout(() => {
+        queued = false;
+        attach();
+      }, 50);
+    };
+    new MutationObserver(soon).observe(document.body, { childList: true, subtree: true });
     attach();
   };
   if (document.body) startObserver();

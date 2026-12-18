@@ -4,6 +4,7 @@ import { Logo } from "./logos";
 import { Branded } from "./logos";
 import { MenuLink, MenuSec, useProject } from "./shell";
 import { usePathname } from "next/navigation";
+import { onCloud } from "@/lib/api";
 import { useQuery } from "@/lib/hooks";
 
 export function AuthMenu() {
@@ -83,6 +84,7 @@ export function LogsMenu() {
 export function SettingsMenu() {
   const [q] = useQuery();
   const path = usePathname();
+  const cloud = onCloud();
   const tab = path === "/settings/" || path === "/settings" ? q.get("tab") || "general" : null;
   return (
     <>
@@ -90,19 +92,27 @@ export function SettingsMenu() {
         <MenuLink href="/settings/" on={tab === "general"}>General</MenuLink>
         <MenuLink href="/settings/?tab=keys" on={tab === "keys"}>API keys</MenuLink>
         <MenuLink href="/settings/?tab=signing" on={tab === "signing"}>Signing keys</MenuLink>
-        <MenuLink href="/settings/server/">Server</MenuLink>
+        {!cloud && <MenuLink href="/settings/server/">Server</MenuLink>}
         <MenuLink href="/settings/branches/">Branches</MenuLink>
         <MenuLink href="/settings/log-drains/">Log drains</MenuLink>
         <MenuLink href="/database/connection/">Connection</MenuLink>
         <MenuLink href="/settings/connections/">Connections</MenuLink>
         <MenuLink href="/settings/slack/"><Branded name="Slack" brand="slack" size={14} /></MenuLink>
       </MenuSec>
-      <MenuSec label="Install">
-        <MenuLink href="/settings/projects/">Projects</MenuLink>
-        <MenuLink href="/settings/team/">Team</MenuLink>
-        <MenuLink href="/settings/audit/">Audit log</MenuLink>
-        <MenuLink href="/settings/upgrades/">Upgrades</MenuLink>
-      </MenuSec>
+      {cloud ? (
+        <MenuSec label="Forkbase Cloud">
+          <a href="/_cloud/projects"><span className="tx">Projects</span></a>
+          <a href="/_cloud/team"><span className="tx">Team</span></a>
+          <MenuLink href="/settings/audit/">Audit log</MenuLink>
+        </MenuSec>
+      ) : (
+        <MenuSec label="Install">
+          <MenuLink href="/settings/projects/">Projects</MenuLink>
+          <MenuLink href="/settings/team/">Team</MenuLink>
+          <MenuLink href="/settings/audit/">Audit log</MenuLink>
+          <MenuLink href="/settings/upgrades/">Upgrades</MenuLink>
+        </MenuSec>
+      )}
     </>
   );
 }

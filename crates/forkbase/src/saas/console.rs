@@ -9,7 +9,8 @@ use crate::saas::accounts;
 use crate::saas::config::MailConfig;
 use crate::saas::router::{Out, full};
 use crate::saas::service::{Cloud, Invalid, span};
-use crate::saas::store::{Account, Org, Project, State};
+use crate::saas::store::{Account, Added, Org, Project, State};
+use crate::saas::templates;
 mod admin;
 mod workspace;
 use crate::saas::util::{self, html};
@@ -107,7 +108,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
     if let Some(w) = &mut who {
         let reference = match parts.as_slice() {
             ["projects", r, ..] => Some(*r),
-            ["projects"] if method == Method::GET => query.get("from").map(String::as_str),
+            ["projects"] | ["organizations"] if method == Method::GET => query.get("from").map(String::as_str),
             _ => None,
         };
         let selected = if method == Method::POST {
@@ -215,6 +216,7 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             }
         }
         (_, ["admin", ..], Some(w)) => admin::route(cloud, &w, &method, &parts, &form, &query).await,
+        (&Method::POST, ["organizations", "members"], Some(w)) => workspace::invite(cloud, &w, &form).await,
         (_, ["organizations" | "usage" | "billing" | "account" | "help" | "settings", ..], Some(w)) => {
             workspace::route(cloud, &w, &method, &parts, &form, &query).unwrap_or_else(|e| failed(cloud, e))
         }
@@ -229,9 +231,9 @@ pub async fn handle(cloud: &Cloud, req: Request<Incoming>) -> Response<Out> {
             query.get("m").map(String::as_str),
             "",
             query.get("from").map(String::as_str),
-            "",
+            &Draft::default(),
         ),
-        (&Method::POST, ["projects"], Some(w)) => create(cloud, &w, f("name")).await,
+        (&Method::POST, ["projects"], Some(w)) => create(cloud, w, f("name"), f("template")).await,
         (&Method::POST, ["tour", "complete"], Some(w)) => {
             let _ = cloud.store().set_tour_done(w.account.id, Some(cloud.now()));
             if f("async") == "1" {
@@ -751,8 +753,19 @@ fn launch_to(cloud: &Cloud, _w: &Who, p: &Project, next: &str) -> Response<Out> 
     if !matches!(p.state, State::Awake | State::Asleep) {
         return redirect(&format!("/projects/{}", p.reference), None);
     }
-    let dest = destination(next);
+    let dest = with_project(&destination(next), &p.reference);
     redirect(&dest, Some(set_project_cookie(cloud, &p.reference)))
+}
+
+/// A dashboard address that names its project, so tabs on different projects stay apart and a refresh stays put.
+fn with_project(path: &str, reference: &str) -> String {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut to = format!("{path}?project={reference}");
+    for pair in query.split('&').filter(|q| !q.is_empty() && *q != "project" && !q.starts_with("project=")) {
+        to.push('&');
+        to.push_str(pair);
+    }
+    to
 }
 
 fn bridge(cloud: &Cloud, target: &str, body: &str, script: &str) -> Response<Out> {
@@ -839,15 +852,44 @@ pub fn dashboard_key(cloud: &Cloud, r: &str, digest: &str) -> Option<String> {
     keys(cloud, &p).map(|(_, key)| key)
 }
 
-async fn create(cloud: &Cloud, w: &Who, name: &str) -> Response<Out> {
+/// What was typed into the new project form, shown again when it can't be made.
+#[derive(Default)]
+struct Draft<'a> {
+    name: &'a str,
+    template: &'a str,
+}
+
+async fn create(cloud: &Cloud, mut w: Who, name: &str, template: &str) -> Response<Out> {
+    let draft = Draft { name, template };
     if w.account.verified_at.is_none() {
-        return projects_page(cloud, w, name, "Confirm your email first: we sent you a link.");
+        return projects_page(cloud, &w, &draft, "Confirm your email first: we sent you a link.");
     }
     if !cloud
         .limits
         .allow(&format!("create:{}", w.account.id), 10, 86400, cloud.now())
     {
-        return projects_page(cloud, w, name, "You've made many projects today. Try again tomorrow.");
+        return projects_page(cloud, &w, &draft, "You've made many projects today. Try again tomorrow.");
+    }
+    let template = match template {
+        "" | "blank" => None,
+        key => match templates::find(key) {
+            Some(t) => Some(t),
+            None => return projects_page(cloud, &w, &draft, "Pick one of the starting points."),
+        },
+    };
+    // A first project needs no set-up of its own: the organization it goes in is made with it.
+    if w.orgs.is_empty() && workspace::valid(name.trim()) {
+        let made = cloud.store().first_org(w.account.id, &workspace::first_org_name(&w));
+        match made {
+            Ok(org) => {
+                w.orgs = vec![org.clone()];
+                w.active = Some(org);
+            }
+            Err(e) => return failed(cloud, e),
+        }
+    }
+    if w.orgs.is_empty() {
+        return projects_page(cloud, &w, &draft, "Enter a project name between 1 and 64 characters.");
     }
     let Some(org) = w.active.as_ref().filter(|org| org.owner == w.account.id) else {
         return not_found(cloud);
@@ -856,15 +898,24 @@ async fn create(cloud: &Cloud, w: &Who, name: &str) -> Response<Out> {
         .create(name, &w.account.email, &util::token(), Some((w.account.id, org.id)))
         .await
     {
-        Ok(c) => launch(cloud, w, &c.project),
+        Ok(c) => {
+            if let Some(t) = template
+                && let Err(e) = templates::apply(c.project.port, c.keys["service_role"].as_str().unwrap_or(""), t).await
+            {
+                // The project works without its template. Say so instead of opening an empty database in silence.
+                tracing::warn!(reference = %c.project.reference, template = t.key, error = %format!("{e:#}"), "template not applied");
+                return redirect(&format!("/projects/{}?m=no-template", c.project.reference), None);
+            }
+            launch(cloud, &w, &c.project)
+        }
         Err(e) => match e.downcast_ref::<Invalid>() {
-            Some(Invalid(m)) => projects_page(cloud, w, name, m),
+            Some(Invalid(m)) => projects_page(cloud, &w, &draft, m),
             None => {
                 tracing::warn!(account = w.account.id, error = %format!("{e:#}"), "console create");
                 projects_page(
                     cloud,
-                    w,
-                    name,
+                    &w,
+                    &draft,
                     "The project couldn't be made just now. Try again in a minute.",
                 )
             }
@@ -1327,8 +1378,8 @@ fn pill(state: &str) -> String {
     format!("<span class=\"pill {s}\">{s}</span>", s = html(state))
 }
 
-fn projects_page(cloud: &Cloud, w: &Who, name: &str, error: &str) -> Response<Out> {
-    projects_view(cloud, w, None, error, None, name)
+fn projects_page(cloud: &Cloud, w: &Who, draft: &Draft, error: &str) -> Response<Out> {
+    projects_view(cloud, w, None, error, None, draft)
 }
 
 fn age(now: u64, timestamp: u64) -> String {
@@ -1426,14 +1477,12 @@ fn project_card(cloud: &Cloud, w: &Who, p: &Project, current: bool, detail: bool
     )
 }
 
-fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Option<&str>, draft: &str) -> Response<Out> {
-    let draft = html(draft);
+fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Option<&str>, draft: &Draft) -> Response<Out> {
     let c = &cloud.config;
     let Some(org) = w.active.as_ref() else {
-        return workspace::onboarding(cloud, w, m, error);
+        return workspace::onboarding(cloud, w, m, error, draft);
     };
-    let org_id = org.id;
-    let projects = match cloud.store().org_projects(w.account.id, org_id) {
+    let projects = match cloud.store().org_projects(w.account.id, org.id) {
         Ok(rows) => rows,
         Err(e) => return failed(cloud, e),
     };
@@ -1514,9 +1563,6 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
     }
     if can_add {
         if projects.is_empty() {
-            let scheme = &c.url_scheme;
-            let domain = html(&c.base_domain);
-            let port_sfx = c.url_port.map(|p| format!(":{p}")).unwrap_or_default();
             body.push_str(&format!(
                 r##"<section id="new-project" class="card ov-card first visible">
                   <div class="ov-card-h">
@@ -1524,35 +1570,7 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
                     <span class="sp"></span>
                     <span class="pill brand">Chronos engine</span>
                   </div>
-                  <form method=post action=/projects class="prov-body">
-                    <input type=hidden name=org value="{org_id}"><input type=hidden name=csrf value="{}">
-                    <div class="fl">
-                      <label for=name>Project name</label>
-                      <div class="prov-form-row">
-                        <input class="in" id=name name=name required maxlength=64 value="{draft}" placeholder="My agent app" autocomplete=off data-slug-source="#prov-slug">
-                        <button class="btn btn-primary">Create project{ARROW}</button>
-                      </div>
-                    </div>
-                    <div class="prov-presets">
-                      <span>Templates:</span>
-                      <button type=button class="prov-chip" data-fill-target data-fill-value="Agent Backend">Agent Backend</button>
-                      <button type=button class="prov-chip" data-fill-target data-fill-value="SaaS App">SaaS App</button>
-                      <button type=button class="prov-chip" data-fill-target data-fill-value="RAG Knowledge Base">RAG Knowledge Base</button>
-                      <button type=button class="prov-chip" data-fill-target data-fill-value="Customer Support Bot">Customer Support Bot</button>
-                    </div>
-                    <div class="prov-url-bar">
-                      <div class="prov-url-host">
-                        <span class="muted">Endpoint:</span>
-                        <code>{scheme}://<strong id="prov-slug">my-agent-app</strong>.{domain}{port_sfx}</code>
-                      </div>
-                      <div class="prov-routes">
-                        <code>/rest/v1</code>
-                        <code>/auth/v1</code>
-                        <code>/agents/v1</code>
-                        <code>/mcp</code>
-                      </div>
-                    </div>
-                  </form>
+                  {}
                   <div class="prov-stack">
                     <div class="prov-cap">
                       <div class="prov-cap-h">{}<span>REST, Auth &amp; Storage</span></div>
@@ -1568,7 +1586,7 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
                     </div>
                   </div>
                 </section>"##,
-                html(&w.csrf),
+                workspace::project_form(cloud, w, draft),
                 workspace::glyph("db"),
                 workspace::glyph("branches"),
                 workspace::glyph("plug"),
@@ -1576,12 +1594,10 @@ fn projects_view(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, from: Opt
         } else {
             let blocked = if error.is_empty() { "" } else { " visible" };
             body.push_str(&format!(
-                r#"<section id="new-project" class="card first{blocked}" style="padding:28px">
-                <h2 id="create-title">New project</h2><p class=muted>Choose a name. Your dashboard opens automatically.</p>
-                <form method=post action=/projects><input type=hidden name=org value="{org_id}"><input type=hidden name=csrf value="{}">
-                <div class=row><div><label for=name>Project name</label><input id=name name=name required maxlength=64 value="{draft}" placeholder="My app" autocomplete=off></div>
-                <div class=go><button class=pri>Create project{ARROW}</button></div></div></form></section>"#,
-                html(&w.csrf)
+                r#"<section id="new-project" class="card ov-card first{blocked}">
+                  <div class="ov-card-h"><h2 id="create-title">New project</h2></div>
+                  {}</section>"#,
+                workspace::project_form(cloud, w, draft)
             ));
         }
     }

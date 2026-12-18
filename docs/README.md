@@ -12,6 +12,7 @@ One binary. It runs over a Postgres you already have, or on the bundled Chronos 
 
 | Page | What it covers |
 |---|---|
+| [Forkbase Cloud](cloud.md) | Nothing to install: sign up, make a project, review your first agent change |
 | [Getting started](getting-started.md) | Install, start a server, make a table, run your first agent |
 | [Concepts](concepts.md) | Runs, worlds, merge policies, held runs, undo, keys and tokens, the two database modes |
 | [Set up with an AI agent](agent-setup.md) | One prompt for Claude Code, Codex or Cursor that installs Forkbase or connects your app |

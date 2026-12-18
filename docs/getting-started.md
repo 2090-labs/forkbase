@@ -3,6 +3,8 @@
 Ten minutes from nothing to your agent's change waiting for your review. Have an agent already (LangGraph, the
 Vercel AI SDK, the OpenAI Agents SDK, the Claude Agent SDK, Mastra)? Step 5 wraps it; nothing else in it changes.
 
+Don't want to run a server? [Forkbase Cloud](cloud.md) gets you there in the browser, with nothing to install.
+
 Prefer to let a coding agent do this? Paste the prompt from [Set up with an AI agent](agent-setup.md) into Claude
 Code or Codex and answer its questions.
 

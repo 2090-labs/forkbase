@@ -10,7 +10,7 @@ import Link from "next/link";
 import { ReactNode, useEffect, useState } from "react";
 import { Card, Fact } from "@/components/console";
 import { Btn, Callout, Icon, Pill, useToast } from "@/components/ui";
-import { apiBase, Project } from "@/lib/api";
+import { apiBase, onCloud, Project } from "@/lib/api";
 import { num } from "@/lib/format";
 import { Brand, Branded, Logo } from "@/components/logos";
 
@@ -276,8 +276,14 @@ print(scope.outcome)  # merged, held or conflict`,
       </div>
       {!project.agents && (
         <Callout tone="info" title="Agents are off">
-          Postgres mode needs the chronos engine installed to give agents worlds of their own. Install it and restart:{" "}
-          <code>forkbase start</code>.
+          {onCloud() ? (
+            "This project can't run agents yet. Contact support from the console's Help page."
+          ) : (
+            <>
+              Postgres mode needs the chronos engine installed to give agents worlds of their own. Install it and restart:{" "}
+              <code>forkbase start</code>.
+            </>
+          )}
         </Callout>
       )}
       <PromptCard

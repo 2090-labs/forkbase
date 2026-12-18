@@ -76,7 +76,7 @@ pub struct Project {
 mod mcp;
 mod organizations;
 pub use mcp::{OAuthClient, OAuthCode, OAuthGrantRow};
-pub use organizations::Org;
+pub use organizations::{Added, Invite, Org};
 
 pub struct Store {
     db: Connection,
@@ -124,6 +124,13 @@ create table if not exists org_members (
     org integer not null, account integer not null, role text not null check(role in ('viewer','admin')), primary key(org,account)
 );
 create index if not exists memberships on org_members(account);
+-- people asked to join by email. They join when an account with that address, confirmed, next opens the console
+create table if not exists org_invites (
+    id integer primary key autoincrement, org integer not null, email text not null,
+    role text not null check(role in ('viewer','admin')), created_at integer not null, expires_at integer not null,
+    unique(org,email)
+);
+create index if not exists org_invites_email on org_invites(email);
 create table if not exists request_hours (
     project text not null, hour integer not null, requests integer not null, errors integer not null,
     primary key(project,hour)

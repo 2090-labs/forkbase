@@ -4,6 +4,9 @@ use anyhow::Result;
 pub(super) fn load(cloud: &Cloud, w: &mut Who, reference: Option<&str>, selected: Option<&String>) -> Result<()> {
     let s = cloud.store();
     let id = w.account.id;
+    if w.account.verified_at.is_some() {
+        s.accept_invites(id, cloud.now())?;
+    }
     w.profile = s.profile(id)?;
     w.orgs = s.organizations(id)?;
     let project_org = match reference {
@@ -263,10 +266,10 @@ fn field(w: &Who) -> String {
 }
 
 pub(super) fn walkthrough(cloud: &Cloud, w: &Who) -> String {
-    if cloud.store().is_tour_done(w.account.id) {
+    // (the first project's own page is guide enough)
+    if w.orgs.is_empty() || cloud.store().is_tour_done(w.account.id) {
         return String::new();
     }
-    let has_org = !w.orgs.is_empty();
     let has_project = w
         .active
         .as_ref()
@@ -277,11 +280,9 @@ pub(super) fn walkthrough(cloud: &Cloud, w: &Who) -> String {
             || cloud.store().mcp_tokens(w.account.id, o.id, now).is_ok_and(|t| !t.is_empty())
     });
     let q = suffix(w);
-    let org_href = if has_org { format!("/organizations{q}") } else { "/projects".into() };
-    let mcp_href = if has_org { format!("/account{q}#mcp") } else { "/account".into() };
-    let default_step = if !has_org {
-        0
-    } else if !has_project {
+    let org_href = format!("/organizations{q}");
+    let mcp_href = format!("/account{q}#mcp");
+    let default_step = if !has_project {
         1
     } else if !has_mcp {
         2
@@ -291,11 +292,11 @@ pub(super) fn walkthrough(cloud: &Cloud, w: &Who) -> String {
     let steps = [
         (
             "Workspace & team",
-            "Create your organization or switch workspaces here. Invite teammates as Viewers or Database Admins with instant revocation.",
-            "#orgname, .top-ctx .org",
+            "Rename your workspace or make another one here. Invite teammates by email as viewers or database admins.",
+            ".top-ctx .org",
             org_href,
-            if has_org { "Organizations" } else { "Name workspace" },
-            has_org,
+            "Organization settings",
+            true,
         ),
         (
             "Deploy an isolated database",
@@ -378,7 +379,7 @@ pub(super) fn walkthrough(cloud: &Cloud, w: &Who) -> String {
 
 fn stepper(current: usize) -> String {
     let mut steps = String::from(r#"<ol class="onb-steps" aria-label="Setup progress">"#);
-    for (i, label) in ["Account", "Email", "Organization"].iter().enumerate() {
+    for (i, label) in ["Account", "Email", "Project"].iter().enumerate() {
         let step = i + 1;
         let (state, marker) = if step < current {
             (
@@ -396,21 +397,15 @@ fn stepper(current: usize) -> String {
     steps
 }
 
-fn org_form(cloud: &Cloud, w: &Who, feedback: &str) -> String {
-    let (progress, secondary) = if w.orgs.is_empty() {
-        let limit = cloud.config.max_projects_per_account;
-        let unit = if limit == 1 { "project" } else { "projects" };
-        (stepper(3), format!("<span>Up to {limit} {unit} per account</span>"))
+fn org_form(w: &Who, feedback: &str) -> String {
+    let cancel = if w.orgs.is_empty() {
+        "/projects".to_owned()
     } else {
-        (
-            String::new(),
-            format!(r#"<a class="btn btn-ghost" href="/organizations{}">Cancel</a>"#, suffix(w)),
-        )
+        format!("/organizations{}", suffix(w))
     };
     let profile = if w.profile.is_empty() { &w.account.email } else { &w.profile };
     format!(
         r#"<div class="onb-wrap">
-          {progress}
           <div class="head"><div>
             <h1>Create an organization</h1>
             <p>Group your projects and manage who can access them.</p>
@@ -429,7 +424,7 @@ fn org_form(cloud: &Cloud, w: &Who, feedback: &str) -> String {
               </div>
             </div>
             <div class="onb-foot">
-              {secondary}
+              <a class="btn btn-ghost" href="{cancel}">Cancel</a>
               <button type=submit class="btn btn-primary">Create organization</button>
             </div>
           </form>
@@ -440,16 +435,70 @@ fn org_form(cloud: &Cloud, w: &Who, feedback: &str) -> String {
     )
 }
 
-pub(super) fn onboarding(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str) -> Response<Out> {
+/// The organization a first project is made in, named after the person. They can rename it.
+pub(super) fn first_org_name(w: &Who) -> String {
+    let who = if w.profile.trim().is_empty() {
+        w.account.email.split('@').next().unwrap_or("")
+    } else {
+        w.profile.trim()
+    };
+    let who: String = who.chars().filter(|c| !c.is_control()).take(40).collect();
+    format!("{who}'s workspace")
+}
+
+/// The one form that makes a project, wherever it is shown.
+pub(super) fn project_form(cloud: &Cloud, w: &Who, draft: &Draft) -> String {
+    let c = &cloud.config;
+    let port = c.url_port.map(|p| format!(":{p}")).unwrap_or_default();
+    let picked = if templates::find(draft.template).is_some() { draft.template } else { "blank" };
+    let choice = |key: &str, name: &str, summary: &str| {
+        format!(
+            r#"<label class="prov-pick"><input type=radio name=template value="{key}"{}><span><b>{}</b><small>{}</small></span></label>"#,
+            if key == picked { " checked" } else { "" },
+            html(name),
+            html(summary)
+        )
+    };
+    let mut choices = choice("blank", "Blank", "An empty database");
+    for t in &templates::TEMPLATES {
+        choices.push_str(&choice(t.key, t.name, t.summary));
+    }
+    format!(
+        r#"<form method=post action=/projects class="prov-body">{}
+          <div class="fl">
+            <label for=name>Project name</label>
+            <div class="prov-form-row">
+              <input class="in" id=name name=name required maxlength=64 value="{}" placeholder="My agent app" autocomplete=off>
+              <button class="btn btn-primary">Create project{ARROW}</button>
+            </div>
+          </div>
+          <fieldset class="prov-picks"><legend>Start from</legend>{choices}</fieldset>
+          <p class="prov-note">Your project gets its own address when it's made: <code>{}://&lt;project&nbsp;id&gt;.{}{port}</code>. Renaming the project later doesn't change it.</p>
+        </form>"#,
+        field(w),
+        html(draft.name),
+        html(&c.url_scheme),
+        html(&c.base_domain),
+    )
+}
+
+pub(super) fn onboarding(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str, draft: &Draft) -> Response<Out> {
     let feedback = notice(error, "err");
     if w.account.verified_at.is_some() {
-        return page(
-            cloud,
-            StatusCode::OK,
-            "Create an organization",
-            Some(w),
-            &org_form(cloud, w, &feedback),
+        let body = format!(
+            r#"<div class="onb-wrap">
+              {}
+              <div class="head"><div>
+                <h1>Create your first project</h1>
+                <p>Name it and you're in. You can invite teammates and rename your workspace any time.</p>
+              </div></div>
+              {feedback}
+              <section class="card ov-card">{}</section>
+            </div>"#,
+            stepper(3),
+            project_form(cloud, w, draft),
         );
+        return page(cloud, StatusCode::OK, "Create your first project", Some(w), &body);
     }
     let sent = if m == Some("sent") {
         notice("A new verification link was sent.", "ok")
@@ -483,8 +532,81 @@ pub(super) fn onboarding(cloud: &Cloud, w: &Who, m: Option<&str>, error: &str) -
     page(cloud, StatusCode::OK, "Confirm your email", Some(w), &body)
 }
 
-fn valid(name: &str) -> bool {
+pub(super) fn valid(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control)
+}
+
+/// How long an invite waits for its person.
+const INVITE_TTL: u64 = 14 * 86400;
+
+/// Adds a teammate by email. Someone with a confirmed account is in at once. Anyone else is emailed, and joins when
+/// they sign up with that address.
+pub(super) async fn invite(cloud: &Cloud, w: &Who, form: &HashMap<String, String>) -> Response<Out> {
+    let f = |k: &str| form.get(k).map(|s| s.trim()).unwrap_or("");
+    let id = w.account.id;
+    let Some(org) = w
+        .active
+        .as_ref()
+        .filter(|o| o.owner == id && f("org") == o.id.to_string() && w.account.verified_at.is_some())
+    else {
+        return not_found(cloud);
+    };
+    let back = |m: &str| redirect(&format!("/organizations?org={}&m={m}", org.id), None);
+    let role = f("role");
+    let Some(email) = accounts::email(f("email")).filter(|_| matches!(role, "admin" | "viewer")) else {
+        return back("missing");
+    };
+    let now = cloud.now();
+    if !cloud.limits.allow(&format!("members:{id}"), 40, 3600, now) {
+        return back("many");
+    }
+    let added = cloud.store().invite(id, org.id, &email, role, now, INVITE_TTL);
+    let added = match added {
+        Ok(a) => a,
+        Err(e) => return failed(cloud, e),
+    };
+    let joined = match added {
+        Added::Joined => true,
+        Added::Invited => false,
+        Added::Refused => return back("member"),
+        Added::Full => return back("many"),
+    };
+    // (one address gets a few of these a day, however many organizations ask it)
+    if !cloud.limits.allow(&format!("invite-to:{email}"), 5, 86400, now) {
+        return back(if joined { "added" } else { "unsent" });
+    }
+    let console = cloud.config.console_url.trim_end_matches('/');
+    let by = &w.account.email;
+    let what = if role == "admin" {
+        "a database admin: you can open its projects' dashboards and use their keys"
+    } else {
+        "a viewer: you can see its projects and their status"
+    };
+    let (subject, body) = if joined {
+        (
+            format!("{by} added you to their organization on Forkbase Cloud"),
+            format!("{by} added you to \"{}\" on Forkbase Cloud as {what}.\n\nOpen it here:\n\n{console}/projects", org.name),
+        )
+    } else {
+        (
+            format!("{by} invited you to Forkbase Cloud"),
+            format!(
+                "{by} invited you to \"{}\" on Forkbase Cloud as {what}.\n\nSign up with this email address ({email}) to join:\n\n\
+                 {console}/signup\n\nThe invite works for {}. If you don't know {by}, you can ignore this email.",
+                org.name,
+                span(INVITE_TTL)
+            ),
+        )
+    };
+    let sent = cloud.mailer().send(&email, &subject, &body).await;
+    if let Err(e) = &sent {
+        tracing::warn!(account = id, error = %format!("{e:#}"), "invite email not sent");
+    }
+    back(match (joined, sent.is_ok()) {
+        (true, _) => "added",
+        (false, true) => "invited",
+        (false, false) => "unsent",
+    })
 }
 
 pub(super) fn route(
@@ -504,10 +626,16 @@ pub(super) fn route(
         Some("saved") => notice("Changes saved.", "ok"),
         Some("duplicate") => notice("Choose a different organization name.", "err"),
         Some("invalid") => notice("Enter a name between 1 and 64 characters.", "err"),
-        Some("missing") => notice(
-            "Could not add member. Check the email, account verification and existing membership.",
+        Some("missing") => notice("Enter an email address such as you@example.com.", "err"),
+        Some("member") => notice("They're in this organization already. Change their role in the list.", "err"),
+        Some("added") => notice("They're in. They see this organization the next time they open the console.", "ok"),
+        Some("invited") => notice("Invite sent. They join when they sign up with that email.", "ok"),
+        Some("unsent") => notice(
+            "The invite is saved, but the email couldn't be sent. Send it again in a minute, or ask them to sign up here with that email.",
             "err",
         ),
+        Some("many") => notice("Too many invites for now. Try again later.", "err"),
+        Some("canceled") => notice("Invite canceled.", "ok"),
         Some("ended") => notice("Other sessions signed out.", "ok"),
         _ => String::new(),
     };
@@ -533,9 +661,29 @@ pub(super) fn route(
             let org_name = w.active.as_ref().map(|o| o.name.as_str()).unwrap_or("Personal");
             let org_role = w.active.as_ref().map(|o| o.role.as_str()).unwrap_or("owner");
             let awake_n = projects.iter().filter(|p| p.state == State::Awake).count();
-            let sleep_s = span(cloud.config.sleep_after_s);
-            let pause_s = span(cloud.config.pause_after_s);
-            let delete_s = span(cloud.config.delete_after_s);
+            let (sleep_s, pause_s, delete_s) = (
+                span(cloud.config.sleep_after_s),
+                span(cloud.config.pause_after_s),
+                span(cloud.config.delete_after_s),
+            );
+            // One rule everywhere: what the plan says, never a rule this server doesn't apply.
+            let (retention, idle_rule, keep_rule) = if cloud.config.resident("free") {
+                (
+                    format!(
+                        r#"No. Projects stay awake without traffic, so scheduled jobs keep running. Nothing is paused or deleted for being idle. A project goes away only when its owner deletes it on its <a href="/settings{q}">settings page</a>."#
+                    ),
+                    "Never, always awake".to_owned(),
+                    "Until you delete it".to_owned(),
+                )
+            } else {
+                (
+                    format!(
+                        r#"A project sleeps after <strong>{sleep_s}</strong> without requests and wakes on the next one. After <strong>{pause_s}</strong> it is paused and archived, and you can restore it from <a href="/projects{q}">Projects</a>. A paused project is deleted after <strong>{delete_s}</strong>. We email the owner before a pause and before a deletion."#
+                    ),
+                    format!("After {sleep_s}"),
+                    format!("{delete_s} after a pause"),
+                )
+            };
             let console_url = cloud.config.console_url.trim_end_matches('/');
             let diag = format!(
                 "Account: {} | Org: {} ({}) | Projects: {} ({} awake) | Console: {}",
@@ -566,10 +714,21 @@ pub(super) fn route(
                         <div class="ov-card-h">
                           <h2>Guides &amp; Troubleshooting</h2>
                           <span class="sp"></span>
-                          <span class="pill">6 topics</span>
+                          <span class="pill">7 topics</span>
                         </div>
                         <div class="help-faq" id="help-faq">
-                          <details open data-filter-item="connect app rest api url anon key service key curl sdk">
+                          <details open data-filter-item="start quickstart first agent run sample approve held review begin guide">
+                            <summary>How do I see my first agent change?</summary>
+                            <div class="faq-a">
+                              <ol>
+                                <li>Open a project from <a href="/projects{q}">Projects</a>, or make one.</li>
+                                <li>On its Overview page, choose <strong>Run the sample agent</strong>. It changes two rows in its own copy of your data.</li>
+                                <li>Check the rows in Approvals, then choose <strong>Approve and merge</strong>. Only then does the change reach your data.</li>
+                                <li>Choose <strong>Connect an agent</strong> and paste the prompt into Claude Code, Codex or Cursor.</li>
+                              </ol>
+                            </div>
+                          </details>
+                          <details data-filter-item="connect app rest api url anon key service key curl sdk">
                             <summary>How do I connect my app?</summary>
                             <div class="faq-a">
                               <p>Copy your project URL and keys from <a href="/settings{q}">Project settings</a>. Use the <strong>Anon key</strong> in client apps (enforces RLS) and keep the <strong>Service key</strong> on your server.</p>
@@ -584,10 +743,10 @@ pub(super) fn route(
                               <p>Point your client at <code>{sample_url}/mcp</code>. OAuth 2.1 opens a browser approval screen with no static keys needed. For headless scripts, create a bearer token under <a href="/account{q}#mcp">Account → MCP connections</a>.</p>
                             </div>
                           </details>
-                          <details data-filter-item="sleep offline paused wake archive s3 6 hours 14 days lifecycle retention">
-                            <summary>How do idle sleep and retention work?</summary>
+                          <details data-filter-item="sleep offline paused wake archive restore delete awake idle lifecycle retention">
+                            <summary>Do projects sleep or get deleted?</summary>
                             <div class="faq-a">
-                              <p>Free-tier databases sleep after <strong>{sleep_s}</strong> of inactivity and wake automatically on the next request. Projects idle for <strong>{pause_s}</strong> archive to S3 and can be restored from <a href="/projects{q}">Projects</a>; paused projects untouched for <strong>{delete_s}</strong> are deleted.</p>
+                              <p>{retention}</p>
                             </div>
                           </details>
                           <details data-filter-item="anon key service role key security rls row level security">
@@ -599,7 +758,7 @@ pub(super) fn route(
                           <details data-filter-item="share project team organization invite member viewer admin owner">
                             <summary>How do I share projects with teammates?</summary>
                             <div class="faq-a">
-                              <p>Add verified accounts under <a href="/organizations{q}">Organization settings</a> as <strong>Viewer</strong> or <strong>Database admin</strong>. Removing an admin revokes their sessions and MCP grants immediately.</p>
+                              <p>Invite them by email under <a href="/organizations{q}">Organization settings</a> as <strong>Viewer</strong> or <strong>Database admin</strong>. New people get a sign-up link and join when they confirm that email. Removing an admin revokes their sessions and MCP grants immediately.</p>
                             </div>
                           </details>
                           <details data-filter-item="session expired 401 403 sign in cookie dashboard">
@@ -629,8 +788,8 @@ pub(super) fn route(
                             <dl class="kv">
                               <dt>Organization</dt><dd>{org_name} <span class="muted">({org_role})</span></dd>
                               <dt>Projects</dt><dd class="mono">{proj_n} total · {awake_n} awake</dd>
-                              <dt>Idle sleep</dt><dd class="mono">{sleep_s}</dd>
-                              <dt>Retention</dt><dd class="mono">{delete_s} after pause</dd>
+                              <dt>Idle sleep</dt><dd>{idle_rule}</dd>
+                              <dt>Data kept</dt><dd>{keep_rule}</dd>
                             </dl>
                           </div>
                         </section>
@@ -938,7 +1097,7 @@ pub(super) fn route(
                 StatusCode::OK,
                 "New organization",
                 Some(w),
-                &org_form(cloud, w, &msg),
+                &org_form(w, &msg),
             ));
         }
         (&Method::POST, ["organizations", "new"]) if w.account.verified_at.is_some() => {
@@ -959,7 +1118,7 @@ pub(super) fn route(
         _ => {}
     }
     let Some(org) = &w.active else {
-        return Ok(onboarding(cloud, w, None, ""));
+        return Ok(redirect("/projects", None));
     };
     let owner = org.owner == id;
     if method == Method::POST {
@@ -976,19 +1135,11 @@ pub(super) fn route(
                     "duplicate"
                 }
             }
-            ["organizations", "members"] => {
-                if !cloud.limits.allow(&format!("members:{id}"), 40, 3600, cloud.now()) {
-                    return Ok(back("organizations", "missing"));
+            ["organizations", "uninvite"] => {
+                if !cloud.store().cancel_invite(id, org.id, f("invite").parse().unwrap_or(-1))? {
+                    return Ok(not_found(cloud));
                 }
-                let role = f("role");
-                if let Some(email) = accounts::email(f("email"))
-                    && matches!(role, "admin" | "viewer")
-                    && cloud.store().add_member(id, org.id, &email, role)?
-                {
-                    "saved"
-                } else {
-                    "missing"
-                }
+                "canceled"
             }
             ["organizations", "role"] => {
                 let role = f("role");
@@ -1392,18 +1543,54 @@ pub(super) fn route(
                         role_pill(role),
                     ));
                 }
+                let invites = cloud.store().invites(org.id)?;
+                let mut i_rows = String::new();
+                for i in &invites {
+                    let expired = i.expires_at <= now;
+                    i_rows.push_str(&format!(
+                        r#"<tr>
+                          <td><div class="av-cell"><span class="av-sm">{}</span><div><div class="t">{}</div><div class="sub">{}</div></div></div></td>
+                          <td>{}</td>
+                          <td><div class="row-actions">
+                            <form method=post action="/organizations/members" class=inline>{hidden}<input type=hidden name=email value="{}"><input type=hidden name=role value="{}"><button class="btn btn-sm">Send again</button></form>
+                            <form method=post action="/organizations/uninvite" class=inline>{hidden}<input type=hidden name=invite value="{}"><button class="btn btn-danger btn-sm">Cancel</button></form>
+                          </div></td>
+                        </tr>"#,
+                        initials(&i.email),
+                        html(&i.email),
+                        if expired {
+                            "Invite expired".to_owned()
+                        } else {
+                            format!("<span>Invited {}, {} left</span>", age(now, i.created_at).to_lowercase(), span(i.expires_at - now))
+                        },
+                        role_pill(&i.role),
+                        html(&i.email),
+                        html(&i.role),
+                        i.id,
+                    ));
+                }
+                let invite_table = if i_rows.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        r#"<div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Waiting to join</h2><span class="sp"></span><span class="pill">{}</span></div>
+                        <div class="scroll"><table class="ov-table"><thead><tr><th>Email</th><th>Role</th><th class="right"></th></tr></thead><tbody>{i_rows}</tbody></table></div>"#,
+                        invites.len()
+                    )
+                };
                 format!(
                     r#"<section class="card ov-card">
                       <div class="ov-card-h"><h2>Members</h2><span class="sp"></span><span class="pill">{}</span></div>
                       <div class="scroll"><table class="ov-table"><thead><tr><th>Account</th><th>Role</th><th class="right"></th></tr></thead><tbody>{m_rows}</tbody></table></div>
-                      <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Add member</h2></div>
+                      {invite_table}
+                      <div class="ov-card-h" style="border-top:1px solid var(--border)"><h2>Invite a teammate</h2></div>
                       <div class="ov-card-b">
                         <form method=post action="/organizations/members" class="mcp-token-form">{hidden}
-                          <div class="fl"><label for=member>Verified email</label><input class="in" id=member name=email type=email required placeholder="teammate@example.com"></div>
+                          <div class="fl"><label for=member>Email</label><input class="in" id=member name=email type=email required placeholder="teammate@example.com"></div>
                           <div class="fl"><label for=role>Role</label><select class="in" name=role id=role><option value=viewer>Viewer · read-only endpoints &amp; status</option><option value=admin>Database admin · dashboards, keys &amp; MCP</option></select></div>
-                          <button class="btn btn-primary">Add member</button>
+                          <button class="btn btn-primary">Send invite</button>
                         </form>
-                        <p class="muted" style="margin:0;font-size:var(--text-xs)">Removing a member revokes their sessions, dashboard grants, and MCP tokens immediately.</p>
+                        <p class="muted" style="margin:0;font-size:var(--text-xs)">New people get a sign-up link by email. Removing a member revokes their sessions, dashboard grants, and MCP tokens immediately.</p>
                       </div>
                     </section>"#,
                     member_list.len(),
@@ -1435,10 +1622,12 @@ pub(super) fn route(
             if org_proj_rows.is_empty() {
                 org_proj_rows.push_str(r#"<tr><td colspan=4 class="set-empty" style="text-align:center">No projects in this organization yet.</td></tr>"#);
             }
+            let projects_word = if n == 1 { "project" } else { "projects" };
+            let members_word = if member_list.len() == 1 { "member" } else { "members" };
             let mcp_gateway = format!("{}/mcp", cloud.config.console_url.trim_end_matches('/'));
             let body = format!(
                 r#"<div class="head">
-                  <div><h1>Organization settings</h1><p>{org_name} · {n} projects ({awake} awake) · {} members</p></div>
+                  <div><h1>Organization settings</h1><p>{org_name} · {n} {projects_word} ({awake} awake) · {} {members_word}</p></div>
                   <span class="sp"></span>
                   <div class="head-act">
                     <a class="btn btn-sm" href="/projects{q}">Projects</a>
@@ -1619,6 +1808,7 @@ pub(super) fn details(cloud: &Cloud, w: &Who, p: &Project, m: Option<&str>, erro
     let ok = match m {
         Some("renamed") => "Project renamed. The endpoint stays the same.",
         Some("made") => "Your project is ready.",
+        Some("no-template") => "Your project is ready, but the template's tables couldn't be added. Make your own in the dashboard's Table editor, or delete this project and try again.",
         Some("restored") => "Your project is back.",
         _ => "",
     };

@@ -235,7 +235,7 @@ function ApiLog() {
     <div className="op-logs">
       <ConsoleHead
         title="API requests"
-        info="Kept in memory, so a restart clears them. Paths only: query strings and bodies aren't kept, since they can hold tokens and personal data."
+        info="Kept in memory, so they start over when the project restarts. Paths only: query strings and bodies aren't kept, since they can hold tokens and personal data."
         facts={
           <>
             <Fact label="Kept">{num(rows.length)} / 5,000</Fact>

@@ -27,6 +27,7 @@ macro_rules! files {
 pub const FILES: &[(&str, &str)] = files![
     "forkbase/SKILL.md",
     "forkbase/references/getting-started.md",
+    "forkbase/references/cloud.md",
     "forkbase/references/concepts.md",
     "forkbase/references/recipes.md",
     "forkbase/references/agent-setup.md",

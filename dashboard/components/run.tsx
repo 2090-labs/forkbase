@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { Agent, api, Change, Run } from "@/lib/api";
+import { Agent, api, Change, Run, onCloud } from "@/lib/api";
 import { useApi, useKey } from "@/lib/hooks";
 import { ago, cell, highlight, when } from "@/lib/format";
 import { Btn, Callout, Check, Cli, Copy, Empty, Kv, Sheet, StatusPill, Tabs, useConfirm, useToast } from "./ui";
@@ -659,7 +659,13 @@ function useRunView({ id, onClose: _onClose, onChanged, prev, next, agents, chan
 export function AgentsOff() {
   return (
     <Empty icon="bot" title="Agents are off">
-      In postgres mode, agents need the chronos engine installed beside Forkbase (<code className="inline">FORKBASE_CHRONOS_BIN</code>). Install it and restart.
+      {onCloud() ? (
+        "This project can't run agents yet. Contact support from the console's Help page."
+      ) : (
+        <>
+          In postgres mode, agents need the chronos engine installed beside Forkbase (<code className="inline">FORKBASE_CHRONOS_BIN</code>). Install it and restart.
+        </>
+      )}
     </Empty>
   );
 }

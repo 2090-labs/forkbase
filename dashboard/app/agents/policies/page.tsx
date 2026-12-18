@@ -10,7 +10,7 @@ import { Btn, Callout, Cli, Empty, Failed, PageHead, Pill, SearchField, Select, 
 import { Inbox, Item, Pane, Queue, QueueTools, Summary, useSteps, useWide } from "@/components/inbox";
 import { Card, ConsoleHead, Fact, Kpi, Kpis } from "@/components/console";
 import { Bars, CopyBtn, useSlashFocus } from "@/components/agents-platform-kit";
-import { api, Run } from "@/lib/api";
+import { api, onCloud, Run } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 import { ago, cell, num } from "@/lib/format";
 import { byStatus, mergeRate, RUN_LIMIT } from "@/components/agents-core-kit";
@@ -116,17 +116,19 @@ export default function Policies() {
     <>
       <ConsoleHead
         title="Merge policies"
-        info={p.data ? <>One <code>&lt;name&gt;.toml</code> per policy in <code>{p.data.folder}</code>. Saving writes the file and applies it at once, so review the folder like code.</> : undefined}
+        info={p.data ? onCloud() ? "Each policy says what an agent may merge on its own. Saving applies it at once." : <>One <code>&lt;name&gt;.toml</code> per policy in <code>{p.data.folder}</code>. Saving writes the file and applies it at once, so review the folder like code.</> : undefined}
         facts={
           p.data ? (
             <>
               <Fact label="Policies">{num(rows.length)}</Fact>
               <Fact label="Default"><span className="mono">{p.data.default}</span></Fact>
               {held.length > 0 && <Fact label="Held runs" tone="warn">{num(held.length)}</Fact>}
-              <span className="av-folder" title="The policies folder">
-                <span className="mono ellipsis">{p.data.folder}</span>
-                <CopyBtn text={p.data.folder} what="the policies folder" />
-              </span>
+              {!onCloud() && (
+                <span className="av-folder" title="The policies folder">
+                  <span className="mono ellipsis">{p.data.folder}</span>
+                  <CopyBtn text={p.data.folder} what="the policies folder" />
+                </span>
+              )}
             </>
           ) : null
         }

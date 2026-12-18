@@ -23,6 +23,7 @@ Read the reference for the task before writing code. Don't guess routes, fields 
 | Task | Read |
 |---|---|
 | Install, start, first table, first agent | [references/getting-started.md](references/getting-started.md) |
+| Forkbase Cloud: hosted, nothing to install | [references/cloud.md](references/cloud.md) |
 | The model: runs, worlds, policies, held, undo, keys, modes | [references/concepts.md](references/concepts.md) |
 | A common task, end to end (Next.js auth, RLS table, uploads, agent, cron job, webhook, Supabase move) | [references/recipes.md](references/recipes.md) |
 | Sign-in, sessions, PKCE, admin, email, Google/GitHub, RLS roles | [references/auth.md](references/auth.md) |

@@ -10,6 +10,7 @@ import { AgentsMenu } from "@/components/menus";
 import { AgentName, AgentsOff, Delta, reasons, ruleOf, RunPanel, RunSheet, sumOf, Summary, useAgents } from "@/components/run";
 import { Btn, Empty, Failed, Icon, Pill, SearchField, StatusPill, Tabs, useConfirm, useToast } from "@/components/ui";
 import { ConsoleHead, Fact, pct } from "@/components/console";
+import { useWide } from "@/components/inbox";
 import { Age, median, span } from "@/components/agents-core-kit";
 import { downloadCsv, eachOf, Left, SelBar, SelBox, useSelection } from "@/components/agents-adv";
 import { api, Project, Run } from "@/lib/api";
@@ -22,19 +23,6 @@ type Tab = "held" | "merged" | "rejected" | "undone";
 function ruleKey(r: Run) {
   const why = reasons(r);
   return why.length ? ruleOf(why[0]) : r.policy ?? "policy";
-}
-
-/** Wide enough to review a run beside the list, not in a sheet over it. */
-function useWide(px = 1100) {
-  const [wide, setWide] = useState(false);
-  useEffect(() => {
-    const m = window.matchMedia(`(min-width: ${px}px)`);
-    const on = () => setWide(m.matches);
-    on();
-    m.addEventListener("change", on);
-    return () => m.removeEventListener("change", on);
-  }, [px]);
-  return wide;
 }
 
 /**

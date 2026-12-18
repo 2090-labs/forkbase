@@ -23,7 +23,7 @@ forkbase -c saas.toml saas init
 forkbase -c saas.toml saas serve
 ```
 
-Open [app.localhost:8080](http://app.localhost:8080) in a browser that resolves subdomains of localhost. Create an account, an organization and a project. Each project uses its own random hostname, database, data directory, API keys and Chronos engine. Native mode dispatches HTTP requests to the project's Axum router in the same process. WebSocket upgrades and internal requests use private loopback listeners.
+Open [app.localhost:8080](http://app.localhost:8080) in a browser that resolves subdomains of localhost. Create an account and a project. The first project makes its organization; you can rename it later. Each project uses its own random hostname, database, data directory, API keys and Chronos engine. Native mode dispatches HTTP requests to the project's Axum router in the same process. WebSocket upgrades and internal requests use private loopback listeners.
 
 The generated configuration uses absolute paths under `.forkbase-saas` next to the configuration file. Keep this folder private. It contains the admin token, SQLite registry, projects and local archives. Back up all of them together while the service is stopped. The registry stores accounts, hashed session tokens, membership, lifecycle state, quotas and traffic totals. Project databases do not hold console accounts.
 
@@ -79,7 +79,7 @@ forkbase -c saas.toml saas pause REF
 forkbase -c saas.toml saas restore REF
 ```
 
-Use `forkbase saas help` for the other commands. CLI-created projects are operator-owned. Matching an account by email never transfers ownership. Console owners can add verified accounts as viewers or database administrators. An administrator has access to project credentials. After removing access, rotate any keys the member may have copied. Browser dashboard grants expire after 12 hours or when the console session ends.
+Use `forkbase saas help` for the other commands. CLI-created projects are operator-owned. Matching an account by email never transfers ownership. Console owners invite people by email as viewers or database administrators. A verified account joins at once. Anyone else gets a sign-up link by email and joins when an account with that confirmed address next opens the console; an invite works for 14 days, so invites need working `[mail]`. An administrator has access to project credentials. After removing access, rotate any keys the member may have copied. Browser dashboard grants expire after 12 hours or when the console session ends.
 
 The default free plan allows two projects per owner across organizations. On plans with `sleeps = true` outside local development mode, the default policy sleeps projects after 6 idle hours, wakes them on demand and pauses them into the archive after 7 idle days. After another 7 days, paused projects are eligible for permanent deletion subject to the warning period. The AWS template skips these automatic transitions. Check retention and warning settings before enabling an existing registry. Billing displays the free plan and allowance. There is no paid checkout or payment processor.
 

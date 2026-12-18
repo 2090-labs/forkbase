@@ -4,3 +4,4 @@ mod common;
 mod console;
 mod lifecycle;
 mod native;
+mod onboarding;

@@ -7,7 +7,8 @@ import { Frame, useProject } from "@/components/shell";
 import { Btn, Callout, Failed, Icon, LoadingRows, Num, StatusPill, Tabs, useToast } from "@/components/ui";
 import { ms, TimeChart } from "@/components/chart";
 import { useApi, useStored } from "@/lib/hooks";
-import { apiBase, Job, Run } from "@/lib/api";
+import { apiBase, Job, onCloud, Run } from "@/lib/api";
+import { FirstRun, runCount, useFirstRun } from "@/components/first-run";
 import { usd } from "@/components/run";
 import { BarList, ConsoleHead, Kpi, Kpis, pct, SegBar, Spark } from "@/components/console";
 import { ago, bytes, num } from "@/lib/format";
@@ -39,29 +40,41 @@ export default function Home() {
   const agents = !!project.agents;
   const c = project.counts;
   const d = st.data;
+  const guide = useFirstRun();
+  // Nothing has happened here yet: the guide says more than charts of zeros.
+  const fresh = guide.show && !runCount(project) && !c.users && !c.functions && !c.buckets;
   return (
     <Frame section="home">
       <ConsoleHead
         title="Overview"
       >
-        <Tabs small label="Time range" value={range} onChange={setRange} tabs={RANGES} />
+        {!fresh && <Tabs small label="Time range" value={range} onChange={setRange} tabs={RANGES} />}
       </ConsoleHead>
+
+      {guide.show && <FirstRun guide={guide} />}
 
       {!agents && (
         <Callout tone="info" title="Agents are off">
-          Postgres mode needs the chronos engine installed to give agents worlds of their own. Install it and restart: <code>forkbase start</code>.
+          {onCloud() ? (
+            "This project can't run agents yet. Contact support from the console's Help page."
+          ) : (
+            <>Postgres mode needs the chronos engine installed to give agents worlds of their own. Install it and restart: <code>forkbase start</code>.</>
+          )}
         </Callout>
       )}
 
       <Failed error={st.error} what="the activity" />
-      <Activity d={d} agents={agents} />
+      {!fresh && (
+        <>
+          <Activity d={d} agents={agents} />
+          <div className="ov-grid">
+            <Traffic d={d} />
+            <Attention held={c.held ?? 0} agents={agents} errors={d?.total.errors ?? 0} range={range} />
+          </div>
+        </>
+      )}
 
-      <div className="ov-grid">
-        <Traffic d={d} />
-        <Attention held={c.held ?? 0} agents={agents} errors={d?.total.errors ?? 0} range={range} />
-      </div>
-
-      {agents && (
+      {agents && !fresh && (
         <div className="ov-grid">
           <RecentRuns />
           <Outcomes d={d} />

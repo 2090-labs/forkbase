@@ -14,6 +14,7 @@ pub mod runtime;
 pub mod service;
 mod stdio;
 pub mod store;
+pub mod templates;
 pub mod util;
 
 use self::config::Config;

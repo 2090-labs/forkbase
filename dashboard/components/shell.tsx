@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, currentProject, getKey, Me, Project, setApiBase, setKey, setProject, Table } from "@/lib/api";
+import { api, ApiError, cloudEmail, currentProject, getKey, Me, onCloud, Project, setApiBase, setKey, setProject, Table } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { Dialog as D } from "@animate-ui/react/primitives/radix-ui";
 import { RotatingText, RotatingTextContainer } from "@animate-ui/react/primitives/texts/rotating";
@@ -25,10 +25,6 @@ export function useCan() {
   const { project } = useProject();
   const role = project.me?.role ?? "owner";
   return { role, admin: role === "owner" || role === "admin", operate: role !== "viewer" };
-}
-
-function cloudDashboard() {
-  return Boolean(document.querySelector('script[src="/_cloud/switch.js"]'));
 }
 
 function leaveCloud() {
@@ -71,7 +67,7 @@ export function Gate({ children }: { children: ReactNode }) {
     } catch (e) {
       const err = e as ApiError;
       const k = key ?? getKey() ?? "";
-      if (cloudDashboard() && k.startsWith("fbts_cloud_")) {
+      if (onCloud() && k.startsWith("fbts_cloud_")) {
         if (err.status === 401 || err.status === 403) {
           leaveCloud();
         } else {
@@ -94,12 +90,12 @@ export function Gate({ children }: { children: ReactNode }) {
   useEffect(() => {
     const check = () => {
       if (getKey()) void load();
-      else if (cloudDashboard() && !location.pathname.startsWith("/dashboard/oauth/")) leaveCloud();
+      else if (onCloud() && !location.pathname.startsWith("/dashboard/oauth/")) leaveCloud();
       else setState("out");
     };
     check();
     function restored(e: PageTransitionEvent) {
-      if (e.persisted && cloudDashboard()) {
+      if (e.persisted && onCloud()) {
         setState("loading");
         check();
       }
@@ -115,7 +111,7 @@ export function Gate({ children }: { children: ReactNode }) {
   }, [state, load]);
   const signOut = useCallback(() => {
     const key = getKey();
-    if (cloudDashboard() && key?.startsWith("fbts_cloud_")) {
+    if (onCloud() && key?.startsWith("fbts_cloud_")) {
       setState("loading");
       void fetch("/_cloud/logout", {method: "POST", headers: {Authorization: `Bearer ${key}`}, redirect: "error"})
         .then(response => {
@@ -376,6 +372,12 @@ export function Frame({ section, menu, menuTitle, children, full, wide }: { sect
   const search = useSearchParams();
   useEffect(() => setNav(false), [path, search]);
   useEffect(() => setPinned(localStorage.getItem("fb.side") === "pinned"), []);
+  // a page can open the header's Connect sheet: openConnect()
+  useEffect(() => {
+    const open = (e: Event) => setConnect((e as CustomEvent<ConnectTab>).detail);
+    window.addEventListener(CONNECT, open);
+    return () => window.removeEventListener(CONNECT, open);
+  }, []);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -479,12 +481,14 @@ function TopBar({ onConnect, onSearch, nav, onNav }: { onConnect: (t: ConnectTab
     setDark(next === "dark");
   };
   const me = project.me ?? { kind: "service", role: "owner" };
-  const who = me.kind === "member" ? `${me.email} · ${me.role}` : "Service role key";
-  const initials = me.kind === "member" ? (me.email ?? "?").slice(0, 2).toUpperCase() : "SR";
+  // Cloud signs in to the project for the person, whose name is their Cloud account
+  const cloudUser = cloudEmail();
+  const who = cloudUser ?? (me.kind === "member" ? `${me.email} · ${me.role}` : "Service role key");
+  const initials = cloudUser || me.kind === "member" ? (cloudUser ?? me.email ?? "?").slice(0, 2).toUpperCase() : "SR";
   return (
     <header className="top">
       <Btn kind="ghost" iconOnly icon={nav ? "x" : "menu"} className="nav-btn" aria-label={nav ? "Close navigation" : "Open navigation"} aria-expanded={nav} aria-controls="fb-nav" onClick={onNav} />
-      {cloudDashboard() && (
+      {onCloud() && (
         <a className="cloud-project" data-cloud-switch="" href="/_cloud/projects" aria-label="Switch project" title="Switch project">
           <Icon name="home" size={16} />
           <span>{sessionStorage.getItem("fb.cloudName") || "Switch project"}</span>
@@ -591,6 +595,12 @@ export function MenuLink({ href, on, children, n, mono }: { href: string; on?: b
 
 // ---- connect ----
 type ConnectTab = "project" | "agent";
+const CONNECT = "fb:connect";
+
+/** Opens the header's Connect sheet from anywhere on the page. */
+export function openConnect(tab: ConnectTab) {
+  window.dispatchEvent(new CustomEvent<ConnectTab>(CONNECT, { detail: tab }));
+}
 
 /** The header's Connect sheet: wire an app to this project, or connect an AI client as an agent. */
 function ConnectSheet({ tab, onTab, onClose }: { tab: ConnectTab | null; onTab: (t: ConnectTab) => void; onClose: () => void }) {
@@ -683,6 +693,9 @@ const PAGES: { label: string; href: string; g: string }[] = [
   { label: "General settings", href: "/settings/", g: "Settings" },
 ];
 
+/** Pages about the reader's own server: Forkbase Cloud runs it for them. */
+const SELF_HOST = new Set(["/settings/server/", "/settings/projects/", "/settings/team/", "/settings/upgrades/"]);
+
 function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [q, setQ] = useState("");
   const [i, setI] = useState(0);
@@ -697,7 +710,8 @@ function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
     api<{ tables: Table[] }>("/platform/v1/tables").then((t) => setTables(t.tables), () => {});
   }, [open]);
   const items = useMemo(() => {
-    const all = [...PAGES, ...tables.map((t) => ({ label: `${t.schema}.${t.name}`, href: `/tables/?t=${encodeURIComponent(`${t.schema}.${t.name}`)}`, g: "Table" }))];
+    const pages = onCloud() ? PAGES.filter((x) => !SELF_HOST.has(x.href)) : PAGES;
+    const all = [...pages, ...tables.map((t) => ({ label: `${t.schema}.${t.name}`, href: `/tables/?t=${encodeURIComponent(`${t.schema}.${t.name}`)}`, g: "Table" }))];
     const s = q.trim().toLowerCase();
     return s ? all.filter((x) => x.label.toLowerCase().includes(s) || x.g.toLowerCase().includes(s)) : all;
   }, [q, tables]);

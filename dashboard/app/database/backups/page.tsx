@@ -7,7 +7,7 @@ import { Frame, useCan, useProject } from "@/components/shell";
 import { DatabaseMenu } from "@/components/menus";
 import { Btn, Callout, Cli, Copy, Empty, Failed, Icon, LoadingRows, Menu, Num, Pill, SearchField, Sheet, Tip, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact, Health, KeyList, Kpi, Kpis, Spark } from "@/components/console";
-import { api, apiBase, call } from "@/lib/api";
+import { api, apiBase, call, onCloud } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { ago, bytes, num, when } from "@/lib/format";
 
@@ -147,7 +147,7 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
     }
   };
   const remove = async (name: string) => {
-    if (!(await confirm({ title: `Delete the backup ${name}?`, body: <>Its folder is deleted from {d.folder}. Copies kept elsewhere stay. This can&apos;t be undone.</>, ok: "Delete backup", danger: true }))) return;
+    if (!(await confirm({ title: `Delete the backup ${name}?`, body: onCloud() ? "This can't be undone." : <>Its folder is deleted from {d.folder}. Copies kept elsewhere stay. This can&apos;t be undone.</>, ok: "Delete backup", danger: true }))) return;
     try {
       await api(`/platform/v1/backups/${encodeURIComponent(name)}`, { method: "DELETE" });
       toast.ok(`Deleted ${name}`);
@@ -180,12 +180,16 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
       <Card
         title="Backups"
         count={num(d.backups.length)}
-        info={<>A full copy of the database folder, made while it serves, into {d.folder}. Copy that folder off the server too.</>}
+        info={onCloud() ? "A full copy of the database, made while it serves and kept with this project. To go back in time yourself, restore to a checkpoint." : <>A full copy of the database folder, made while it serves, into {d.folder}. Copy that folder off the server too.</>}
         flush
         actions={
           <>
-            <span className="mono muted sr-file ellipsis" title={d.folder}>{d.folder}</span>
-            <Btn kind="ghost" iconOnly small icon="copy" aria-label="Copy the backups folder" onClick={() => copyText(d.folder, "the backups folder")} />
+            {!onCloud() && (
+              <>
+                <span className="mono muted sr-file ellipsis" title={d.folder}>{d.folder}</span>
+                <Btn kind="ghost" iconOnly small icon="copy" aria-label="Copy the backups folder" onClick={() => copyText(d.folder, "the backups folder")} />
+              </>
+            )}
             {admin && <Btn kind="primary" small icon="archive" disabled={busy} onClick={() => void backupNow()}>{busy ? "Backing up…" : "Back up now"}</Btn>}
           </>
         }
@@ -217,8 +221,7 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
                       trigger={<Btn kind="ghost" iconOnly small icon="more" aria-label={`Actions for ${x.name}`} />}
                       items={[
                         ...(admin ? [{ label: "Download (.tar.gz)", icon: "download", onSelect: () => void saveBackup(x.name).then((n) => toast.ok(`Downloaded ${x.name} (${bytes(n)})`), (e: any) => toast.bad(e.message)) }] : []),
-                        { label: "Copy its path", icon: "copy", onSelect: () => copyText(path(x.name), "the backup's path") },
-                        { label: "Copy the restore commands", icon: "term", onSelect: () => copyText(restoreCmds(x.name), `the commands to start from ${x.name}`) },
+                        ...(onCloud() ? [] : [{ label: "Copy its path", icon: "copy", onSelect: () => copyText(path(x.name), "the backup's path") }, { label: "Copy the restore commands", icon: "term", onSelect: () => copyText(restoreCmds(x.name), `the commands to start from ${x.name}`) }]),
                         { label: "Copy its name", icon: "copy", onSelect: () => copyText(x.name, "the name") },
                         ...(admin ? ["sep" as const, { label: "Delete backup", icon: "trash", danger: true, onSelect: () => void remove(x.name) }] : []),
                       ]}
@@ -228,7 +231,7 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
               ))}
             </tbody>
           </table>
-          {!backups.length && <Empty icon="archive" title="No backups in the data folder">{admin ? "Back up now to make the first one." : "An admin can make one."}</Empty>}
+          {!backups.length && <Empty icon="archive" title="No backups yet">{admin ? "Back up now to make the first one." : "An admin can make one."}</Empty>}
         </div>
         {backups.length > 0 && (
           <div className="dt-foot">
@@ -240,14 +243,14 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
       </Card>
       <Kpis label="Backups">
         <Kpi label="Checkpoints" value={<Num n={checkpoints.length} />} sub={checkpoints[0] ? `latest ${checkpoints[0].name}, ${ago(checkpoints[0].at)}` : "none made"} />
-        <Kpi label="Backups" value={<Num n={d.backups.length} />} sub={newest ? `latest ${newest.at ? ago(newest.at) : newest.name}` : "none in the data folder"} tone={d.backups.length ? undefined : "warn"} />
+        <Kpi label="Backups" value={<Num n={d.backups.length} />} sub={newest ? `latest ${newest.at ? ago(newest.at) : newest.name}` : "none yet"} tone={d.backups.length ? undefined : "warn"} />
         <Kpi label="Backup size" value={bytes(total)} sub={`${num(files)} files in all`} spark={byTime.length > 1 ? <Spark values={byTime.map((x) => x.bytes)} /> : undefined} />
         <Kpi
           label="Newest backup"
           value={newest ? bytes(newest.bytes) : "—"}
           sub={newest ? (prev ? `${newest.bytes >= prev.bytes ? "+" : "−"}${bytes(Math.abs(newest.bytes - prev.bytes))} on the one before` : `${num(newest.files)} files`) : "back up to see one"}
         />
-        <Kpi label="Schedule" value={d.schedule.schedule ? <span className="mono">{d.schedule.schedule}</span> : "off"} sub={d.schedule.next_at ? `next ${when(d.schedule.next_at)}, keeps ${num(d.schedule.retain)}` : "set backups.schedule"} />
+        <Kpi label="Schedule" value={d.schedule.schedule ? <span className="mono">{d.schedule.schedule}</span> : "off"} sub={d.schedule.next_at ? `next ${when(d.schedule.next_at)}, keeps ${num(d.schedule.retain)}` : onCloud() ? "back up by hand" : "set backups.schedule"} />
         <Kpi label="Typical gap" value={medianGap !== null ? span(medianGap) : "—"} sub={medianGap !== null ? `median of ${num(gaps.length)} between backups` : "needs two backups"} />
       </Kpis>
 
@@ -325,9 +328,11 @@ function ChronosBackups({ d, reload }: { d: Chronos; reload: () => void }) {
             />
             {admin && <div className="sr-row"><Btn icon="undo" onClick={() => setRestore({ at: "" })}>Restore to a time</Btn></div>}
           </Card>
-          <Card title="Start from a backup" info="Run on the server, with Forkbase stopped. Each backup's menu copies these with its name filled in." actions={<Copy text={restoreCmds()} label="the commands" show="Copy" />}>
-            <pre className="code sr-pre" tabIndex={0}>{restoreCmds()}</pre>
-          </Card>
+          {!onCloud() && (
+            <Card title="Start from a backup" info="Run on the server, with Forkbase stopped. Each backup's menu copies these with its name filled in." actions={<Copy text={restoreCmds()} label="the commands" show="Copy" />}>
+              <pre className="code sr-pre" tabIndex={0}>{restoreCmds()}</pre>
+            </Card>
+          )}
         </div>
       </div>
 
@@ -452,13 +457,13 @@ function RestoreSheet({ target, checkpoints, onClose, onDone }: { target: { chec
 function ScheduleCard({ s }: { s: Schedule }) {
   const last = s.last_scheduled;
   return (
-    <Card title="Schedule" info={<>Set in <code className="inline">[backups]</code> of forkbase.toml (or FORKBASE_BACKUP_*). Retention deletes the oldest scheduled backups only.</>}>
+    <Card title="Schedule" info={onCloud() ? "Retention deletes the oldest scheduled backups only." : <>Set in <code className="inline">[backups]</code> of forkbase.toml (or FORKBASE_BACKUP_*). Retention deletes the oldest scheduled backups only.</>}>
       <KeyList
         rows={[
           { k: "Cron", v: s.schedule ?? <span className="muted">off</span>, plain: !s.schedule },
           { k: "Next", v: s.next_at ? when(s.next_at) : "—", plain: true },
           { k: "Keeps", v: `${num(s.retain)} scheduled`, plain: true },
-          { k: "Kept in", v: s.destination === "s3" ? `s3://${s.bucket ?? ""}/${s.prefix ?? ""}` : "the data folder" },
+          { k: "Kept in", v: s.destination === "s3" ? `s3://${s.bucket ?? ""}/${s.prefix ?? ""}` : onCloud() ? "this project" : "the data folder" },
           {
             k: "Last run",
             v: last ? (last.ok ? <span>{last.name} <span className="sr-dim">· {ago(last.at)}</span></span> : <Pill tone="bad-p">failed {ago(last.at)}</Pill>) : <span className="muted">not yet</span>,
@@ -525,7 +530,7 @@ function PostgresBackups({ d, reload }: { d: Postgres; reload: () => void }) {
       <Card
         title="Backups"
         count={num(d.backups.length)}
-        info={<>pg_dump of the whole database (custom format), kept {d.schedule.destination === "s3" ? "in the S3 bucket" : <>in {d.folder}</>}. Copy the data folder too: it holds the signing secret.</>}
+        info={onCloud() ? "A copy of the whole database, kept with this project. To go back in time yourself, restore to a checkpoint." : <>pg_dump of the whole database (custom format), kept {d.schedule.destination === "s3" ? "in the S3 bucket" : <>in {d.folder}</>}. Copy the data folder too: it holds the signing secret.</>}
         flush
         actions={admin && <Btn kind="primary" small icon="archive" disabled={!ok || !!busy} onClick={() => void backupNow()}>{busy === "new" ? "Backing up…" : "Back up now"}</Btn>}
       >

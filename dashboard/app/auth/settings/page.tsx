@@ -7,7 +7,7 @@ import { Frame } from "@/components/shell";
 import { AuthMenu } from "@/components/menus";
 import { Btn, Callout, Copy, Failed, Pill, Select, Tabs, Toggle, useConfirm, useToast } from "@/components/ui";
 import { Card, ConsoleHead, Fact, Health } from "@/components/console";
-import { api, AuthSettings, Setting } from "@/lib/api";
+import { api, AuthSettings, Setting, onCloud } from "@/lib/api";
 import { useApi, useQuery } from "@/lib/hooks";
 
 type Tab = "methods" | "urls" | "providers" | "phone" | "email" | "templates" | "security" | "hooks";
@@ -119,7 +119,7 @@ export default function AuthSettingsPage() {
           {tab === "hooks" && <Hooks {...p} data={data} />}
           <div className={`card pa-savebar${changes ? " dirty" : ""}`} role="region" aria-label="Save changes">
             <span className="muted">
-              {changes ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : "Settings set here win over forkbase.toml, and take effect without a restart."}
+              {changes ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}` : onCloud() ? "Changes take effect as soon as you save." : "Settings set here win over forkbase.toml, and take effect without a restart."}
             </span>
             <span className="sp" />
             {changes > 0 && <Btn onClick={discard}>Discard</Btn>}
@@ -138,12 +138,12 @@ function Source({ name, st, set, draft }: P & { name: string }) {
   const s = st(name);
   const pending = name in draft;
   const resetting = pending && draft[name] === null;
-  if (resetting) return <div className="set-src">Goes back to forkbase.toml&apos;s value when saved</div>;
+  if (resetting) return <div className="set-src">{onCloud() ? "Goes back to the default when saved" : "Goes back to forkbase.toml's value when saved"}</div>;
   if (pending) return <div className="set-src">Changed, not saved yet</div>;
-  if (!s.set) return <div className="set-src">From forkbase.toml</div>;
+  if (!s.set) return <div className="set-src">{onCloud() ? "Default" : "From forkbase.toml"}</div>;
   return (
     <div className="set-src">
-      Set here · <button type="button" onClick={() => set(name, null)}>use forkbase.toml&apos;s{s.secret ? "" : s.file !== undefined && s.file !== "" && !Array.isArray(s.file) ? ` (${String(s.file)})` : ""}</button>
+      Set here · <button type="button" onClick={() => set(name, null)}>{onCloud() ? "use the default" : "use forkbase.toml's"}{s.secret ? "" : s.file !== undefined && s.file !== "" && !Array.isArray(s.file) ? ` (${String(s.file)})` : ""}</button>
     </div>
   );
 }
@@ -279,8 +279,8 @@ function Urls(p: P & { data: AuthSettings }) {
       <Card title="Browser access" flush>
         <List {...p} name="origins" title="Allowed origins" placeholder="https://admin.example.com" desc="Sites whose pages may call /auth/v1 from the browser (CORS). The site URL's and redirect URLs' origins are in already." />
       </Card>
-      <Card title="This server" flush>
-        <Row title="Issuer URL" desc="Tokens name it as their issuer and emailed links point at it. Set in forkbase.toml (auth.external_url), since changing it signs everyone out.">
+      <Card title={onCloud() ? "This project" : "This server"} flush>
+        <Row title="Issuer URL" desc={onCloud() ? "Tokens name it as their issuer and emailed links point at it. It stays the same for as long as the project exists." : "Tokens name it as their issuer and emailed links point at it. Set in forkbase.toml (auth.external_url), since changing it signs everyone out."}>
           <div className="gap2"><code className="inline">{p.data.external_url}</code><Copy text={p.data.external_url} label="Copy the server's URL" /></div>
         </Row>
       </Card>

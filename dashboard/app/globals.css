@@ -749,6 +749,16 @@ tr.muted td{opacity:.6}
 .cx-prompt{display:flex;margin-top:0;align-items:center;gap:var(--space-4);padding:var(--space-4) var(--space-4) var(--space-4) var(--space-5);border:1px solid var(--brand-border);border-radius:var(--radius-lg);background:var(--brand-soft)}
 .cx-prompt code{flex:1;min-width:0;font:400 var(--text-sm)/1.65 var(--font-mono);color:var(--fg);overflow-wrap:anywhere}
 .cx-prompt .btn{flex:none}
+.start{margin-bottom:var(--space-5)}
+.start-steps{list-style:none}
+.start-steps li{display:flex;align-items:center;gap:var(--space-4);padding:var(--space-4) var(--space-5)}
+.start-steps li+li{border-top:1px solid var(--border)}
+.start-steps li.done .cx-n{color:var(--success);background:var(--bg-surface-200)}
+.start-t{flex:1;min-width:0}
+.start-t b{font-size:var(--text-sm);font-weight:550;color:var(--fg)}
+.start-t p{margin-top:2px;font-size:var(--text-sm);line-height:1.5;color:var(--fg-light);max-width:70ch}
+.start-a{display:flex;flex-wrap:wrap;gap:var(--space-2);flex:none}
+@media (max-width:720px){.start-steps li{flex-wrap:wrap;align-items:flex-start}.start-t{flex-basis:calc(100% - 40px)}.start-a{margin-left:37px}}
 .cx-steps{list-style:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3);margin-top:var(--space-4)}
 .cx-steps li{display:flex;gap:var(--space-3);align-items:flex-start;padding:var(--space-3) var(--space-4);border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface-200);font-size:var(--text-sm);color:var(--fg-light);line-height:1.45}
 .cx-n{flex:none;width:21px;height:21px;border-radius:var(--radius-full);display:grid;place-items:center;font:600 var(--text-2xs)/1 var(--font-sans);color:var(--brand-ink);background:var(--brand-fill)}
@@ -936,6 +946,9 @@ th,td,.num,code{font-variant-numeric:tabular-nums}
  .cloud-project{padding:0 8px;max-width:30vw;gap:4px}
  .cloud-project svg:first-child{display:none}
  .cloud-project+.crumb{flex-shrink:1}
+ .cloud-project+.crumb~.sp{display:none}
  .cloud-project+.crumb .ctx{min-width:0;flex-shrink:1;padding:0 4px}
+ .cloud-project+.crumb .ctx-caret,.cloud-project+.crumb .agst-a{display:none}
+ .cloud-project+.crumb .agst:not(:has(.agst-held)){display:none}
  .top .avatar{flex:none}
 }
