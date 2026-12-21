@@ -11,6 +11,9 @@
   install the table can only be made once the server runs). It waits as pending, listed under `pending` in
   `GET /realtime/v1/tables`, and sends changes once it is made: from the first subscription to it, or within 5 seconds
   of the schema cache seeing it. A schema `rest.schemas` doesn't serve, or a view, still stops the start.
+- **Engine 0.9.4**: after `ALTER TABLE` adds, renames or drops a column of a table that has rows, a filter,
+  `UPDATE` or `DELETE` on that column no longer misses rows (the engine reused a search index made before the
+  change). The installer and the image use it.
 
 ## 1.0.1 (2026-12-11)
 
