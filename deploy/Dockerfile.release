@@ -8,7 +8,7 @@
 
 FROM debian:bookworm-slim AS fetch
 ARG VERSION=0.2.0
-ARG ENGINE_VERSION=0.9.3
+ARG ENGINE_VERSION=0.9.4
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /w
