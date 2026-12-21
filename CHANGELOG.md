@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.2 (2026-12-22)
+
 - REST: the schema cache no longer stalls under load. When it expired, every request in flight read the catalog
   again at once (50 requests, 50 reads), which on the Chronos engine held every request for 4 to 7 seconds every 35
   seconds. Now one read runs at a time: a stale cache keeps serving while one read replaces it in the background, a
@@ -11,9 +13,14 @@
   install the table can only be made once the server runs). It waits as pending, listed under `pending` in
   `GET /realtime/v1/tables`, and sends changes once it is made: from the first subscription to it, or within 5 seconds
   of the schema cache seeing it. A schema `rest.schemas` doesn't serve, or a view, still stops the start.
-- **Engine 0.9.4**: after `ALTER TABLE` adds, renames or drops a column of a table that has rows, a filter,
-  `UPDATE` or `DELETE` on that column no longer misses rows (the engine reused a search index made before the
-  change). The installer and the image use it.
+- `effect.<channel>` events name their run. Their `run`, in `GET /agents/v1/events`, in webhook deliveries and in a
+  trigger's payload, was the world's name (`world_...`) instead of the run's id (`run_...`), so `?run=` and the run's
+  ledger missed them, and a function started by an effect its own run queued could start itself without end. **A
+  webhook receiver that reads `run` of an `effect.*` event gets the run's id now**; `data.world` is still the world.
+  Events and ledger entries already kept are corrected at the first start.
+- **Engine 0.9.5** (1.0.1 came with 0.9.3). After `ALTER TABLE` adds, renames or drops a column of a table that has
+  rows, a filter, `UPDATE` or `DELETE` on that column no longer misses rows. An action a merge releases always says
+  which run it came from, even when it is picked up the moment the merge lands. The installer and the image use it.
 
 ## 1.0.1 (2026-12-11)
 

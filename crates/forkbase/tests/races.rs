@@ -123,6 +123,130 @@ async fn schedule_crash_on_chronos() {
     schedule_crash(DbMode::Chronos).await;
 }
 
+/// An effect's event, its webhook delivery, its ledger entry and the job it starts are the run's, by the run's id: a job
+/// started by an effect is one trigger deeper than the job whose run queued it, so a function that queues the effect it
+/// is started by stops. What was kept under the world's name before is put right once, at the next start.
+async fn effect_event_run(mode: DbMode) {
+    let Some((r, data, pg)) = server(mode, "race-effect-run", &[]).await else { return };
+    let t = T::new(&r);
+    let got: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+    let g = got.clone();
+    let hook = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |b: axum::body::Bytes| {
+            g.lock().unwrap().push(serde_json::from_slice(&b).unwrap());
+            async { "ok" }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, hook).await.unwrap() });
+
+    let (s, v) = t.svc(M::POST, "/platform/v1/sql", Some(json!({ "query": "create table public.orders (id int primary key)" }))).await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = t.svc(M::POST, "/agents/v1/webhooks", Some(json!({ "url": url, "events": ["effect.*"] }))).await;
+    assert!(s == 200 || s == 201, "{v}");
+    let (s, v) = t.svc(M::PUT, "/agents/v1/policies/dispatch", Some(json!({ "toml": "max_rows = 5\n" }))).await;
+    assert!(s == 200 || s == 201, "{v}");
+    let (s, v) = t.svc(M::POST, "/agents/v1/agents", Some(json!({ "name": "dispatcher", "policy": "dispatch" }))).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = t
+        .svc(M::POST, "/jobs/v1/functions", Some(json!({ "name": "again", "source": "export default async function () { return 1 }" })))
+        .await;
+    assert!(s == 200 || s == 201, "{v}");
+    let (s, trg) = t.svc(M::POST, "/jobs/v1/triggers", Some(json!({ "function": "again", "event": "effect.parcel" }))).await;
+    assert!(s == 200 || s == 201, "{trg}");
+    // the first pass over the events only notes where they are: let it
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let (s, run) = t.svc(M::POST, "/agents/v1/runs", Some(json!({ "agent": "dispatcher" }))).await;
+    assert_eq!(s, 201, "{run}");
+    let id = run["id"].as_str().unwrap().to_string();
+    let world = id.replacen("run_", "world_", 1);
+    let c = r.app.db.conn().await.unwrap();
+    // the run is a job's, itself one trigger deep
+    c.execute(
+        "insert into jobs.jobs (id, function_id, function, version, status, payload, max_attempts, run_at, source, depth, dedupe, agent_run, \
+         created_at, updated_at) values ($1, 'fn_x', 'x', 1, 'succeeded', '{}', 1, 1, 'api', 1, $1, $2, 1, 1)",
+        &[&format!("job_of_{id}"), &id],
+    )
+    .await
+    .unwrap();
+    let (s, v) = t.svc(M::POST, &format!("/agents/v1/runs/{id}/sql"), Some(json!({ "sql": "notify on merge parcel, '{\"n\": 1}'" }))).await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = t.svc(M::POST, &format!("/agents/v1/runs/{id}/propose"), None).await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("merged")), "{v}");
+
+    until("the webhook", 90, || !got.lock().unwrap().is_empty()).await;
+    let sent = got.lock().unwrap()[0].clone();
+    assert_eq!((sent["type"].as_str(), sent["data"]["world"].as_str()), (Some("effect.parcel"), Some(world.as_str())), "{sent}");
+    let source = format!("trigger:{}", trg["id"].as_str().unwrap());
+    let end = Instant::now() + Duration::from_secs(60);
+    let depth: i32 = loop {
+        if let Some(row) = c.query("select depth from jobs.jobs where source = $1", &[&source]).await.unwrap().first() {
+            break row.get(0);
+        }
+        assert!(Instant::now() < end, "the effect started no job");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let effects = |v: &Value, key: &str, what: &str| v[key].as_array().unwrap().iter().filter(|e| e[what] == "effect.parcel").count();
+    let (_, events) = t.svc(M::GET, &format!("/agents/v1/events?run={id}"), None).await;
+    let mut ledger = Value::Null;
+    for _ in 0..50 {
+        ledger = t.svc(M::GET, &format!("/agents/v1/runs/{id}/ledger"), None).await.1;
+        if ledger.to_string().contains("effect.parcel") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(
+        (sent["run"].as_str(), depth, effects(&events, "events", "type"), ledger.to_string().contains("effect.parcel")),
+        (Some(id.as_str()), 2, 1, true),
+        "the delivery's run, the started job's depth, the run's effect events, and whether its ledger has the effect"
+    );
+
+    // as an older version left them, on a database that version was started on last
+    for q in [
+        "update agents.events set run_id = $1 where run_id = $2 and type = 'effect.parcel'",
+        "update observe.ledger set run_id = $1 where run_id = $2 and kind = 'effect.parcel'",
+    ] {
+        assert_eq!(c.execute(q, &[&world, &id]).await.unwrap(), 1, "{q}");
+    }
+    c.execute("delete from gateway.settings where key = 'effect_runs_named'", &[]).await.unwrap();
+    drop(c);
+    r.stop().await;
+    let r = forkbase::start(config_with(mode, data.clone(), pg.as_ref().map(|p| p.url.clone()), None, &[])).await.expect("started again");
+    let c = r.app.db.conn().await.unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut left = vec![];
+        for q in [
+            "select count(*) from agents.events where run_id = $1 and type = 'effect.parcel'",
+            "select count(*) from observe.ledger where run_id = $1 and kind = 'effect.parcel'",
+        ] {
+            left.push(c.query_one(q, &[&id]).await.unwrap().get::<_, i64>(0));
+        }
+        if left == [1, 1] {
+            break;
+        }
+        assert!(Instant::now() < end, "the old event and ledger entry weren't put right: {left:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    drop(c);
+    r.stop().await;
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn effect_event_run_on_postgres() {
+    effect_event_run(DbMode::Postgres).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn effect_event_run_on_chronos() {
+    effect_event_run(DbMode::Chronos).await;
+}
+
 // ---------------------------------------------------------------- storage
 
 fn files_under(dir: &std::path::Path) -> usize {
