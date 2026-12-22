@@ -476,12 +476,15 @@ function verify(body: string, header: string, secret: string) {
 }
 ```
 
+The body is `{"id", "type", "run", "created_at", "data"}`: `run` is the id of the run it is about (`run_...`), or null.
+
 A failed delivery (not 2xx) is retried with backoff.
 
 ### Side effects that wait for the merge
 
 An agent's world can queue a side effect (an email, a payment call) with the engine's `NOTIFY ON MERGE`. It is sent
 as an `effect.<channel>` event only once the merge lands, never for a run that was held and rejected or discarded.
+Its `run` is the run that queued it, and its `data` is `{"id", "channel", "payload", "world", "approved"}`.
 `max_effects`, `effects_per_hour` and `review_channels` put effects under policy too.
 
 Three channels Forkbase performs itself, with a [connection](gateway.md) that keeps the key: `slack.post`,

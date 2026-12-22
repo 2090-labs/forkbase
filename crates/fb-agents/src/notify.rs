@@ -203,18 +203,47 @@ impl Agents {
     /// One claimed effect: kept as an action if Forkbase performs it, and recorded as an event (both once, by its id).
     async fn take_effect(&self, id: &str, r: &Value) -> Res<()> {
         let channel = r["channel"].as_str().unwrap_or("effect");
-        let run = r["merged_from"].as_str();
+        let world = r["merged_from"].as_str();
+        let run = run_of_world(world);
         let payload: Value = match &r["payload"] {
             Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
             v => v.clone(),
         };
-        let data = json!({ "id": id, "channel": channel, "payload": payload, "world": run, "approved": r["approved"] });
+        let data = json!({ "id": id, "channel": channel, "payload": payload, "world": world, "approved": r["approved"] });
         // the built-in channels: kept as an action for the gateway to send (once: the effect's id is its key)
         if self.performs(channel, queued_at(id)).await? {
-            self.keep_action(id, run_of_world(run), channel, &payload).await?;
+            self.keep_action(id, run.clone(), channel, &payload).await?;
         }
         // the effect's id is its event's id: claimed twice, it is recorded once
-        self.try_emit(&format!("eff_{id}"), &format!("effect.{channel}"), run, &data).await?;
+        self.try_emit(&format!("eff_{id}"), &format!("effect.{channel}"), run.as_deref(), &data).await?;
+        Ok(())
+    }
+
+    /// Effects' events and ledger entries kept under their world's name (`world_<x>`, up to 1.0.1) are put under their
+    /// run's id, once per database. Not a migration: an older Forkbase refuses a database with a newer one's, and
+    /// going back to it would be cut off for this.
+    async fn name_effect_runs(&self) -> Res<()> {
+        let mut conn = self.db().conn().await?;
+        let c = conn.transaction().await?;
+        if !c.query("select 1 from gateway.settings where key = 'effect_runs_named'", &[]).await?.is_empty() {
+            return Ok(());
+        }
+        let mut n = 0;
+        for (table, kind) in [("agents.events", "type"), ("observe.ledger", "kind")] {
+            let q = format!(
+                "update {table} set run_id = 'run_' || substr(run_id, 7) where {kind} like 'effect.%' and substr(run_id, 1, 6) = 'world_'"
+            );
+            n += c.execute(&q, &[]).await?;
+        }
+        c.execute(
+            "insert into gateway.settings (key, value) values ('effect_runs_named', $1) on conflict (key) do nothing",
+            &[&now_ms().to_string()],
+        )
+        .await?;
+        c.commit().await?;
+        if n > 0 {
+            tracing::info!(rows = n, "effects' events and ledger entries now name their run");
+        }
         Ok(())
     }
 }
@@ -305,6 +334,9 @@ pub fn start_deliveries(a: Agents) -> tokio::task::JoinHandle<()> {
 
 pub fn start_effects(a: Agents) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        if let Err(e) = a.name_effect_runs().await {
+            tracing::warn!("putting older effects' events under their run (tried again at the next start): {}", e.message);
+        }
         loop {
             match a.take_effects().await {
                 Ok(n) if n > 0 => continue,
